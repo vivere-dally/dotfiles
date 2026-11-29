@@ -1,0 +1,4 @@
+{
+  "synthesizer": "start one background agent with the `Agent` tool and `model: \"fable\"`. Tell it to load the `artifact-design` skill before it writes the page",
+  "publish_page": "If the user asks for a local file, or the `Artifact` tool is not available, give the user the absolute path of the page. Otherwise, publish the page with the `Artifact` tool."
+}

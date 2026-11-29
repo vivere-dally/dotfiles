@@ -1,0 +1,4 @@
+{
+  "synthesizer": "start one `researcher` subagent with the `subagent` tool and the strongest model of the session",
+  "publish_page": "Give the user the absolute path of the page."
+}

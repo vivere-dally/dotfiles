@@ -19,7 +19,7 @@ The persona names honor great engineers. Each agent works in the spirit of its n
 | Ken Thompson | Owns one issue from the start to a green, reviewed PR. Writes the OpenSpec artifacts and the product code. | One Claude Code session in tmux for each issue, in its own clone | Linus |
 | D. Richard Hipp | The only agent that writes tests. | Subagent of Ken | Ken |
 | Michael Stonebraker | Does all database work (queries, migrations, schema). A fresh Stonebraker reviews each DB diff. | Subagent of Ken | Ken |
-| Theo de Raadt | Security review of each PR. Mandatory. Read-only. | Headless Pi run with GLM 5.3. If Pi or GLM is not available: Claude or Codex. | Ken |
+| Theo de Raadt | Security review of each PR. Mandatory. Read-only. | `bell-labs review theo`: a headless Pi run with GLM 5.3, with the diff and the issue as files. If Pi or GLM is not available: Claude or Codex. | Ken |
 | Ken (review) | General review of the PR. Gets the diff, the issue, and the specs, not the report of the builder. | Fresh subagent | Ken |
 | Codex | Audit of the OpenSpec artifacts, one pass. | Headless `codex exec`, read-only sandbox | Ken |
 
@@ -307,7 +307,9 @@ Run `scripts/llm-capabilities.sh` after each change to a template.
 
 | Path | Content |
 | --- | --- |
-| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `start`, `clone`, `slot reset`, `memory`, `tmp weekly`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `events ack`, `panel`, `help`. Later: `halt`, `kill`, `permit`. |
+| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `start`, `clone`, `slot reset`, `memory`, `tmp weekly`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `events ack`, `panel`, `pi-agents`, `review theo`, `findings check`, `land`, `revert`, `halt`, `kill`, `resume`, `help`. Later: `permit`. |
+| `bell-labs/lib/review.ts` | The finding format, `review theo`, and the findings check. A verdict holds for a new head when the commit, the tree, or the own change (by patch, against the default branch) is the same. |
+| `bell-labs/lib/landing.ts` | `land`, `land --pr`, and `revert`: the mechanical checks of `landing.md` on the head SHA, then a merge of that SHA only. |
 | `bell-labs/bin/statusline.ts` | The status line of Bell Labs sessions. It writes the context use to `context/<id>`. |
 | `bell-labs/lib/`, `bell-labs/test/` | The code of the CLI and its tests, which use real git repos in a temporary folder |
 | `bell-labs/settings/session.json` | The Claude Code settings that each Bell Labs session starts with: the deny rules |
@@ -330,9 +332,9 @@ Proposed language for the CLI and the permit server: TypeScript on Bun, because 
 2. State and clones: the state layout, `bell-labs clone`, `slot`, `memory`, and the `tmp/` cleanup.
 3. Sessions: `spawn` with the spawn check, `steer`, `peek`, `teardown`, the watcher, and the status line script.
 4. Personas: the agent prompts from the persona research, and the testing philosophy.
-5. Flow: the Ken flow, the Codex audit, the panel script, Theo through Pi, and the findings ledger.
-6. Landing: the landing queue, the merge policy, the revert, and `gh stack`.
-7. Operations: Dijkstra, the permit server, the supervisor, the context restarts, the digest, `halt`, and `kill`.
+5. Flow: the Ken flow, the Codex audit, the panel script, Theo through Pi, and the findings ledger. Done.
+6. Landing: the landing queue, the merge policy, the revert, and stacks (one lane for each PR, linked with `gh stack link`). Done.
+7. Operations: Dijkstra, the context restarts, `halt`, and `kill` are done. The permit server, the supervisor, and the digest come after the first lanes, because their design needs data from real lanes: the pane of a session after a usage-limit stop, and the load of the machine.
 
 ### Acceptance checks
 

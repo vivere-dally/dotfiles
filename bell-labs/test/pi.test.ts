@@ -56,9 +56,6 @@ describe("the Pi subagents", () => {
     }
   });
 
-  test("Theo runs on GLM with no shell", () => {
-    expect(PI_FRONT_MATTER["theo-de-raadt"]).toMatchObject({ tools: "read, grep, find, ls", model: "zai/glm-5.3" });
-  });
 });
 
 type Handlers = Record<string, ((event: unknown, ctx: unknown) => unknown)[]>;

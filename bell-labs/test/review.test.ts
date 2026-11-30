@@ -1,0 +1,314 @@
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { list } from "../lib/clones.ts";
+import { land, landPr, type LandOpts, revert } from "../lib/landing.ts";
+import { checkFindings, parseLedger, reviewTheo, sameChange } from "../lib/review.ts";
+import { DEFAULT_SESSION_OPTS, halt, isHalted, kill, peek, registeredSessions, resume, type SessionOpts, spawn } from "../lib/sessions.ts";
+import { init, pathsFor, type Paths, type Result, run } from "../lib/state.ts";
+
+const git = (cwd: string, ...args: string[]): string => {
+  const r = run("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], cwd);
+  if (!r.ok) throw new Error(`git ${args.join(" ")}: ${r.err}`);
+  return r.out;
+};
+
+const commit = (repo: string, file: string, text: string, message: string): string => {
+  mkdirSync(join(repo, file, ".."), { recursive: true });
+  writeFileSync(join(repo, file), text);
+  git(repo, "add", file);
+  git(repo, "commit", "-q", "-m", message);
+  return git(repo, "rev-parse", "HEAD");
+};
+
+let root: string;
+let paths: Paths;
+let clone: string;
+
+/** A home with one clone of `api`, leased to the lane `api-264`, on the branch `feat/264`. */
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "bell-labs-review-"));
+  const origin = join(root, "origin.git");
+  git(root, "init", "-q", "--bare", "-b", "main", origin);
+  const seed = join(root, "seed");
+  git(root, "clone", "-q", origin, seed);
+  commit(seed, "README.md", "api\n", "Start");
+  git(seed, "push", "-q", "origin", "HEAD:main");
+  paths = pathsFor(join(root, "home"), join(root, "machine"));
+  init(paths);
+  clone = join(paths.home, "api-eddard-stark");
+  git(root, "clone", "-q", origin, clone);
+  git(clone, "switch", "-q", "-c", "feat/264");
+  writeFileSync(
+    join(paths.state, "clones.json"),
+    JSON.stringify({ clones: [{ name: "api-eddard-stark", repo: "api", path: clone, lease: { lane: "api-264", since: "" } }] }),
+  );
+  mkdirSync(join(paths.state, "lanes", "api-264"), { recursive: true });
+});
+
+const ledger = (rows: { verdicts: string[][]; findings?: string[][] }) =>
+  writeFileSync(
+    join(paths.state, "lanes", "api-264", "findings.md"),
+    [
+      "## Verdicts",
+      "| Reviewer | Verdict | Head SHA |",
+      "| --- | --- | --- |",
+      ...rows.verdicts.map((r) => `| ${r.join(" | ")} |`),
+      "## Findings",
+      "| Id | Reviewer | Severity | Finding | Disposition | Reason |",
+      "| --- | --- | --- | --- | --- | --- |",
+      ...(rows.findings ?? []).map((r) => `| ${r.join(" | ")} |`),
+      "",
+    ].join("\n"),
+  );
+
+describe("the same change", () => {
+  test("a commit, an autosquash, and a rebase keep the change; a new edit does not", () => {
+    const reviewed = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    git(clone, "commit", "-q", "--amend", "-m", "Add a, with a new message");
+    const amended = git(clone, "rev-parse", "HEAD");
+    expect(sameChange(clone, "origin/main", reviewed, reviewed)).toBe(true);
+    expect(sameChange(clone, "origin/main", reviewed, amended)).toBe(true);
+
+    const other = join(root, "other");
+    git(root, "clone", "-q", join(root, "origin.git"), other);
+    commit(other, "docs/notes.md", "notes\n", "Add notes");
+    git(other, "push", "-q", "origin", "HEAD:main");
+    git(clone, "fetch", "-q", "origin");
+    git(clone, "rebase", "-q", "origin/main");
+    const rebased = git(clone, "rev-parse", "HEAD");
+    expect(rebased).not.toBe(amended);
+    expect(sameChange(clone, "origin/main", reviewed, rebased)).toBe(true);
+
+    const edited = commit(clone, "src/app.ts", "export const a = 2;\n", "Change a");
+    expect(sameChange(clone, "origin/main", reviewed, edited)).toBe(false);
+  });
+
+  test("in a stack, the verdict of the upper lane holds after the lower lane lands", () => {
+    const lower = commit(clone, "src/lower.ts", "export const lower = 1;\n", "Add lower");
+    git(clone, "switch", "-q", "-c", "feat/265");
+    const upper = commit(clone, "src/upper.ts", "export const upper = 1;\n", "Add upper");
+
+    // The lower PR lands as a rebase: the same patch gets a new SHA on main. In the same
+    // second, a plain cherry-pick of this parent would give the same SHA, thus -x.
+    git(clone, "switch", "-q", "main");
+    git(clone, "cherry-pick", "-x", lower);
+    // Other work lands too, thus the rebased tree differs from the reviewed tree.
+    commit(clone, "docs/notes.md", "notes\n", "Add notes");
+    git(clone, "push", "-q", "origin", "main");
+    git(clone, "fetch", "-q", "origin");
+    git(clone, "switch", "-q", "feat/265");
+    git(clone, "rebase", "-q", "origin/main");
+    const head = git(clone, "rev-parse", "HEAD");
+    expect(git(clone, "rev-parse", `${head}^{tree}`)).not.toBe(git(clone, "rev-parse", `${upper}^{tree}`));
+    expect(sameChange(clone, "origin/main", upper, head)).toBe(true);
+  });
+});
+
+describe("the findings check", () => {
+  test("reads the ledger tables", () => {
+    expect(parseLedger("## Verdicts\n| Reviewer | Verdict | Head SHA |\n| --- | --- | --- |\n| theo-de-raadt | ok | abc |\n")).toEqual({
+      verdicts: [{ reviewer: "theo-de-raadt", verdict: "ok", sha: "abc" }],
+      findings: [],
+    });
+  });
+
+  test("passes when each reviewer of the panel gave ok, and each finding has a disposition", () => {
+    const head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    ledger({
+      verdicts: [
+        ["ken-thompson-review", "ok", head],
+        ["theo-de-raadt", "ok", head],
+      ],
+      findings: [
+        ["F1", "ken-thompson-review", "minor", "src/app.ts:1, a name", "fixed", ""],
+        ["R1", "theo-de-raadt", "minor", "src/app.ts:1, a check", "rejected", "follow-up #300"],
+      ],
+    });
+    expect(checkFindings(paths, "api-264")).toEqual({
+      ok: true,
+      head,
+      reviewers: ["ken-thompson-review", "theo-de-raadt"],
+      gaps: [],
+      notes: ["R1 is a rejected Theo finding: a landing trigger"],
+    });
+  });
+
+  test("names each gap", () => {
+    const old = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const head = commit(clone, "src/app.ts", "export const a = 2;\n", "Change a");
+    ledger({
+      verdicts: [["ken-thompson-review", "ok", old]],
+      findings: [
+        ["F1", "ken-thompson-review", "major", "src/app.ts:1, a bug", "open", ""],
+        ["F2", "ken-thompson-review", "minor", "src/app.ts:1, a name", "rejected", ""],
+      ],
+    });
+    expect(checkFindings(paths, "api-264").gaps).toEqual([
+      `the ok of ken-thompson-review is on ${old}, a different change than ${head}: get a review of the difference`,
+      "theo-de-raadt has no verdict",
+      'F1 has no disposition ("open"): fix it, or reject it with a reason',
+      "F2 is rejected without a reason",
+    ]);
+  });
+
+  test("a verdict other than ok, a missing ledger, and a lane with no clone are gaps", () => {
+    const head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    expect(checkFindings(paths, "api-264").gaps[0]).toStartWith("no findings ledger at");
+    ledger({ verdicts: [["ken-thompson-review", "ok concept", head], ["theo-de-raadt", "ok", head]] });
+    expect(checkFindings(paths, "api-264").gaps).toEqual(['ken-thompson-review gave "ok concept": fix the named findings, then get a recheck']);
+    expect(checkFindings(paths, "api-999").gaps).toEqual(["no clone holds the lane api-999"]);
+  });
+});
+
+describe("review theo", () => {
+  test("writes the diff and the issue into files, and runs Theo on GLM with the read tools only", () => {
+    const head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const calls: { cmd: string; args: string[] }[] = [];
+    const fake = (cmd: string, args: string[]): Result => {
+      calls.push({ cmd, args });
+      if (cmd === "gh") return { ok: true, out: args.includes("--comments") ? "a comment" : "the issue body", err: "" };
+      return { ok: true, out: "Verdict: ok, on " + head, err: "" };
+    };
+    const r = reviewTheo(join(clone, "src"), "https://github.com/o/r/issues/264", undefined, { run: fake, pi: "pi", model: "zai/glm-5.3" });
+    expect(r).toMatchObject({ head, base: "origin/main", report: `Verdict: ok, on ${head}` });
+    expect(readFileSync(join(clone, "tmp", "review.diff"), "utf8")).toContain("+export const a = 1;");
+    expect(readFileSync(join(clone, "tmp", "review-issue.md"), "utf8")).toBe("the issue body\n\n## Comments\n\na comment\n");
+    expect(readFileSync(join(clone, "tmp", "review-theo.md"), "utf8")).toBe(`Verdict: ok, on ${head}\n`);
+    const pi = calls.find((c) => c.cmd === "pi")?.args ?? [];
+    expect(pi.slice(0, 8)).toEqual(["-p", "--model", "zai/glm-5.3", "--thinking", "high", "--no-session", "--tools", "read,grep,find,ls"]);
+    expect(pi[9]).toStartWith("You are Theo de Raadt of Bell Labs.");
+    expect(pi[10]).toContain(`- Head SHA: ${head}`);
+  });
+
+  test("a failed Pi run names the fallback", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const fake = (cmd: string): Result => (cmd === "gh" ? { ok: true, out: "body", err: "" } : { ok: false, out: "", err: "no model" });
+    expect(() => reviewTheo(clone, "264", undefined, { run: fake, pi: "pi", model: "m" })).toThrow(
+      "pi failed (no model). Give the same task to the theo-de-raadt agent",
+    );
+  });
+});
+
+describe("landing", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  let head: string;
+  let gh: { view: Record<string, unknown>; checks: { name: string; bucket: string }[]; merged: boolean; calls: string[][] };
+
+  const opts = (dryRun = false): LandOpts => ({
+    dryRun,
+    run: (cmd, args) => {
+      if (cmd !== "gh") throw new Error(`unexpected ${cmd}`);
+      gh.calls.push(args);
+      if (args[0] === "pr" && args[1] === "view") return { ok: true, out: JSON.stringify({ ...gh.view, state: gh.merged ? "MERGED" : gh.view.state }), err: "" };
+      if (args[0] === "repo") return { ok: true, out: "main", err: "" };
+      if (args[0] === "pr" && args[1] === "checks") return { ok: gh.checks.every((c) => c.bucket === "pass"), out: JSON.stringify(gh.checks), err: "" };
+      if (args[0] === "pr" && args[1] === "merge") {
+        gh.merged = true;
+        return { ok: true, out: "", err: "" };
+      }
+      if (args[0] === "pr" && args[1] === "revert") return { ok: true, out: "https://github.com/o/r/pull/9", err: "" };
+      throw new Error(`unexpected gh ${args.join(" ")}`);
+    },
+  });
+
+  beforeEach(() => {
+    head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    git(clone, "push", "-q", "origin", "feat/264");
+    gh = {
+      view: { url: PR, state: "OPEN", isDraft: false, headRefOid: head, baseRefName: "main", mergeStateStatus: "CLEAN" },
+      checks: [{ name: "test", bucket: "pass" }],
+      merged: false,
+      calls: [],
+    };
+    const lane = join(paths.state, "lanes", "api-264");
+    writeFileSync(join(lane, "status"), `waiting-merge: ${PR}\n`);
+    writeFileSync(join(lane, "report.md"), `## Proof\n\nVerified by dijkstra-1: https://ci/1, ${head.slice(0, 12)}, ok ok\n`);
+    ledger({ verdicts: [["ken-thompson-review", "ok", head], ["theo-de-raadt", "ok", head]] });
+  });
+
+  test("a dry run checks and merges nothing", () => {
+    expect(land(paths, "api-264", opts(true))).toEqual({ pr: PR, head, merged: false, gaps: [], notes: [] });
+    expect(gh.calls.some((c) => c[1] === "merge")).toBe(false);
+  });
+
+  test("a landing merges the checked head only, then writes done and frees the clone", () => {
+    const r = land(paths, "api-264", opts());
+    expect(r.merged).toBe(true);
+    expect(gh.calls.find((c) => c[1] === "merge")).toEqual(["pr", "merge", PR, "--rebase", "--delete-branch", "--match-head-commit", head]);
+    expect(readFileSync(join(paths.state, "lanes", "api-264", "status"), "utf8")).toBe(`done: ${PR} merged\n`);
+    expect(list(paths)[0].lease).toBeNull();
+  });
+
+  test("names each gap of the PR and of the proof, and merges nothing", () => {
+    gh.view = { ...gh.view, baseRefName: "feat/263", mergeStateStatus: "BEHIND" };
+    gh.checks = [{ name: "test", bucket: "pending" }];
+    writeFileSync(join(paths.state, "lanes", "api-264", "report.md"), "## Proof\n\nVerified by dijkstra-1: https://ci/1, 0000000, ok\n");
+    const r = land(paths, "api-264", opts());
+    expect(r.merged).toBe(false);
+    expect(r.gaps).toEqual([
+      "the base is feat/263, not main: land the PR below it first",
+      "the branch is behind its base: steer the Ken to rebase on a fresh default branch, push with a lease, and give you the new head SHA",
+      "the check test is pending",
+      `the report has no Verified by line for ${head}: steer the Ken to write waiting-verify: again`,
+    ]);
+    expect(gh.merged).toBe(false);
+  });
+
+  test("a PR that is not open gives that one gap", () => {
+    gh.view = { ...gh.view, state: "MERGED", mergeStateStatus: "UNKNOWN" };
+    expect(landPr(PR, opts()).gaps).toEqual(["the PR is merged"]);
+  });
+
+  test("a lane that does not wait for the merge is refused", () => {
+    writeFileSync(join(paths.state, "lanes", "api-264", "status"), "working: tests next: push\n");
+    expect(() => land(paths, "api-264", opts())).toThrow('the status of api-264 is "working: tests next: push", not waiting-merge: <PR URL>');
+  });
+
+  test("a revert opens the revert PR, and lands it on its own checks", () => {
+    expect(revert(PR, opts())).toEqual({ revertPr: "https://github.com/o/r/pull/9" });
+    const r = landPr("https://github.com/o/r/pull/9", opts());
+    expect(r.merged).toBe(true);
+  });
+});
+
+describe("halt and kill", () => {
+  const socket = `bell-labs-halt-test-${process.pid}`;
+  const tmux: SessionOpts["tmux"] = (args, input) => run("tmux", ["-L", socket, "-f", "/dev/null", ...args], undefined, input);
+  afterAll(() => {
+    run("tmux", ["-L", socket, "kill-server"]);
+  });
+
+  const fake = (): SessionOpts => {
+    const program = join(root, "agent");
+    writeFileSync(program, "#!/bin/sh\nexec cat\n");
+    chmodSync(program, 0o755);
+    return { ...DEFAULT_SESSION_OPTS, tmux, programs: { claude: program, pi: program }, isAgent: (_h, cmd) => cmd === "cat", spawnTimeoutMs: 3000 };
+  };
+
+  test("halt steers each session to stop, and spawn refuses until resume", () => {
+    run("tmux", ["-L", socket, "kill-server"]);
+    const o = fake();
+    spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: root }, o);
+    spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "pi", cwd: root }, o);
+    expect(halt(paths, o)).toEqual({ steered: ["api-264", "dijkstra-1"], failed: [] });
+    Bun.sleepSync(300);
+    expect(peek(paths, "api-264", 20, o)).toContain("parked: halted by the user");
+    expect(peek(paths, "dijkstra-1", 20, o)).toContain("start no next pass");
+    expect(isHalted(paths)).toBe(true);
+    expect(() => spawn(paths, { role: "ken", id: "api-265", harness: "claude", cwd: root }, o)).toThrow("Bell Labs is halted. Run bell-labs resume first");
+    expect(resume(paths)).toEqual({ resumed: true });
+    expect(spawn(paths, { role: "ken", id: "api-265", harness: "claude", cwd: root }, o).running).toBe(true);
+  });
+
+  test("kill closes each window at once and halts", () => {
+    run("tmux", ["-L", socket, "kill-server"]);
+    const o = fake();
+    const a = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: root }, o);
+    expect(kill(paths, o)).toEqual({ killed: ["api-264"] });
+    expect(tmux(["display-message", "-p", "-t", a.target, "#{pane_id}"]).ok).toBe(false);
+    expect(registeredSessions(paths)).toEqual([]);
+    expect(existsSync(join(paths.state, "halt"))).toBe(true);
+  });
+});

@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { FINDING_FORMAT } from "./review.ts";
 import { readJson, run, update, writeJson, type Paths, type Result } from "./state.ts";
 
 export type Role = "linus" | "dijkstra" | "ken";
@@ -40,8 +41,11 @@ export const ROLE_PROMPTS: Record<Role, string> = {
   ken: join(dirname(import.meta.dir), "prompts", "ken-thompson.md"),
 };
 
-const THEO_TASK =
-  "Theo has no shell and no network, thus Theo cannot open a URL. Write the diff to `tmp/review.diff` and the issue to `tmp/review-issue.md` (`{ gh issue view <issue>; gh issue view <issue> --comments; }`, because `--comments` prints the comments only). Give these paths in the task.";
+const THEO =
+  "Run `bell-labs review theo --issue <issue> --base <base>`. It writes the diff and the issue into `tmp/`, runs Theo on GLM through Pi, and prints the report (also in `tmp/review-theo.md`).";
+
+/** The lines that each role prompt shares, kept in code so that a command and a prompt use one text. */
+const COMMON_TEXT: Record<string, string> = { finding_format: FINDING_FORMAT };
 
 /** The lines of a role prompt that differ between the harnesses. A role prompt names each one as `{{key}}`. */
 export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
@@ -52,7 +56,7 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
     watch_start: 'If no `bell-labs watch` task runs in this session, start it as a background task (section "Events").',
     watch: "`bell-labs watch` waits for a lane state that needs you, prints the pending events, and stops. Run it as a background task, so that its end starts your next turn. Then:",
     watch_again: "Start `bell-labs watch` again.",
-    theo: `${THEO_TASK} Then run \`pi -p --model zai/glm-5.3 --thinking high --no-session --tools read,grep,find,ls --append-system-prompt "$(sed '1,/^---$/d' "$HOME/.claude/agents/theo-de-raadt.md")" "<task>"\`. The \`sed\` removes the Claude Code front matter. If Pi or GLM is not available, run the \`theo-de-raadt\` agent.`,
+    theo: `${THEO} If it fails, give the same task to the \`theo-de-raadt\` agent.`,
   },
   pi: {
     agent_tool: "the `subagent` tool",
@@ -61,13 +65,13 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
     watch_start: "The `bell-labs` extension runs `bell-labs watch` for you, and sends you the pending events as a message.",
     watch: "The `bell-labs` extension runs `bell-labs watch`, and sends you the pending events as a message. Then:",
     watch_again: "The extension starts the watcher again when your turn ends.",
-    theo: `${THEO_TASK} Then run the \`theo-de-raadt\` agent. It runs on GLM.`,
+    theo: `${THEO} If it fails, write \`needs-decision:\` with the error.`,
   },
 };
 
 export const renderPrompt = (text: string, harness: Harness): string =>
   text.replace(/\{\{([a-z_]+)\}\}/g, (all, key: string) => {
-    const value = HARNESS_TEXT[harness][key];
+    const value = HARNESS_TEXT[harness][key] ?? COMMON_TEXT[key];
     if (value === undefined) throw new Error(`no ${harness} text for ${all}`);
     return value;
   });
@@ -177,6 +181,7 @@ export type Spawned = SessionRecord & { running: boolean; detail: string };
  */
 export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: SessionOpts = DEFAULT_SESSION_OPTS): Spawned => {
   if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude or pi in the home folder");
+  if (isHalted(paths)) throw new Error("Bell Labs is halted. Run bell-labs resume first");
   const session = tmuxSession(paths);
   const known = registeredSessions(paths).find((s) => s.id === a.id);
   if (known && paneState(known.target, opts).exists) throw new Error(`${a.id} already runs in window ${known.target}`);
@@ -252,4 +257,47 @@ export const sessionsMarkdown = (paths: Paths, opts: SessionOpts = DEFAULT_SESSI
     return `| ${s.id} | ${s.role} | ${s.harness} | ${state} | ${s.cwd} | ${s.spawnedAt} |`;
   });
   return ["| Session | Role | Harness | State | Folder | Started |", "| --- | --- | --- | --- | --- | --- |", ...rows].join("\n");
+};
+
+/** While this file exists, `spawn` refuses, and Dijkstra takes no action. */
+export const haltFile = (paths: Paths): string => join(paths.state, "halt");
+export const isHalted = (paths: Paths): boolean => existsSync(haltFile(paths));
+
+const HALT_MESSAGE: Record<Role, string> = {
+  linus: "",
+  ken: "Bell Labs halts. Finish the step that runs now, write your handover into the report, set the status to `parked: halted by the user`, and stop.",
+  dijkstra: "Bell Labs halts. Take no action on your lanes, and start no next pass.",
+};
+
+/** Stops the work at a clean state: each Ken parks itself, and each Dijkstra stops its passes. */
+export const halt = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): { steered: string[]; failed: string[] } => {
+  writeFileSync(haltFile(paths), `halted at ${new Date().toISOString()}\n`);
+  const steered: string[] = [];
+  const failed: string[] = [];
+  for (const s of registeredSessions(paths)) {
+    try {
+      steer(paths, s.id, HALT_MESSAGE[s.role], opts);
+      steered.push(s.id);
+    } catch (error) {
+      failed.push(`${s.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { steered, failed };
+};
+
+/** Stops each pane at once. The lanes keep their files, and Linus restarts them after `resume`. */
+export const kill = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): { killed: string[] } => {
+  writeFileSync(haltFile(paths), `killed at ${new Date().toISOString()}\n`);
+  const killed = registeredSessions(paths).map((s) => {
+    opts.tmux(["kill-window", "-t", s.target]);
+    return s.id;
+  });
+  writeJson(registryFile(paths), { sessions: [] });
+  return { killed };
+};
+
+export const resume = (paths: Paths): { resumed: boolean } => {
+  const halted = isHalted(paths);
+  rmSync(haltFile(paths), { force: true });
+  return { resumed: halted };
 };

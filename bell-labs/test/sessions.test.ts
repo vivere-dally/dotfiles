@@ -1,9 +1,9 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ack, pending, scan, watch } from "../lib/events.ts";
-import { claudeArgs, DEFAULT_SESSION_OPTS, peek, type SessionOpts, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { claudeArgs, DEFAULT_SESSION_OPTS, peek, type SessionOpts, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings, writeSystemPrompt } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
 
 const socket = `bell-labs-test-${process.pid}`;
@@ -42,22 +42,36 @@ beforeEach(() => {
 });
 
 describe("claude arguments", () => {
-  test("a Ken starts as its agent, with the session settings, in auto mode", () => {
-    const args = claudeArgs({ role: "ken", id: "api-264", model: "opus", effort: "high", prompt: "Read your brief" });
-    expect(args.slice(0, 2)).toEqual(["--agent", "ken-thompson"]);
-    expect(args[3]).toEndWith("bell-labs/settings/session.json");
+  test("a Ken keeps the system prompt of Claude Code and gets its own prompt added, with the session settings, in auto mode", () => {
+    const args = claudeArgs({ role: "ken", id: "api-264", model: "opus", effort: "high", prompt: "Read your brief" }, "/state/prompts/ken.md");
+    expect(args).not.toContain("--agent");
+    expect(args[1]).toEndWith("bell-labs/settings/session.json");
     expect(args).toContain("auto");
-    expect(args.slice(-5)).toEqual(["--model", "opus", "--effort", "high", "Read your brief"]);
+    expect(args[args.indexOf("--append-system-prompt-file") + 1]).toBe("/state/prompts/ken.md");
+    expect(args).not.toContain("--disallowedTools");
+    expect(args.slice(-6)).toEqual(["--model", "opus", "--effort", "high", "--", "Read your brief"]);
+  });
+
+  test("a Dijkstra gets no Agent tool, and the tool list does not take the prompt", () => {
+    const args = claudeArgs({ role: "dijkstra", id: "dijkstra-1", prompt: "Start your pass" }, "/state/prompts/dijkstra.md");
+    expect(args.slice(args.indexOf("--disallowedTools"))).toEqual(["--disallowedTools", "Agent", "--", "Start your pass"]);
+  });
+
+  test("the system prompt file holds the role prompt, then the protocol", () => {
+    const text = readFileSync(writeSystemPrompt(paths, "ken"), "utf8");
+    expect(text).toStartWith("# Ken Thompson\n");
+    expect(text.indexOf("# Bell Labs protocol")).toBeGreaterThan(text.indexOf("## The lane"));
+    expect(readFileSync(writeSystemPrompt(paths, "dijkstra"), "utf8")).toStartWith("# Edsger W. Dijkstra\n");
   });
 });
 
 describe("Linus settings", () => {
   const settingsFile = () => join(paths.home, ".claude", "settings.json");
 
-  test("plain claude in the home folder starts Linus", () => {
+  test("plain claude in the home folder starts Linus, through the start hook and not an agent", () => {
     writeLinusSettings(paths);
     const settings = JSON.parse(readFileSync(settingsFile(), "utf8"));
-    expect(settings.agent).toBe("linus-torvalds");
+    expect(settings.agent).toBeUndefined();
     expect(settings.env).toEqual({ BELL_LABS_ROLE: "linus", BELL_LABS_HOME: paths.home, BELL_LABS_ID: "linus-work" });
     expect(settings.statusLine.command).toContain("bell-labs/bin/statusline.ts");
     expect(settings.permissions.deny).toContain("Bash(gh pr merge *--admin*)");
@@ -81,9 +95,27 @@ describe("Linus settings", () => {
     expect(settings.hooks.Stop).toHaveLength(1);
     expect(settings.hooks.SessionStart).toHaveLength(1);
   });
+
+  test("the start text gives Linus its prompt, then the protocol", () => {
+    const r = Bun.spawnSync(["bun", join(import.meta.dir, "..", "bin", "bell-labs.ts"), "start", "--home", paths.home], {
+      // The machine folder comes from HOME, thus HOME stays in the temporary folder of the test.
+      env: { ...process.env, BELL_LABS_HOME: "", HOME: dirname(paths.home) },
+    });
+    const text = r.stdout.toString();
+    expect(r.exitCode).toBe(0);
+    expect(text).toContain("# Linus Torvalds\n");
+    expect(text.indexOf("# Bell Labs protocol")).toBeGreaterThan(text.indexOf("# Linus Torvalds"));
+  });
 });
 
 describe("spawn", () => {
+  test("the pane runs claude with the combined prompt file of the role", () => {
+    const claude = fakeClaude("claude-args", 'echo "ARGS $*"; exec sleep 300');
+    const o = opts(claude, (cmd) => cmd === "sleep");
+    spawn(paths, { role: "ken", id: "api-502", cwd: bin }, o);
+    expect(peek(paths, "api-502", 20, o)).toContain(`--append-system-prompt-file ${join(paths.state, "prompts", "ken.md")}`);
+  });
+
   test("a session counts only when its pane runs the expected program", () => {
     const claude = fakeClaude("claude-ok", "exec sleep 300");
     const got = spawn(paths, { role: "ken", id: "api-264", cwd: bin }, opts(claude, (cmd) => cmd === "sleep"));
@@ -101,10 +133,10 @@ describe("spawn", () => {
   });
 
   test("a pane that dies is not counted, and its output comes back", () => {
-    const claude = fakeClaude("claude-dies", 'echo "invalid agent: ken-thompson"; exit 1');
+    const claude = fakeClaude("claude-dies", 'echo "error: unknown option"; exit 1');
     const got = spawn(paths, { role: "ken", id: "api-400", cwd: bin }, opts(claude, (cmd) => cmd === "sleep"));
     expect(got.running).toBe(false);
-    expect(got.detail).toContain("invalid agent: ken-thompson");
+    expect(got.detail).toContain("error: unknown option");
     expect(() => peek(paths, "api-400", 20, opts(claude, () => true))).toThrow("no session named api-400");
   });
 
@@ -160,6 +192,15 @@ describe("events", () => {
     status("api-301", "needs-decision: keep the old endpoint?");
     scan(paths);
     expect(pending(paths)).toMatchObject([{ lane: "api-301", status: "needs-decision: keep the old endpoint?" }]);
+  });
+
+  test("a proof waits for Dijkstra without an event, and the checked proof wakes Linus", () => {
+    status("api-264", "waiting-verify: https://github.com/o/r/pull/7");
+    scan(paths);
+    expect(pending(paths)).toEqual([]);
+    status("api-264", "waiting-merge: https://github.com/o/r/pull/7");
+    scan(paths);
+    expect(pending(paths)).toMatchObject([{ lane: "api-264", status: "waiting-merge: https://github.com/o/r/pull/7" }]);
   });
 
   test("the same status gives one event, a new status gives a new one", () => {

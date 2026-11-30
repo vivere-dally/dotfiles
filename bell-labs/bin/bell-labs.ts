@@ -2,14 +2,18 @@
 import { join } from "node:path";
 import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, pending, watch } from "../lib/events.ts";
+import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
-import { peek, type Role, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { PROTOCOL, peek, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { existsSync, readFileSync } from "node:fs";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
 const USAGE = `Usage: bell-labs <command>
 
   init                                   Make the state folder, and make plain claude in the home folder start Linus
-  start                                  What each Linus session runs first: init, then tmp weekly
+  start                                  What each Linus session runs first: init, tmp weekly, then the prompt of Linus,
+                                         the protocol, the handover, the open cards, the pending events, and the sessions
+  panel                                  Name the reviewers of the branch in the current folder, from its diff
   clone acquire <repo> --lane <lane>     Give a clone of <repo> that no lane holds to <lane>, or make one
   clone release <clone> [--lane <lane>] [--force]
                                          Free a clean clone. --force frees the clone of an interrupted lane
@@ -45,12 +49,16 @@ const main = (argv: string[]): unknown => {
     if (!value) throw new Error(`missing ${what}\n\n${USAGE}`);
     return value;
   };
-  const command = ["start", "spawn", "steer", "peek", "teardown", "sessions", "watch"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  const command = ["start", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "help"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
   switch (command) {
     case "init":
       return { made: init(paths), settings: writeLinusSettings(paths) };
     case "start":
-      return { made: init(paths), settings: writeLinusSettings(paths), tmpCleaned: weeklyTmpClean(paths) };
+      return startText(paths);
+    case "panel":
+      return panel(paths, process.cwd());
+    case "help":
+      return USAGE;
     case "clone acquire":
       return acquire(paths, need(target, "<repo>"), need(flag(argv, "--lane"), "--lane <lane>"));
     case "clone release":
@@ -101,6 +109,27 @@ const main = (argv: string[]): unknown => {
     default:
       throw new Error(USAGE);
   }
+};
+
+const section = (title: string, file: string): string =>
+  `## ${title}\n\n${existsSync(file) ? readFileSync(file, "utf8").trim() || "(empty)" : "(missing)"}`;
+
+/** The output of the SessionStart hook of Linus. Claude Code adds it to the context of the session. */
+const startText = (paths: Paths): string => {
+  init(paths);
+  writeLinusSettings(paths);
+  const cleaned = weeklyTmpClean(paths);
+  const events = pending(paths);
+  return [
+    "# Bell Labs start",
+    `Home: ${paths.home}. ${cleaned ? "The weekly cleanup deleted tmp/." : "The weekly cleanup of tmp/ is not due."}`,
+    readFileSync(ROLE_PROMPTS.linus, "utf8").trim(),
+    readFileSync(PROTOCOL, "utf8").trim(),
+    section("Handover", join(paths.state, "handover.md")),
+    section("Open cards", join(paths.state, "cards.md")),
+    `## Pending events\n\n${events.length ? events.map((e) => `- ${e.id}: ${e.lane} ${e.status}`).join("\n") : "(none)"}`,
+    `## Sessions\n\n${sessionsMarkdown(paths)}`,
+  ].join("\n\n");
 };
 
 const defaultPrompt = (paths: Paths, role: Role, id: string): string =>

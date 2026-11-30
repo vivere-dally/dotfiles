@@ -20,7 +20,7 @@ The persona names honor great engineers. Each agent works in the spirit of its n
 | D. Richard Hipp | The only agent that writes tests. | Subagent of Ken | Ken |
 | Michael Stonebraker | Does all database work (queries, migrations, schema). A fresh Stonebraker reviews each DB diff. | Subagent of Ken | Ken |
 | Theo de Raadt | Security review of each PR. Mandatory. Read-only. | Headless Pi run with GLM 5.3. If Pi or GLM is not available: Claude or Codex. | Ken |
-| Ken (review mode) | General review of the PR. Gets the diff, the issue, and the specs, not the report of the builder. | Fresh subagent | Ken |
+| Ken (review) | General review of the PR. Gets the diff, the issue, and the specs, not the report of the builder. | Fresh subagent | Ken |
 | Codex | Audit of the OpenSpec artifacts, one pass. | Headless `codex exec`, read-only sandbox | Ken |
 
 Rules:
@@ -79,7 +79,8 @@ The status file holds one line:
 | `working: <what> next: <step>` | The lane works. | Any other state |
 | `waiting-ci: <run URL>` | The lane waits for CI. | CI ends |
 | `waiting-user: <card id>` | The lane waits for a card. | The user answers |
-| `waiting-merge: <PR URL>` | The PR is ready and waits in the landing queue or for human approvals. | Merge, or a change request |
+| `waiting-verify: <PR URL>` | The proof is in the report and waits for Dijkstra. | Dijkstra writes `waiting-merge:`, or steers the gap |
+| `waiting-merge: <PR URL>` | Dijkstra checked the proof. The PR waits in the landing queue or for human approvals. | Merge, or a change request |
 | `needs-decision: <question>` | The lane needs an answer. | Dijkstra, Linus, or a card answers |
 | `parked: <reason>` | Dijkstra or Linus stopped the lane. | Linus restarts it or tears it down |
 | `done: <proof>` | The PR merged. | Teardown |
@@ -114,13 +115,18 @@ Dijkstra parks only a `working:` lane that makes no progress for 3 passes. Progr
 
 ### Review
 
-16. When CI is green, the panel script selects the reviewers from the diff paths: Ken (review mode) and Theo always, Stonebraker when the diff touches the database. Each review records the head SHA that it reviewed.
-17. Each finding gets a disposition: fixed, rejected with a reason, or open. A rejected finding goes back to the reviewer that raised it, for one recheck. A recheck examines the fixed findings, the rejected findings, and defects that a fix caused.
+16. When CI is green, the panel script selects the reviewers from the diff paths: Ken (review) and Theo always, Stonebraker when the diff touches the database. Each review records the head SHA that it reviewed.
+17. Each finding gets a disposition: fixed, rejected with a reason, or open. A rejected finding goes back to the reviewer that raised it, for one recheck. A recheck examines the fixed findings, the rejected findings, and defects that a fix caused. Each review ends at `ok` on the head SHA:
+    - `ok`: the change can merge when each finding has a disposition.
+    - `ok concept`: the approach is correct, but the code must change before the merge. The reviewer names the findings that must be fixed, and a recheck gives the next verdict.
+    - `not ok`: the approach is wrong. The change needs a different design.
+
+    Each reviewer prompt starts from the goal (find each defect). Its list of points is the minimum of the review, not its limit. Each finding has a severity and a confidence, and Ken sorts them.
 18. After 2 failed review rounds, Linus raises the model one step. After one more failed round, the open findings become a card.
 19. Ken folds the review fixes into the commits that they fix (`git commit --fixup`, `git rebase --autosquash`), because merges are rebases and each commit lands on `main`. After the autosquash, the tree must be the same as the reviewed tree. If it is not, the difference gets a review.
 20. Ken does `opsx sync` and `opsx archive` as the last commit. Each repo ignores `openspec/changes/archive/`.
-21. CI is green again. Ken marks the PR ready, writes `waiting-merge:`, and records the accepted findings of each reviewer in its report.
-22. Dijkstra makes sure that the proof is true: the CI run, the reviewed SHA, the PR state.
+21. CI is green again. Ken marks the PR ready, records the accepted findings of each reviewer in its report, and writes `waiting-verify:`.
+22. Dijkstra makes sure that the proof is true: the CI run, the reviewed SHA, the verdicts, the PR state. Then Dijkstra writes the `Verified by` line and moves the status to `waiting-merge:`, which wakes Linus.
 
 ### Landing
 
@@ -264,7 +270,7 @@ Other rules:
 
 - The watcher (`bell-labs watch`) runs as a background task in the Linus session. It wakes only on `needs-decision:`, `waiting-user:`, `waiting-merge:`, `parked:`, and `done:`. The task stops at the first event, and its end starts a turn of Linus. Linus handles the events, acknowledges them, and starts the watcher again. Dijkstra can also send a message to Linus with `SendMessage`, which starts a turn of an idle session. The watcher writes each event to `events/` until Linus acknowledges it. No script types into the pane of Linus.
 - Scripts can type into the panes of Dijkstra and Ken (`bell-labs steer`, a bracketed paste and then Enter). tmux targets each window by its id (`@N`), because a window name is not unique.
-- The user starts Linus with plain `claude` in the home folder, best inside tmux, so that Linus keeps running when the terminal closes. `bell-labs init` writes `<home>/.claude/settings.json` one time: the Linus agent, the Bell Labs environment, the status line, the deny rules, and a SessionStart hook. The hook runs `bell-labs start` (the state folder and the weekly cleanup of `tmp/`). Each other key of that file stays. A session that starts in a clone reads the settings of that clone, thus it is not Linus. Dijkstra and the Kens run in the tmux session `bell-labs-<folder>`.
+- The user starts Linus with plain `claude` in the home folder, best inside tmux, so that Linus keeps running when the terminal closes. `bell-labs init` writes `<home>/.claude/settings.json` one time: the Bell Labs environment, the status line, the deny rules, and a SessionStart hook. The hook runs `bell-labs start`: the state folder, the weekly cleanup of `tmp/`, and a text that Claude Code adds to the context of Linus (the prompt of Linus, the protocol, the handover, the open cards, the pending events, and the sessions). No role runs as a Claude Code agent (`--agent` or the `agent` setting), because an agent prompt replaces the system prompt of Claude Code. `spawn` writes the role prompt and the protocol into one file, and Claude Code adds it to its system prompt (`--append-system-prompt-file`). Each other key of that file stays. A session that starts in a clone reads the settings of that clone, thus it is not Linus. Dijkstra and the Kens run in the tmux session `bell-labs-<folder>`.
 - A launchd supervisor, outside the models:
   - makes sure that each registered pane runs Claude
   - resumes the panes after a usage-limit reset
@@ -301,14 +307,17 @@ Run `scripts/llm-capabilities.sh` after each change to a template.
 
 | Path | Content |
 | --- | --- |
-| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `clone`, `slot reset`, `memory`, `tmp weekly`, `start`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `events ack`. Later: `halt`, `kill`, `permit`, `panel`, `land`. |
+| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `start`, `clone`, `slot reset`, `memory`, `tmp weekly`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `events ack`, `panel`, `help`. Later: `halt`, `kill`, `permit`. |
 | `bell-labs/bin/statusline.ts` | The status line of Bell Labs sessions. It writes the context use to `context/<id>`. |
 | `bell-labs/lib/`, `bell-labs/test/` | The code of the CLI and its tests, which use real git repos in a temporary folder |
 | `bell-labs/settings/session.json` | The Claude Code settings that each Bell Labs session starts with: the deny rules |
 | `bell-labs/launchd/` | The supervisor and its launchd plist |
-| `bell-labs/docs/testing-philosophy.md` | The testing philosophy for Hipp |
-| `claude/.claude/agents/` | `linus-torvalds.md`, `edsger-dijkstra.md`, `ken-thompson.md`, `richard-hipp.md`, `michael-stonebraker.md`, `ken-thompson-review.md` |
-| `llm-capabilities/pi/agents/theo-de-raadt.md` | The Theo agent for Pi |
+| `bell-labs/docs/protocol.md` | The shared protocol of Linus, Dijkstra, and Ken: the state files, the status line, the brief, the report, the cards, and restarts. `bell-labs start` gives it to Linus, and `spawn` adds it to the system prompt of Dijkstra and Ken. |
+| `bell-labs/prompts/` | `linus-torvalds.md`, `edsger-dijkstra.md`, `ken-thompson.md`: the prompts of the roles that run as sessions. Plain Markdown, thus Pi can add them with `--append-system-prompt` too. |
+| `.local/bin/bell-labs` | The command on `PATH`. It runs the CLI of the live dotfiles. |
+| `bell-labs/docs/landing.md` | The landing procedure. Linus reads it when a lane writes `waiting-merge:`. |
+| `bell-labs/docs/testing-philosophy.md` | The testing philosophy for Hipp and for the reviewers |
+| `claude/.claude/agents/` | The subagents of Ken: `ken-thompson-review.md`, `richard-hipp.md`, `michael-stonebraker.md`, `michael-stonebraker-review.md`, `theo-de-raadt.md`. Each has a list of allowed tools, thus no subagent gets the MCP tools of the session. Pi runs Theo with the same file, through `--append-system-prompt`. |
 | `llm-capabilities/skills/` | Skills for the flows that more than one role uses (for example the landing queue and the card format) |
 
 Proposed language for the CLI and the permit server: TypeScript on Bun, because `llm-capabilities/` already uses Bun.

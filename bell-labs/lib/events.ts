@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { readJson, writeJson, type Paths } from "./state.ts";
 
-/** The status kinds that need Linus. `working:` and `waiting-ci:` belong to Dijkstra. */
+/** The status kinds that need Linus. `working:`, `waiting-ci:`, and `waiting-verify:` belong to Dijkstra. */
 export const WAKE_KINDS = new Set(["needs-decision", "waiting-user", "waiting-merge", "parked", "done"]);
 
 export type LaneEvent = { id: string; lane: string; status: string };

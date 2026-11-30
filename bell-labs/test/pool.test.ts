@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquire, type CloneOpts, list, release, resetSlot, setEnvKeys } from "../lib/clones.ts";
+import { acquire, type CloneOpts, leaseClone, list, pickClone, release, resetSlot, setEnvKeys } from "../lib/clones.ts";
 import { gatherMemory, projectFolderName, sharedMemoryDir } from "../lib/memory.ts";
 import { panel } from "../lib/panel.ts";
 import { init, pathsFor, type Paths, weeklyTmpClean, writeJson } from "../lib/state.ts";
@@ -87,6 +87,30 @@ describe("clone acquire", () => {
     const second = acquire(fx.paths, "api", "api-301", fx.opts);
     expect(second).toMatchObject({ clone: "api-catelyn-stark", slot: 2 });
     expect(envOf(second.path)).toContain("APP_PORT=8290\n");
+  });
+
+  test("the fetch of a pick runs without the registry lock", () => {
+    const first = acquire(fx.paths, "api", "api-264", fx.opts);
+    release(fx.paths, first.clone, "api-264");
+    // A hook that fails while the lock exists: git runs it in the fetch of whyNotFree.
+    const hook = join(first.path, ".git", "hooks", "reference-transaction");
+    writeFileSync(hook, `#!/bin/sh\ntest ! -d "${join(fx.paths.state, "clones.json.lock")}" || { echo locked >> "${join(first.path, "..", "lock-seen")}"; }\n`);
+    chmodSync(hook, 0o755);
+    writeFileSync(join(fx.seed, "README.md"), "next\n");
+    sh(fx.seed, "commit", "--quiet", "-am", "Next");
+    sh(fx.seed, "push", "--quiet", "origin", "main");
+    acquire(fx.paths, "api", "api-301", fx.opts);
+    expect(existsSync(join(first.path, "..", "lock-seen"))).toBe(false);
+  });
+
+  test("a clone that another lane leased after the pick is not leased again, and the next pick takes a new clone", () => {
+    const first = acquire(fx.paths, "api", "api-264", fx.opts);
+    release(fx.paths, first.clone, "api-264");
+    const pick = pickClone(fx.paths, "api", "api-301");
+    expect(pick.clone?.name).toBe("api-eddard-stark");
+    expect(leaseClone(fx.paths, "api", "api-400", pick)).toMatchObject({ name: "api-eddard-stark", lease: { lane: "api-400" } });
+    expect(leaseClone(fx.paths, "api", "api-301", pick)).toBeUndefined();
+    expect(acquire(fx.paths, "api", "api-301", fx.opts)).toMatchObject({ clone: "api-catelyn-stark", created: true });
   });
 
   test("a lane holds one clone at a time", () => {

@@ -128,7 +128,11 @@ export const checkFindings = (paths: Paths, lane: string, head?: string): Findin
   const clone = list(paths).find((c) => c.lease?.lane === lane);
   if (!clone) return { ok: false, head: head ?? "", reviewers: [], gaps: [`no clone holds the lane ${lane}`], notes };
   const at = head ?? git(clone.path, "rev-parse", "HEAD").out;
-  const reviewers = panel(paths, clone.path).reviewers;
+  // The panel comes from the diff of the head, not from the branch that the clone has out.
+  if (!git(clone.path, "rev-parse", "--verify", "--quiet", `${at}^{commit}`).ok) {
+    return { ok: false, head: at, reviewers: [], gaps: [`the clone of ${lane} has no commit ${at}: steer the Ken to fetch it`], notes };
+  }
+  const reviewers = panel(paths, clone.path, at).reviewers;
   const file = join(paths.state, "lanes", lane, "findings.md");
   if (!existsSync(file)) return { ok: false, head: at, reviewers, gaps: [`no findings ledger at ${file}`], notes };
   const ledger = parseLedger(readFileSync(file, "utf8"));

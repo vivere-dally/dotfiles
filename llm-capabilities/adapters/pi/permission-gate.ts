@@ -187,15 +187,20 @@ const projectRoot = (cwd: string): string => {
  * temporary folders, the roots of `PI_GATE_WRITE_ROOTS` (separated by colons), and the
  * output files of pi-subagents. A change of the folder itself still asks.
  */
+let rootsCache: { key: string; roots: string[] } | undefined;
+
 const writeRoots = (): string[] => {
+  const key = process.env.PI_GATE_WRITE_ROOTS ?? "";
+  if (rootsCache?.key === key) return rootsCache.roots;
   const roots = new Set(["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", tmpdir()]);
   try {
     roots.add(realpathSync(tmpdir()));
   } catch {
     // A missing temporary folder leaves the other roots.
   }
-  for (const root of (process.env.PI_GATE_WRITE_ROOTS ?? "").split(":")) if (root) roots.add(resolve(expandHome(root)));
-  return [...roots];
+  for (const root of key.split(":")) if (root) roots.add(resolve(expandHome(root)));
+  rootsCache = { key, roots: [...roots] };
+  return rootsCache.roots;
 };
 
 // pi-subagents writes the output files of a child under ~/.pi/agent/sessions/<project>/subagent-artifacts/.

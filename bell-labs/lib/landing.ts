@@ -40,7 +40,8 @@ const prGaps = (opts: LandOpts, pr: PrView): string[] => {
   const repo = /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(pr.url)?.[1];
   const defaultBranch = repo ? gh(opts, ["repo", "view", repo, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]) : "";
   if (pr.baseRefName !== defaultBranch) gaps.push(`the base is ${pr.baseRefName}, not ${defaultBranch}: land the PR below it first`);
-  const state = MERGE_STATE[pr.mergeStateStatus];
+  // A state that GitHub does not document, or none at all, must not pass as clean.
+  const state = pr.mergeStateStatus in MERGE_STATE ? MERGE_STATE[pr.mergeStateStatus] : `GitHub gives no known merge state ("${pr.mergeStateStatus}")`;
   if (state) gaps.push(state);
   // `gh pr checks` exits with a code that is not 0 while a check fails or waits, and still prints the JSON.
   const checks = JSON.parse(opts.run("gh", ["pr", "checks", pr.url, "--json", "name,bucket"]).out || "[]") as { name: string; bucket: string }[];

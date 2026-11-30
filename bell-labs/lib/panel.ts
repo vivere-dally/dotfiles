@@ -7,12 +7,17 @@ export const DEFAULT_DB_PATHS = ["(^|/)(migrations?|sql|schema|db)/", "\\.sql$",
 
 export type Panel = { reviewers: string[]; databaseFiles: string[]; base: string };
 
-/** The reviewers of the branch in `cwd`, from its diff against the default branch. The builder does not choose them. */
-export const panel = (paths: Paths, cwd: string): Panel => {
+/**
+ * The reviewers of a change, from its diff against the default branch: of `head`, or of the
+ * branch in `cwd`. The builder does not choose them.
+ */
+export const panel = (paths: Paths, cwd: string, head = "HEAD"): Panel => {
   const top = git(cwd, "rev-parse", "--show-toplevel").out;
   if (!top) throw new Error(`${cwd} is not in a git repository`);
   const branch = git(top, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out || "origin/main";
-  const files = git(top, "diff", "--name-only", `${branch}...HEAD`).out.split("\n").filter(Boolean);
+  const diff = git(top, "diff", "--name-only", `${branch}...${head}`);
+  if (!diff.ok) throw new Error(`git diff ${branch}...${head}: ${diff.err}`);
+  const files = diff.out.split("\n").filter(Boolean);
   // git gives the real path, and the registry keeps the path as it was given (macOS links /var to /private/var).
   const clone = readJson<{ clones: { repo: string; path: string }[] }>(join(paths.state, "clones.json"), { clones: [] }).clones.find(
     (c) => existsSync(c.path) && realpathSync(c.path) === realpathSync(top),

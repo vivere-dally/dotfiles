@@ -153,6 +153,18 @@ describe("the findings check", () => {
     ]);
   });
 
+  test("the panel comes from the head, not from the branch that the clone has out", () => {
+    const head = commit(clone, "sql/migrations/0002_add.up.sql", "create table t (id int);\n", "Add a table");
+    git(clone, "switch", "-q", "main");
+    ledger({ verdicts: [["ken-thompson-review", "ok", head], ["theo-de-raadt", "ok", head]] });
+    const r = checkFindings(paths, "api-264", head);
+    expect(r.reviewers).toContain("michael-stonebraker-review");
+    expect(r.gaps).toEqual(["michael-stonebraker-review has no verdict"]);
+    expect(checkFindings(paths, "api-264", "1234567890abcdef1234567890abcdef12345678").gaps).toEqual([
+      "the clone of api-264 has no commit 1234567890abcdef1234567890abcdef12345678: steer the Ken to fetch it",
+    ]);
+  });
+
   test("a verdict other than ok, a missing ledger, and a lane with no clone are gaps", () => {
     const head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
     expect(checkFindings(paths, "api-264").gaps[0]).toStartWith("no findings ledger at");
@@ -254,6 +266,11 @@ describe("landing", () => {
       `the report has no Verified by line for ${head}: steer the Ken to write waiting-verify: again`,
     ]);
     expect(gh.merged).toBe(false);
+  });
+
+  test("a merge state that GitHub does not give is a gap", () => {
+    gh.view = { ...gh.view, mergeStateStatus: null };
+    expect(landPr(PR, opts()).gaps).toEqual(['GitHub gives no known merge state ("null")']);
   });
 
   test("a PR that is not open gives that one gap", () => {

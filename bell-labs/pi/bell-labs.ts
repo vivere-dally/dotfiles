@@ -116,11 +116,10 @@ export const eventsMessage = (events: LaneEvent[]): string =>
   ].join("\n");
 
 export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BELL_LABS_OPTS) {
-  // A subagent child inherits the environment of its parent, but it is not the session.
-  if (process.env.PI_SUBAGENT_CHILD === "1") return;
   let session: BellLabsSession | undefined;
-  // `pi -p` (Theo, for example) inherits the environment of the session that runs it.
-  // It gets the deny rules, but it is not that session.
+  // `pi -p` (Theo, for example) and a subagent child inherit the environment of the session
+  // that runs them. They get the deny rules, but they are not that session. A process that a
+  // child starts inherits PI_SUBAGENT_CHILD too.
   let interactive = false;
   let startText = "";
   let busy = false;
@@ -171,7 +170,7 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
     } catch (error) {
       ctx.ui.notify(`Bell Labs has no deny rules: ${error instanceof Error ? error.message : String(error)}`, "error");
     }
-    interactive = ctx.hasUI;
+    interactive = ctx.hasUI && process.env.PI_SUBAGENT_CHILD !== "1";
     if (!interactive) return;
     notify = (message) => ctx.ui.notify(message, "error");
     if (session.role === "linus") {

@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ack, pending, scan, watch } from "../lib/events.ts";
-import { claudeArgs, DEFAULT_SESSION_OPTS, peek, piArgs, type SessionOpts, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings, writeSystemPrompt } from "../lib/sessions.ts";
+import { claudeArgs, DEFAULT_SESSION_OPTS, peek, piArgs, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings, writeSystemPrompt } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
 
 const socket = `bell-labs-test-${process.pid}`;
@@ -72,6 +72,22 @@ describe("claude arguments", () => {
     const pi = readFileSync(writeSystemPrompt(paths, "dijkstra", "pi"), "utf8");
     expect(pi).toStartWith("# Edsger W. Dijkstra\n");
     expect(pi).toContain("The `bell-labs` extension starts your next pass after 5 minutes.");
+  });
+});
+
+describe("the status line", () => {
+  test("a missing file of the status line command is a warning", () => {
+    const home = join(paths.home, "user");
+    const warnings = statusLineWarnings(home);
+    expect(warnings).toEqual([
+      `${home}/.local/bin/bun is missing: the status line cannot record the context use, thus no restart at 80% comes`,
+      `${home}/dotfiles/bell-labs/bin/statusline.ts is missing: the status line cannot record the context use, thus no restart at 80% comes`,
+    ]);
+    for (const file of [join(home, ".local", "bin", "bun"), join(home, "dotfiles", "bell-labs", "bin", "statusline.ts")]) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "");
+    }
+    expect(statusLineWarnings(home)).toEqual([]);
   });
 });
 

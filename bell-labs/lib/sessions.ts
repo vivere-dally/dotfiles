@@ -50,6 +50,8 @@ export const writeSystemPrompt = (paths: Paths, role: Role): string => {
 
 const registryFile = (paths: Paths) => join(paths.state, "sessions.json");
 
+export const registeredSessions = (paths: Paths): SessionRecord[] => readJson<SessionRegistry>(registryFile(paths), { sessions: [] }).sessions;
+
 /** The live copy of the dotfiles. Settings that Claude Code reads point here, not at the clone that ran this code. */
 const LIVE_BELL_LABS = "$HOME/dotfiles/bell-labs";
 
@@ -124,7 +126,7 @@ export type Spawned = SessionRecord & { running: boolean; detail: string };
 export const spawn = (paths: Paths, a: ClaudeArgs & { cwd: string }, opts: SessionOpts = DEFAULT_SESSION_OPTS): Spawned => {
   if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude in the home folder");
   const session = tmuxSession(paths);
-  const known = readJson<SessionRegistry>(registryFile(paths), { sessions: [] }).sessions.find((s) => s.id === a.id);
+  const known = registeredSessions(paths).find((s) => s.id === a.id);
   if (known && paneState(known.target, opts).exists) throw new Error(`${a.id} already runs in window ${known.target}`);
   const hasSession = opts.tmux(["has-session", "-t", `=${session}`]).ok;
   const names = hasSession ? opts.tmux(["list-windows", "-t", `=${session}`, "-F", "#{window_name}"]).out.split("\n") : [];
@@ -158,7 +160,7 @@ export const spawn = (paths: Paths, a: ClaudeArgs & { cwd: string }, opts: Sessi
 };
 
 const find = (paths: Paths, id: string): SessionRecord => {
-  const record = readJson<SessionRegistry>(registryFile(paths), { sessions: [] }).sessions.find((s) => s.id === id);
+  const record = registeredSessions(paths).find((s) => s.id === id);
   if (!record) throw new Error(`no session named ${id}`);
   return record;
 };
@@ -191,7 +193,7 @@ export const teardown = (paths: Paths, id: string, opts: SessionOpts = DEFAULT_S
 };
 
 export const sessionsMarkdown = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): string => {
-  const rows = readJson<SessionRegistry>(registryFile(paths), { sessions: [] }).sessions.map((s) => {
+  const rows = registeredSessions(paths).map((s) => {
     const pane = paneState(s.target, opts);
     const state = !pane.exists ? "gone" : pane.dead ? "dead" : opts.isClaude(pane.command) ? "runs Claude" : `runs ${pane.command}`;
     return `| ${s.id} | ${s.role} | ${state} | ${s.cwd} | ${s.spawnedAt} |`;

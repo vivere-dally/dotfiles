@@ -15,7 +15,7 @@ The persona names honor great engineers. Each agent works in the spirit of its n
 | Name | Job | Runtime | Started by |
 | --- | --- | --- | --- |
 | Linus Torvalds | The partner of the user for ideas, system design, and new work. Opens all GitHub issues. Starts lanes. Manages clones, slots, and memory. Owns the landing queue and merges. Writes no product code. | Long-lived Claude Code session in tmux | The user |
-| Edsger W. Dijkstra | Owns a maximum of 7 lanes. Does a pass every 5 minutes. Nudges stuck lanes, relays questions, makes sure that each `done:` claim has proof, parks a lane with no progress. | Long-lived Claude Code session in tmux | Linus |
+| Edsger W. Dijkstra | Owns a maximum of 7 lanes. Does a pass every 5 minutes. Nudges stuck lanes, makes sure that each proof holds, parks a lane with no progress. | Long-lived Claude Code session in tmux | Linus |
 | Ken Thompson | Owns one issue from the start to a green, reviewed PR. Writes the OpenSpec artifacts and the product code. | One Claude Code session in tmux for each issue, in its own clone | Linus |
 | D. Richard Hipp | The only agent that writes tests. | Subagent of Ken | Ken |
 | Michael Stonebraker | Does all database work (queries, migrations, schema). A fresh Stonebraker reviews each DB diff. | Subagent of Ken | Ken |
@@ -79,9 +79,9 @@ The status file holds one line:
 | `working: <what> next: <step>` | The lane works. | Any other state |
 | `waiting-ci: <run URL>` | The lane waits for CI. | CI ends |
 | `waiting-user: <card id>` | The lane waits for a card. | The user answers |
-| `waiting-verify: <PR URL>` | The proof is in the report and waits for Dijkstra. | Dijkstra writes `waiting-merge:`, or steers the gap |
+| `waiting-verify: <PR URL>` | The proof is in the report and waits for Dijkstra, and for the approval of a person where the repo needs one. | Dijkstra writes `waiting-merge:`, or steers the gap |
 | `waiting-merge: <PR URL>` | Dijkstra checked the proof. The PR waits in the landing queue or for human approvals. | Merge, or a change request |
-| `needs-decision: <question>` | The lane needs an answer. | Dijkstra, Linus, or a card answers |
+| `needs-decision: <question>` | The lane needs an answer. | Linus or a card answers |
 | `parked: <reason>` | Dijkstra or Linus stopped the lane. | Linus restarts it or tears it down |
 | `done: <proof>` | The PR merged. | Teardown |
 
@@ -106,7 +106,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 3 passes. Progr
 
 8. Ken reads the issue, then does `opsx:explore` with the issue as the input, then `opsx:ff`.
 9. If `main` is red or CI is flaky before the work starts, Ken stops and reports the root cause. The user decides.
-10. If the clarity gate stops, Ken writes `needs-decision:`. Dijkstra or Linus answers from `DECISIONS.md`, or Linus makes a card.
+10. If the clarity gate stops, Ken writes `needs-decision:`. Linus answers from `DECISIONS.md`, or makes a card.
 11. Codex audits the artifacts one time. Ken fixes the critical findings that it accepts. No second audit.
 12. Ken gives the database tasks to Stonebraker and does the other tasks.
 13. Tests: for a bug, Hipp writes the failing regression test before the fix, and the report shows the failure output. For a feature, Hipp writes the tests after the implementation, from the spec scenarios.
@@ -268,7 +268,7 @@ Other rules:
 
 ## 12. Supervision and restarts
 
-- The watcher (`bell-labs watch`) runs as a background task in the Linus session. It wakes only on `needs-decision:`, `waiting-user:`, `waiting-merge:`, `parked:`, and `done:`. The task stops at the first event, and its end starts a turn of Linus. Linus handles the events, acknowledges them, and starts the watcher again. Dijkstra can also send a message to Linus with `SendMessage`, which starts a turn of an idle session. The watcher writes each event to `events/` until Linus acknowledges it. No script types into the pane of Linus.
+- The watcher (`bell-labs watch`) runs as a background task in the Linus session. It wakes only on `needs-decision:`, `waiting-user:`, `waiting-merge:`, `parked:`, and `done:`, and when a Dijkstra uses 80% of its context. The task stops at the first event, and its end starts a turn of Linus. Linus handles the events, acknowledges them, and starts the watcher again. Dijkstra can also send a message to Linus with `SendMessage`, which starts a turn of an idle session. The watcher writes each event to `events/` until Linus acknowledges it. No script types into the pane of Linus.
 - Scripts can type into the panes of Dijkstra and Ken (`bell-labs steer`, a bracketed paste and then Enter). tmux targets each window by its id (`@N`), because a window name is not unique.
 - The user starts Linus with plain `claude` in the home folder, best inside tmux, so that Linus keeps running when the terminal closes. `bell-labs init` writes `<home>/.claude/settings.json` one time: the Bell Labs environment, the status line, the deny rules, and a SessionStart hook. The hook runs `bell-labs start`: the state folder, the weekly cleanup of `tmp/`, and a text that Claude Code adds to the context of Linus (the prompt of Linus, the protocol, the handover, the open cards, the pending events, and the sessions). No role runs as a Claude Code agent (`--agent` or the `agent` setting), because an agent prompt replaces the system prompt of Claude Code. `spawn` writes the role prompt and the protocol into one file, and Claude Code adds it to its system prompt (`--append-system-prompt-file`). Each other key of that file stays. A session that starts in a clone reads the settings of that clone, thus it is not Linus. Dijkstra and the Kens run in the tmux session `bell-labs-<folder>`.
 - A launchd supervisor, outside the models:
@@ -277,7 +277,7 @@ Other rules:
   - restarts a dead Dijkstra or Ken from its files
   - holds `caffeinate` while lanes run
 - Compaction stays off for all roles (`autoCompactEnabled: false`).
-  - Ken and Dijkstra start again at about 80% of the context: `/clear`, then "read your brief, status, and report, and continue from `next:`".
+  - Ken starts again at about 80% of the context: Dijkstra steers `/clear`, then "read your brief, status, and report, and continue from `next:`". At 80%, the watcher wakes Linus for a Dijkstra, and Linus tears it down and spawns it again from its files.
   - Linus starts again only at a pause in the conversation, after it writes the open discussion (topic, positions, open questions) into `handover.md`.
   - A status line script writes `context_window.used_percentage` of each session to its state file. The supervisor reads it.
 - Each morning, Linus starts again from `handover.md`.

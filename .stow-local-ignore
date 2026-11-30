@@ -37,3 +37,6 @@ scripts
 
 # Agent capabilities, linked by scripts/llm-capabilities.sh
 ^/llm-capabilities
+
+# Bell Labs runs from the repository through ~/.local/bin/bell-labs
+^/bell-labs

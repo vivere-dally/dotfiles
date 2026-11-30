@@ -1,0 +1,3 @@
+#!/bin/sh
+# The Bell Labs CLI of the live dotfiles. Sessions and hooks run it from any folder.
+exec "$HOME/.local/bin/bun" "$HOME/dotfiles/bell-labs/bin/bell-labs.ts" "$@"

@@ -1,0 +1,29 @@
+import { existsSync, realpathSync } from "node:fs";
+import { basename, join } from "node:path";
+import { git, readJson, type Paths } from "./state.ts";
+
+/** Paths that hold database work, unless `repos.json` gives `dbPaths` (regular expressions) for the repo. */
+export const DEFAULT_DB_PATHS = ["(^|/)(migrations?|sql|schema|db)/", "\\.sql$", "(^|/)schema\\.[a-z]+$"];
+
+export type Panel = { reviewers: string[]; databaseFiles: string[]; base: string };
+
+/** The reviewers of the branch in `cwd`, from its diff against the default branch. The builder does not choose them. */
+export const panel = (paths: Paths, cwd: string): Panel => {
+  const top = git(cwd, "rev-parse", "--show-toplevel").out;
+  if (!top) throw new Error(`${cwd} is not in a git repository`);
+  const branch = git(top, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out || "origin/main";
+  const files = git(top, "diff", "--name-only", `${branch}...HEAD`).out.split("\n").filter(Boolean);
+  // git gives the real path, and the registry keeps the path as it was given (macOS links /var to /private/var).
+  const clone = readJson<{ clones: { repo: string; path: string }[] }>(join(paths.state, "clones.json"), { clones: [] }).clones.find(
+    (c) => existsSync(c.path) && realpathSync(c.path) === realpathSync(top),
+  );
+  const repo = clone?.repo ?? basename(top);
+  const config = readJson<Record<string, { dbPaths?: string[] }>>(join(paths.state, "repos.json"), {})[repo] ?? {};
+  const patterns = (config.dbPaths ?? DEFAULT_DB_PATHS).map((p) => new RegExp(p));
+  const databaseFiles = files.filter((f) => patterns.some((p) => p.test(f)));
+  return {
+    base: branch,
+    databaseFiles,
+    reviewers: ["ken-thompson-review", "theo-de-raadt", ...(databaseFiles.length ? ["michael-stonebraker-review"] : [])],
+  };
+};

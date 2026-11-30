@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquire, type CloneOpts, list, release, resetSlot, setEnvKeys } from "../lib/clones.ts";
 import { gatherMemory, projectFolderName, sharedMemoryDir } from "../lib/memory.ts";
+import { panel } from "../lib/panel.ts";
 import { init, pathsFor, type Paths, weeklyTmpClean, writeJson } from "../lib/state.ts";
 
 Object.assign(process.env, {
@@ -187,6 +188,33 @@ describe("clone release", () => {
   test("a lane can free only its own clone", () => {
     const got = acquire(fx.paths, "api", "api-264", fx.opts);
     expect(() => release(fx.paths, got.clone, "api-301")).toThrow("is not leased to lane api-301");
+  });
+});
+
+describe("review panel", () => {
+  const branchWith = (file: string) => {
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    sh(got.path, "switch", "--quiet", "-c", "feat/264-x");
+    mkdirSync(join(got.path, file, ".."), { recursive: true });
+    writeFileSync(join(got.path, file), "x\n");
+    sh(got.path, "add", file);
+    sh(got.path, "commit", "--quiet", "-m", "Change");
+    return got.path;
+  };
+
+  test("a diff with database files adds the database reviewer", () => {
+    const got = panel(fx.paths, branchWith("db/migrations/0042_add_index.sql"));
+    expect(got.reviewers).toEqual(["ken-thompson-review", "theo-de-raadt", "michael-stonebraker-review"]);
+    expect(got.databaseFiles).toEqual(["db/migrations/0042_add_index.sql"]);
+  });
+
+  test("a diff with no database files gets the general and the security reviewer", () => {
+    expect(panel(fx.paths, branchWith("src/handler.go")).reviewers).toEqual(["ken-thompson-review", "theo-de-raadt"]);
+  });
+
+  test("repos.json can name the database paths of a repo", () => {
+    writeJson(join(fx.paths.state, "repos.json"), { api: { dbPaths: ["^store/"] } });
+    expect(panel(fx.paths, branchWith("store/queries.go")).databaseFiles).toEqual(["store/queries.go"]);
   });
 });
 

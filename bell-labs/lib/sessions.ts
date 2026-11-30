@@ -152,8 +152,12 @@ export const piArgs = (a: AgentArgs, systemPrompt: string): string[] => [
   ...(a.prompt ? ["--", a.prompt] : []),
 ];
 
-/** Nobody answers a confirmation in a Bell Labs pane, thus the Pi permission gate denies instead of asking. */
-const harnessEnv: Record<Harness, Record<string, string>> = { claude: {}, pi: { PI_GATE_MODE: "unattended" } };
+/**
+ * Nobody answers a confirmation in a Bell Labs pane, thus the Pi permission gate denies
+ * instead of asking. A Ken works in its clone and writes its status into the state folder.
+ */
+const harnessEnv = (paths: Paths, harness: Harness): Record<string, string> =>
+  harness === "pi" ? { PI_GATE_MODE: "unattended", PI_GATE_WRITE_ROOTS: paths.state } : {};
 
 const paneState = (target: string, opts: SessionOpts): { exists: boolean; dead: boolean; command: string } => {
   const r = opts.tmux(["display-message", "-p", "-t", target, "#{pane_dead} #{pane_current_command}"]);
@@ -178,7 +182,7 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   const names = hasSession ? opts.tmux(["list-windows", "-t", `=${session}`, "-F", "#{window_name}"]).out.split("\n") : [];
   if (names.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
 
-  const env = Object.entries({ ...sessionEnv(paths, a.role, a.id), ...harnessEnv[a.harness] }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+  const env = Object.entries({ ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, a.harness) }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
   const systemPrompt = writeSystemPrompt(paths, a.role, a.harness);
   const command = [opts.programs[a.harness], ...(a.harness === "pi" ? piArgs(a, systemPrompt) : claudeArgs(a, systemPrompt))];
   // A window id (@N) is unique in the tmux server. A window name is not, thus the id is the target.

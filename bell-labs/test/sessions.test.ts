@@ -125,14 +125,14 @@ describe("spawn", () => {
     expect(peek(paths, "api-502", 20, o)).toContain(`--append-system-prompt-file ${join(paths.state, "prompts", "ken-claude.md")}`);
   });
 
-  test("a Pi pane runs pi with the Pi prompt file, and the permission gate denies instead of asking", () => {
-    const pi = fakeClaude("pi-args", 'echo "ARGS $* GATE=$PI_GATE_MODE"; exec sleep 300');
+  test("a Pi pane runs pi with the Pi prompt file, and the permission gate denies instead of asking, except in the state folder", () => {
+    const pi = fakeClaude("pi-args", 'echo "ARGS $* GATE=$PI_GATE_MODE ROOTS=$PI_GATE_WRITE_ROOTS"; exec sleep 300');
     const o: SessionOpts = { ...opts(pi, (cmd) => cmd === "sleep"), programs: { claude: "false", pi } };
     const got = spawn(paths, { role: "ken", id: "api-503", harness: "pi", cwd: bin }, o);
     expect(got).toMatchObject({ running: true, harness: "pi" });
     const out = peek(paths, "api-503", 20, o);
     expect(out).toContain(`--append-system-prompt ${join(paths.state, "prompts", "ken-pi.md")}`);
-    expect(out).toContain("GATE=unattended");
+    expect(out).toContain(`GATE=unattended ROOTS=${paths.state}`);
   });
 
   test("a session counts only when its pane runs the expected program", () => {

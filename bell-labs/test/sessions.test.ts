@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ack, pending, scan, watch } from "../lib/events.ts";
-import { claudeArgs, DEFAULT_SESSION_OPTS, peek, type SessionOpts, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings, writeSystemPrompt } from "../lib/sessions.ts";
+import { claudeArgs, DEFAULT_SESSION_OPTS, peek, piArgs, type SessionOpts, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings, writeSystemPrompt } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
 
 const socket = `bell-labs-test-${process.pid}`;
@@ -23,11 +23,11 @@ const fakeClaude = (name: string, body: string): string => {
   return file;
 };
 
-const opts = (claude: string, isClaude: (cmd: string) => boolean): SessionOpts => ({
+const opts = (program: string, isAgent: (cmd: string) => boolean): SessionOpts => ({
   ...DEFAULT_SESSION_OPTS,
   tmux,
-  claude,
-  isClaude,
+  programs: { claude: program, pi: program },
+  isAgent: (_harness, cmd) => isAgent(cmd),
   spawnTimeoutMs: 3000,
 });
 
@@ -43,7 +43,7 @@ beforeEach(() => {
 
 describe("claude arguments", () => {
   test("a Ken keeps the system prompt of Claude Code and gets its own prompt added, with the session settings, in auto mode", () => {
-    const args = claudeArgs({ role: "ken", id: "api-264", model: "opus", effort: "high", prompt: "Read your brief" }, "/state/prompts/ken.md");
+    const args = claudeArgs({ role: "ken", id: "api-264", harness: "claude", model: "opus", effort: "high", prompt: "Read your brief" }, "/state/prompts/ken.md");
     expect(args).not.toContain("--agent");
     expect(args[1]).toEndWith("bell-labs/settings/session.json");
     expect(args).toContain("auto");
@@ -53,15 +53,24 @@ describe("claude arguments", () => {
   });
 
   test("a Dijkstra gets no Agent tool, and the tool list does not take the prompt", () => {
-    const args = claudeArgs({ role: "dijkstra", id: "dijkstra-1", prompt: "Start your pass" }, "/state/prompts/dijkstra.md");
+    const args = claudeArgs({ role: "dijkstra", id: "dijkstra-1", harness: "claude", prompt: "Start your pass" }, "/state/prompts/dijkstra.md");
     expect(args.slice(args.indexOf("--disallowedTools"))).toEqual(["--disallowedTools", "Agent", "--", "Start your pass"]);
   });
 
+  test("a Pi Ken gets its prompt added to the prompt of Pi, its thinking level, and the prompt after --", () => {
+    const args = piArgs({ role: "ken", id: "api-264", harness: "pi", model: "zai/glm-5.3", effort: "high", prompt: "Read your brief" }, "/state/prompts/ken-pi.md");
+    expect(args).toEqual(["--append-system-prompt", "/state/prompts/ken-pi.md", "--name", "api-264", "--model", "zai/glm-5.3", "--thinking", "high", "--", "Read your brief"]);
+    expect(piArgs({ role: "dijkstra", id: "dijkstra-1", harness: "pi" }, "/p")).toContain("--exclude-tools");
+  });
+
   test("the system prompt file holds the role prompt, then the protocol", () => {
-    const text = readFileSync(writeSystemPrompt(paths, "ken"), "utf8");
+    const text = readFileSync(writeSystemPrompt(paths, "ken", "claude"), "utf8");
     expect(text).toStartWith("# Ken Thompson\n");
     expect(text.indexOf("# Bell Labs protocol")).toBeGreaterThan(text.indexOf("## The lane"));
-    expect(readFileSync(writeSystemPrompt(paths, "dijkstra"), "utf8")).toStartWith("# Edsger W. Dijkstra\n");
+    expect(text).toContain("Run an agent with the Agent tool.");
+    const pi = readFileSync(writeSystemPrompt(paths, "dijkstra", "pi"), "utf8");
+    expect(pi).toStartWith("# Edsger W. Dijkstra\n");
+    expect(pi).toContain("The `bell-labs` extension starts your next pass after 5 minutes.");
   });
 });
 
@@ -112,29 +121,39 @@ describe("spawn", () => {
   test("the pane runs claude with the combined prompt file of the role", () => {
     const claude = fakeClaude("claude-args", 'echo "ARGS $*"; exec sleep 300');
     const o = opts(claude, (cmd) => cmd === "sleep");
-    spawn(paths, { role: "ken", id: "api-502", cwd: bin }, o);
-    expect(peek(paths, "api-502", 20, o)).toContain(`--append-system-prompt-file ${join(paths.state, "prompts", "ken.md")}`);
+    spawn(paths, { role: "ken", id: "api-502", harness: "claude", cwd: bin }, o);
+    expect(peek(paths, "api-502", 20, o)).toContain(`--append-system-prompt-file ${join(paths.state, "prompts", "ken-claude.md")}`);
+  });
+
+  test("a Pi pane runs pi with the Pi prompt file, and the permission gate denies instead of asking", () => {
+    const pi = fakeClaude("pi-args", 'echo "ARGS $* GATE=$PI_GATE_MODE"; exec sleep 300');
+    const o: SessionOpts = { ...opts(pi, (cmd) => cmd === "sleep"), programs: { claude: "false", pi } };
+    const got = spawn(paths, { role: "ken", id: "api-503", harness: "pi", cwd: bin }, o);
+    expect(got).toMatchObject({ running: true, harness: "pi" });
+    const out = peek(paths, "api-503", 20, o);
+    expect(out).toContain(`--append-system-prompt ${join(paths.state, "prompts", "ken-pi.md")}`);
+    expect(out).toContain("GATE=unattended");
   });
 
   test("a session counts only when its pane runs the expected program", () => {
     const claude = fakeClaude("claude-ok", "exec sleep 300");
-    const got = spawn(paths, { role: "ken", id: "api-264", cwd: bin }, opts(claude, (cmd) => cmd === "sleep"));
+    const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, opts(claude, (cmd) => cmd === "sleep"));
     expect(got.running).toBe(true);
     expect(got.target).toMatch(/^@\d+$/);
     expect(tmux(["display-message", "-p", "-t", got.target, "#{session_name}:#{window_name}"]).out).toBe("bell-labs-work:api-264");
-    expect(sessionsMarkdown(paths, opts(claude, (cmd) => cmd === "sleep"))).toContain("| api-264 | ken | runs Claude |");
+    expect(sessionsMarkdown(paths, opts(claude, (cmd) => cmd === "sleep"))).toContain("| api-264 | ken | claude | runs |");
   });
 
   test("the session gets the Bell Labs environment", () => {
     const claude = fakeClaude("claude-env", 'echo "ROLE=$BELL_LABS_ROLE ID=$BELL_LABS_ID HOME=$BELL_LABS_HOME"; exec sleep 300');
     const o = opts(claude, (cmd) => cmd === "sleep");
-    spawn(paths, { role: "ken", id: "api-301", cwd: bin }, o);
+    spawn(paths, { role: "ken", id: "api-301", harness: "claude", cwd: bin }, o);
     expect(peek(paths, "api-301", 20, o)).toContain(`ROLE=ken ID=api-301 HOME=${paths.home}`);
   });
 
   test("a pane that dies is not counted, and its output comes back", () => {
     const claude = fakeClaude("claude-dies", 'echo "error: unknown option"; exit 1');
-    const got = spawn(paths, { role: "ken", id: "api-400", cwd: bin }, opts(claude, (cmd) => cmd === "sleep"));
+    const got = spawn(paths, { role: "ken", id: "api-400", harness: "claude", cwd: bin }, opts(claude, (cmd) => cmd === "sleep"));
     expect(got.running).toBe(false);
     expect(got.detail).toContain("error: unknown option");
     expect(() => peek(paths, "api-400", 20, opts(claude, () => true))).toThrow("no session named api-400");
@@ -143,19 +162,19 @@ describe("spawn", () => {
   test("a second spawn of a live session is refused", () => {
     const claude = fakeClaude("claude-ok", "exec sleep 300");
     const o = opts(claude, (cmd) => cmd === "sleep");
-    spawn(paths, { role: "dijkstra", id: "dijkstra-1", cwd: bin }, o);
-    expect(() => spawn(paths, { role: "dijkstra", id: "dijkstra-1", cwd: bin }, o)).toThrow("already runs");
+    spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "claude", cwd: bin }, o);
+    expect(() => spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "claude", cwd: bin }, o)).toThrow("already runs");
   });
 
   test("a window with the same name is refused, even when the registry does not know it", () => {
     const claude = fakeClaude("claude-ok", "exec sleep 300");
     const o = opts(claude, (cmd) => cmd === "sleep");
     tmux(["new-session", "-d", "-s", "bell-labs-work", "-n", "api-264", "sleep", "300"]);
-    expect(() => spawn(paths, { role: "ken", id: "api-264", cwd: bin }, o)).toThrow("already exists in bell-labs-work");
+    expect(() => spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, o)).toThrow("already exists in bell-labs-work");
   });
 
   test("Linus is not spawned in tmux", () => {
-    expect(() => spawn(paths, { role: "linus", id: "linus", cwd: bin }, opts("x", () => true))).toThrow("terminal of the user");
+    expect(() => spawn(paths, { role: "linus", id: "linus", harness: "claude", cwd: bin }, opts("x", () => true))).toThrow("terminal of the user");
   });
 });
 
@@ -163,7 +182,7 @@ describe("steer, peek, and teardown", () => {
   test("a steered message arrives in the pane, with its lines", () => {
     const claude = fakeClaude("claude-cat", "exec cat");
     const o = opts(claude, (cmd) => cmd === "cat");
-    spawn(paths, { role: "ken", id: "api-264", cwd: bin }, o);
+    spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, o);
     steer(paths, "api-264", "first line\nsecond line", o);
     Bun.sleepSync(300);
     const screen = peek(paths, "api-264", 20, o);
@@ -174,7 +193,7 @@ describe("steer, peek, and teardown", () => {
   test("teardown closes the window and forgets the session", () => {
     const claude = fakeClaude("claude-ok", "exec sleep 300");
     const o = opts(claude, (cmd) => cmd === "sleep");
-    const got = spawn(paths, { role: "ken", id: "api-264", cwd: bin }, o);
+    const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, o);
     teardown(paths, "api-264", o);
     expect(tmux(["display-message", "-p", "-t", got.target, "x"]).ok).toBe(false);
     expect(() => steer(paths, "api-264", "hello", o)).toThrow("no session named api-264");

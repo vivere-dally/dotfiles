@@ -155,6 +155,8 @@ link "$STABLE/src/adapters/pi/cliproxy-provider.ts" "$HOME/.pi/agent/extensions/
 link "$STABLE/src/adapters/pi/permission-gate.ts" "$HOME/.pi/agent/extensions/permission-gate.ts"
 link "$STABLE/src/adapters/pi/ste-gate.ts" "$HOME/.pi/agent/extensions/ste-gate.ts"
 link "$STABLE/src/adapters/pi/tmux-status.ts" "$HOME/.pi/agent/extensions/tmux-status.ts"
+# Bell Labs lives outside llm-capabilities/. The extension finds its CLI next to its own file.
+link "$DOTFILES/bell-labs/pi/bell-labs.ts" "$HOME/.pi/agent/extensions/bell-labs.ts"
 
 # Privacy settings. Claude Code gets them from settings.json of the claude stow
 # package. Each other harness writes into its own settings file, thus the dotfiles

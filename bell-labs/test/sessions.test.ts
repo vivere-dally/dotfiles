@@ -68,6 +68,7 @@ describe("claude arguments", () => {
     expect(text).toStartWith("# Ken Thompson\n");
     expect(text.indexOf("# Bell Labs protocol")).toBeGreaterThan(text.indexOf("## The lane"));
     expect(text).toContain("Run an agent with the Agent tool.");
+    expect(readFileSync(writeSystemPrompt(paths, "ken", "pi"), "utf8")).toContain("`.claude/skills/openspec-explore/`");
     const pi = readFileSync(writeSystemPrompt(paths, "dijkstra", "pi"), "utf8");
     expect(pi).toStartWith("# Edsger W. Dijkstra\n");
     expect(pi).toContain("The `bell-labs` extension starts your next pass after 5 minutes.");

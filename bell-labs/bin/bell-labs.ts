@@ -4,14 +4,15 @@ import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
-import { PROTOCOL, peek, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { type Harness, HARNESSES, PROTOCOL, peek, renderPrompt, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { writePiAgents } from "../lib/pi-agents.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
 const USAGE = `Usage: bell-labs <command>
 
   init                                   Make the state folder, and make plain claude in the home folder start Linus
-  start                                  What each Linus session runs first: init, tmp weekly, then the prompt of Linus,
+  start [--harness <claude|pi>]          What each Linus session runs first: init, tmp weekly, then the prompt of Linus,
                                          the protocol, the handover, the open cards, the pending events, and the sessions
   panel                                  Name the reviewers of the branch in the current folder, from its diff
   clone acquire <repo> --lane <lane>     Give a clone of <repo> that no lane holds to <lane>, or make one
@@ -23,14 +24,15 @@ const USAGE = `Usage: bell-labs <command>
   memory gather <repo>                   Copy the memory of each existing clone of <repo> into its shared folder
   memory reindex <repo>                  Make MEMORY.md of <repo> again from its files
   tmp weekly                             Delete tmp/ of this Linus when the last deletion is 7 days old
-  spawn <ken|dijkstra> <id> --cwd <path> [--model <m>] [--effort <e>] [--prompt <text>]
-                                         Start a session in tmux, and count it only when it runs Claude
+  spawn <ken|dijkstra> <id> --cwd <path> [--harness <claude|pi>] [--model <m>] [--effort <e>] [--prompt <text>]
+                                         Start a session in tmux, and count it only when it runs the agent
   steer <id> <message>                   Type a message into the pane of a Dijkstra or a Ken
   peek <id> [--lines <n>]                Show the last lines of the pane
   teardown <id>                          Close the window of a session
   sessions                               Show each session and its state, as a Markdown table
   watch [--timeout <seconds>]            Wait for a lane event for Linus, then print the pending events
   events ack <id>... | --all             Acknowledge events
+  pi-agents                              Write the Pi files of the subagents from their Claude Code files
 
 The home folder is --home, else BELL_LABS_HOME, else the current folder.`;
 
@@ -41,7 +43,7 @@ const flag = (args: string[], name: string): string | undefined => {
 
 const main = (argv: string[]): unknown => {
   const home = flag(argv, "--home") ?? process.env.BELL_LABS_HOME ?? process.cwd();
-  const valued = new Set(["--home", "--lane", "--cwd", "--model", "--effort", "--prompt", "--lines", "--timeout"]);
+  const valued = new Set(["--home", "--lane", "--cwd", "--model", "--effort", "--prompt", "--lines", "--timeout", "--harness"]);
   const args = argv.filter((a, i) => !a.startsWith("--") && !valued.has(argv[i - 1] ?? ""));
   const paths = pathsFor(home);
   const [group, action, target, extra] = args;
@@ -49,12 +51,16 @@ const main = (argv: string[]): unknown => {
     if (!value) throw new Error(`missing ${what}\n\n${USAGE}`);
     return value;
   };
-  const command = ["start", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "help"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  const command = ["start", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "help", "pi-agents"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  const harness = (flag(argv, "--harness") ?? "claude") as Harness;
+  if (!HARNESSES.includes(harness)) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harness}`);
   switch (command) {
     case "init":
       return { made: init(paths), settings: writeLinusSettings(paths) };
     case "start":
-      return startText(paths);
+      return startText(paths, harness);
+    case "pi-agents":
+      return { written: writePiAgents() };
     case "panel":
       return panel(paths, process.cwd());
     case "help":
@@ -84,6 +90,7 @@ const main = (argv: string[]): unknown => {
       return spawn(paths, {
         role,
         id,
+        harness,
         cwd: need(flag(argv, "--cwd"), "--cwd <path>"),
         model: flag(argv, "--model"),
         effort: flag(argv, "--effort"),
@@ -114,16 +121,19 @@ const main = (argv: string[]): unknown => {
 const section = (title: string, file: string): string =>
   `## ${title}\n\n${existsSync(file) ? readFileSync(file, "utf8").trim() || "(empty)" : "(missing)"}`;
 
-/** The output of the SessionStart hook of Linus. Claude Code adds it to the context of the session. */
-const startText = (paths: Paths): string => {
+/**
+ * The output of the SessionStart hook of Linus in Claude Code, and of the `bell-labs`
+ * extension in Pi. Each harness adds it to the context of the session.
+ */
+const startText = (paths: Paths, harness: Harness): string => {
   init(paths);
-  writeLinusSettings(paths);
+  if (harness === "claude") writeLinusSettings(paths);
   const cleaned = weeklyTmpClean(paths);
   const events = pending(paths);
   return [
     "# Bell Labs start",
     `Home: ${paths.home}. ${cleaned ? "The weekly cleanup deleted tmp/." : "The weekly cleanup of tmp/ is not due."}`,
-    readFileSync(ROLE_PROMPTS.linus, "utf8").trim(),
+    renderPrompt(readFileSync(ROLE_PROMPTS.linus, "utf8").trim(), harness),
     readFileSync(PROTOCOL, "utf8").trim(),
     section("Handover", join(paths.state, "handover.md")),
     section("Open cards", join(paths.state, "cards.md")),

@@ -3,23 +3,26 @@ import { basename, dirname, join } from "node:path";
 import { readJson, run, update, writeJson, type Paths, type Result } from "./state.ts";
 
 export type Role = "linus" | "dijkstra" | "ken";
+export type Harness = "claude" | "pi";
+export const HARNESSES: Harness[] = ["claude", "pi"];
 
-export type SessionRecord = { id: string; role: Role; target: string; cwd: string; spawnedAt: string };
+export type SessionRecord = { id: string; role: Role; harness: Harness; target: string; cwd: string; spawnedAt: string };
 type SessionRegistry = { sessions: SessionRecord[] };
 
 export type SessionOpts = {
   tmux: (args: string[], input?: string) => Result;
-  claude: string;
-  /** Claude Code sets the title of its process to its version, thus tmux shows `2.1.330` and not `claude`. */
-  isClaude: (paneCommand: string) => boolean;
+  programs: Record<Harness, string>;
+  isAgent: (harness: Harness, paneCommand: string) => boolean;
   sleep: (ms: number) => void;
   spawnTimeoutMs: number;
 };
 
 export const DEFAULT_SESSION_OPTS: SessionOpts = {
   tmux: (args, input) => run("tmux", args, undefined, input),
-  claude: "claude",
-  isClaude: (cmd) => cmd === "claude" || /^\d+\.\d+\.\d+$/.test(cmd),
+  programs: { claude: "claude", pi: "pi" },
+  // Claude Code sets the title of its process to its version, thus tmux shows `2.1.330`.
+  // Pi runs through Node, thus tmux shows `node`.
+  isAgent: (harness, cmd) => (harness === "claude" ? cmd === "claude" || /^\d+\.\d+\.\d+$/.test(cmd) : cmd === "node" || cmd === "pi"),
   sleep: (ms) => Bun.sleepSync(ms),
   spawnTimeoutMs: 20_000,
 };
@@ -37,14 +40,44 @@ export const ROLE_PROMPTS: Record<Role, string> = {
   ken: join(dirname(import.meta.dir), "prompts", "ken-thompson.md"),
 };
 
+const THEO_TASK =
+  "Theo has no shell and no network, thus Theo cannot open a URL. Write the diff to `tmp/review.diff` and the issue to `tmp/review-issue.md` (`{ gh issue view <issue>; gh issue view <issue> --comments; }`, because `--comments` prints the comments only). Give these paths in the task.";
+
+/** The lines of a role prompt that differ between the harnesses. A role prompt names each one as `{{key}}`. */
+export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
+  claude: {
+    agent_tool: "the Agent tool",
+    next_pass: "When the pass is complete, start `sleep 300` as a background task. Its end starts your next pass.",
+    watch_start: 'If no `bell-labs watch` task runs in this session, start it as a background task (section "Events").',
+    watch: "`bell-labs watch` waits for a lane state that needs you, prints the pending events, and stops. Run it as a background task, so that its end starts your next turn. Then:",
+    watch_again: "Start `bell-labs watch` again.",
+    theo: `${THEO_TASK} Then run \`pi -p --model zai/glm-5.3 --thinking high --no-session --tools read,grep,find,ls --append-system-prompt "$(sed '1,/^---$/d' "$HOME/.claude/agents/theo-de-raadt.md")" "<task>"\`. The \`sed\` removes the Claude Code front matter. If Pi or GLM is not available, run the \`theo-de-raadt\` agent.`,
+  },
+  pi: {
+    agent_tool: "the `subagent` tool",
+    next_pass: "When the pass is complete, stop. The `bell-labs` extension starts your next pass after 5 minutes.",
+    watch_start: "The `bell-labs` extension runs `bell-labs watch` for you, and sends you the pending events as a message.",
+    watch: "The `bell-labs` extension runs `bell-labs watch`, and sends you the pending events as a message. Then:",
+    watch_again: "The extension starts the watcher again when your turn ends.",
+    theo: `${THEO_TASK} Then run the \`theo-de-raadt\` agent. It runs on GLM.`,
+  },
+};
+
+export const renderPrompt = (text: string, harness: Harness): string =>
+  text.replace(/\{\{([a-z_]+)\}\}/g, (all, key: string) => {
+    const value = HARNESS_TEXT[harness][key];
+    if (value === undefined) throw new Error(`no ${harness} text for ${all}`);
+    return value;
+  });
+
 /**
  * Writes the role prompt and the protocol into one file. Claude Code reads only the
  * last `--append-system-prompt-file` of a command line, thus the two cannot be two flags.
  */
-export const writeSystemPrompt = (paths: Paths, role: Role): string => {
-  const file = join(paths.state, "prompts", `${role}.md`);
+export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness): string => {
+  const file = join(paths.state, "prompts", `${role}-${harness}.md`);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${readFileSync(ROLE_PROMPTS[role], "utf8").trim()}\n\n${readFileSync(PROTOCOL, "utf8").trim()}\n`);
+  writeFileSync(file, `${renderPrompt(readFileSync(ROLE_PROMPTS[role], "utf8").trim(), harness)}\n\n${readFileSync(PROTOCOL, "utf8").trim()}\n`);
   return file;
 };
 
@@ -95,10 +128,10 @@ export const sessionEnv = (paths: Paths, role: Role, id: string): Record<string,
   BELL_LABS_ID: id,
 });
 
-export type ClaudeArgs = { role: Role; id: string; model?: string; effort?: string; prompt?: string };
+export type AgentArgs = { role: Role; id: string; harness: Harness; model?: string; effort?: string; prompt?: string };
 
 /** `--disallowedTools` takes each later word as a tool name, thus the prompt comes after `--`. */
-export const claudeArgs = (a: ClaudeArgs, systemPrompt: string): string[] => [
+export const claudeArgs = (a: AgentArgs, systemPrompt: string): string[] => [
   "--settings", SESSION_SETTINGS,
   "--permission-mode", "auto",
   "--name", a.id,
@@ -108,6 +141,19 @@ export const claudeArgs = (a: ClaudeArgs, systemPrompt: string): string[] => [
   ...(a.effort ? ["--effort", a.effort] : []),
   ...(a.prompt ? ["--", a.prompt] : []),
 ];
+
+/** The `bell-labs` Pi extension gives the deny rules and the status line that `--settings` gives Claude Code. */
+export const piArgs = (a: AgentArgs, systemPrompt: string): string[] => [
+  "--append-system-prompt", systemPrompt,
+  "--name", a.id,
+  ...(a.role === "dijkstra" ? ["--exclude-tools", "subagent"] : []),
+  ...(a.model ? ["--model", a.model] : []),
+  ...(a.effort ? ["--thinking", a.effort] : []),
+  ...(a.prompt ? ["--", a.prompt] : []),
+];
+
+/** Nobody answers a confirmation in a Bell Labs pane, thus the Pi permission gate denies instead of asking. */
+const harnessEnv: Record<Harness, Record<string, string>> = { claude: {}, pi: { PI_GATE_MODE: "unattended" } };
 
 const paneState = (target: string, opts: SessionOpts): { exists: boolean; dead: boolean; command: string } => {
   const r = opts.tmux(["display-message", "-p", "-t", target, "#{pane_dead} #{pane_current_command}"]);
@@ -119,12 +165,12 @@ const paneState = (target: string, opts: SessionOpts): { exists: boolean; dead: 
 export type Spawned = SessionRecord & { running: boolean; detail: string };
 
 /**
- * Starts a Claude Code session in a tmux window, and counts it only when the pane
- * runs Claude. A window whose Claude does not start is removed, and its last
+ * Starts a Claude Code or a Pi session in a tmux window, and counts it only when the
+ * pane runs the agent. A window whose agent does not start is removed, and its last
  * output comes back in `detail`.
  */
-export const spawn = (paths: Paths, a: ClaudeArgs & { cwd: string }, opts: SessionOpts = DEFAULT_SESSION_OPTS): Spawned => {
-  if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude in the home folder");
+export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: SessionOpts = DEFAULT_SESSION_OPTS): Spawned => {
+  if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude or pi in the home folder");
   const session = tmuxSession(paths);
   const known = registeredSessions(paths).find((s) => s.id === a.id);
   if (known && paneState(known.target, opts).exists) throw new Error(`${a.id} already runs in window ${known.target}`);
@@ -132,8 +178,9 @@ export const spawn = (paths: Paths, a: ClaudeArgs & { cwd: string }, opts: Sessi
   const names = hasSession ? opts.tmux(["list-windows", "-t", `=${session}`, "-F", "#{window_name}"]).out.split("\n") : [];
   if (names.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
 
-  const env = Object.entries(sessionEnv(paths, a.role, a.id)).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
-  const command = [opts.claude, ...claudeArgs(a, writeSystemPrompt(paths, a.role))];
+  const env = Object.entries({ ...sessionEnv(paths, a.role, a.id), ...harnessEnv[a.harness] }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+  const systemPrompt = writeSystemPrompt(paths, a.role, a.harness);
+  const command = [opts.programs[a.harness], ...(a.harness === "pi" ? piArgs(a, systemPrompt) : claudeArgs(a, systemPrompt))];
   // A window id (@N) is unique in the tmux server. A window name is not, thus the id is the target.
   const made = hasSession
     ? opts.tmux(["new-window", "-d", "-P", "-F", "#{window_id}", "-t", `=${session}:`, "-n", a.id, "-c", a.cwd, ...env, "--", ...command])
@@ -142,10 +189,10 @@ export const spawn = (paths: Paths, a: ClaudeArgs & { cwd: string }, opts: Sessi
   const target = made.out;
   opts.tmux(["set-option", "-w", "-t", target, "remain-on-exit", "on"]);
 
-  const record: SessionRecord = { id: a.id, role: a.role, target, cwd: a.cwd, spawnedAt: new Date().toISOString() };
+  const record: SessionRecord = { id: a.id, role: a.role, harness: a.harness, target, cwd: a.cwd, spawnedAt: new Date().toISOString() };
   for (let waited = 0; waited <= opts.spawnTimeoutMs; waited += 250) {
     const pane = paneState(target, opts);
-    if (pane.exists && !pane.dead && opts.isClaude(pane.command)) {
+    if (pane.exists && !pane.dead && opts.isAgent(a.harness, pane.command)) {
       update<SessionRegistry>(registryFile(paths), { sessions: [] }, (reg) => {
         reg.sessions = [...reg.sessions.filter((s) => s.id !== a.id), record];
       });
@@ -156,7 +203,7 @@ export const spawn = (paths: Paths, a: ClaudeArgs & { cwd: string }, opts: Sessi
   }
   const output = opts.tmux(["capture-pane", "-p", "-J", "-t", target, "-S", "-30"]).out;
   opts.tmux(["kill-window", "-t", target]);
-  return { ...record, running: false, detail: output || "the pane did not start Claude" };
+  return { ...record, running: false, detail: output || `the pane did not start ${a.harness}` };
 };
 
 const find = (paths: Paths, id: string): SessionRecord => {
@@ -195,8 +242,8 @@ export const teardown = (paths: Paths, id: string, opts: SessionOpts = DEFAULT_S
 export const sessionsMarkdown = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): string => {
   const rows = registeredSessions(paths).map((s) => {
     const pane = paneState(s.target, opts);
-    const state = !pane.exists ? "gone" : pane.dead ? "dead" : opts.isClaude(pane.command) ? "runs Claude" : `runs ${pane.command}`;
-    return `| ${s.id} | ${s.role} | ${state} | ${s.cwd} | ${s.spawnedAt} |`;
+    const state = !pane.exists ? "gone" : pane.dead ? "dead" : opts.isAgent(s.harness, pane.command) ? "runs" : `runs ${pane.command}, not ${s.harness}`;
+    return `| ${s.id} | ${s.role} | ${s.harness} | ${state} | ${s.cwd} | ${s.spawnedAt} |`;
   });
-  return ["| Session | Role | State | Folder | Started |", "| --- | --- | --- | --- | --- |", ...rows].join("\n");
+  return ["| Session | Role | Harness | State | Folder | Started |", "| --- | --- | --- | --- | --- | --- |", ...rows].join("\n");
 };

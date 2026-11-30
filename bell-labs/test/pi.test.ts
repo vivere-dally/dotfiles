@@ -1,0 +1,201 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import registerBellLabs, { type BellLabsOpts, deniedBy, denyMatchers, detectSession, eventsMessage, PASS_INTERVAL_MS, type Pi, UNCHANGED_RETRY_MS } from "../pi/bell-labs.ts";
+import { CLAUDE_AGENTS, PI_AGENTS, PI_FRONT_MATTER, piAgent } from "../lib/pi-agents.ts";
+import { HARNESSES, renderPrompt, ROLE_PROMPTS, SESSION_SETTINGS } from "../lib/sessions.ts";
+
+const RULES = (JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions: { deny: string[] } }).permissions.deny;
+
+describe("deny rules in Pi", () => {
+  const matchers = denyMatchers(RULES);
+
+  test.each([
+    "git push origin main",
+    "git push origin HEAD:main",
+    "git push -u origin feat/x:main",
+    "cd api && git push origin main",
+    "GIT_TRACE=1 git push origin main",
+    "echo $(git push origin main)",
+    "gh pr merge 12 --rebase --admin",
+  ])("denies %p", (command) => {
+    expect(deniedBy(command, matchers)).toBeDefined();
+  });
+
+  test.each(["git push origin feat/264-api", "git push --force-with-lease origin feat/264-api", "gh pr merge 12 --rebase --match-head-commit abc"])(
+    "lets %p run",
+    (command) => {
+      expect(deniedBy(command, matchers)).toBeUndefined();
+    },
+  );
+});
+
+describe("the role prompts", () => {
+  test("each role prompt renders for each harness, with no placeholder left", () => {
+    for (const harness of HARNESSES) {
+      for (const file of Object.values(ROLE_PROMPTS)) {
+        expect(renderPrompt(readFileSync(file, "utf8"), harness)).not.toContain("{{");
+      }
+    }
+  });
+
+  test("a placeholder with no text stops the render", () => {
+    expect(() => renderPrompt("{{nothing}}", "pi")).toThrow("no pi text for {{nothing}}");
+  });
+});
+
+describe("the Pi subagents", () => {
+  test("each Pi file is the Claude Code prompt with Pi front matter, and the committed files are current", () => {
+    for (const name of Object.keys(PI_FRONT_MATTER)) {
+      const claude = readFileSync(join(CLAUDE_AGENTS, `${name}.md`), "utf8");
+      const pi = piAgent(name, claude);
+      expect(pi).toContain("systemPromptMode: append");
+      expect(pi.slice(pi.indexOf("-->") + 4).trim()).toBe(claude.slice(claude.indexOf("\n---\n") + 5).trim());
+      expect(readFileSync(join(PI_AGENTS, `${name}.md`), "utf8")).toBe(pi);
+    }
+  });
+
+  test("Theo runs on GLM with no shell", () => {
+    expect(PI_FRONT_MATTER["theo-de-raadt"]).toMatchObject({ tools: "read, grep, find, ls", model: "zai/glm-5.3" });
+  });
+});
+
+type Handlers = Record<string, ((event: unknown, ctx: unknown) => unknown)[]>;
+
+const fakePi = () => {
+  const handlers: Handlers = {};
+  const sent: { text: string; options?: unknown }[] = [];
+  const pi: Pi = {
+    on: (event, handler) => void (handlers[event] ??= []).push(handler as never),
+    sendUserMessage: (text, options) => void sent.push({ text, options }),
+  };
+  const emit = (event: string, payload: unknown = {}, ctx: unknown = undefined) => handlers[event]?.map((h) => h(payload, ctx));
+  return { pi, sent, emit };
+};
+
+describe("the bell-labs Pi extension", () => {
+  let home: string;
+  let saved: NodeJS.ProcessEnv;
+  let timers: { fn: () => void; ms: number; cancelled: boolean }[];
+  let watches: { home: string; done: (events: { id: string; lane: string; status: string }[]) => void; failed: (error: Error) => void }[];
+  let notes: string[];
+  let cli: string[][];
+  let usage: number | null;
+
+  const opts: BellLabsOpts = {
+    cli: (args) => {
+      cli.push(args);
+      return "# Linus Torvalds\nstart text";
+    },
+    watch: (h, done, failed) => {
+      watches.push({ home: h, done, failed });
+      return () => {};
+    },
+    setTimer: (fn, ms) => {
+      const timer = { fn, ms, cancelled: false };
+      timers.push(timer);
+      return () => void (timer.cancelled = true);
+    },
+    denyRules: () => RULES,
+  };
+  const ctx = (cwd: string, hasUI = true) => ({
+    cwd,
+    hasUI,
+    getContextUsage: () => ({ percent: usage }),
+    ui: { setStatus: () => {}, notify: (message: string) => void notes.push(message) },
+  });
+
+  beforeEach(() => {
+    saved = { ...process.env };
+    for (const key of ["BELL_LABS_ROLE", "BELL_LABS_HOME", "BELL_LABS_ID", "PI_SUBAGENT_CHILD"]) delete process.env[key];
+    home = mkdtempSync(join(tmpdir(), "bell-labs-pi-"));
+    timers = [];
+    watches = [];
+    cli = [];
+    notes = [];
+    usage = 42.4;
+  });
+  afterEach(() => {
+    process.env = saved;
+  });
+
+  test("a Pi outside a Bell Labs home is not a session, and gets no deny rules", () => {
+    const { pi, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    emit("session_start", {}, ctx(home));
+    expect(detectSession(process.env, home)).toBeUndefined();
+    expect(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } })).toEqual([undefined]);
+    expect(cli).toEqual([]);
+  });
+
+  test("Linus gets the start text in its system prompt, and each new event set as one message", () => {
+    mkdirSync(join(home, ".bell-labs"));
+    const { pi, sent, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    emit("session_start", {}, ctx(home));
+    expect(cli).toEqual([["start", "--home", home, "--harness", "pi"]]);
+    const options = { sections: {} as Record<string, string> };
+    emit("before_agent_start", { systemPromptOptions: options });
+    expect(options.sections["bell-labs"]).toStartWith("# Linus Torvalds");
+
+    const events = [{ id: "e1", lane: "api-264", status: "waiting-merge: https://github.com/o/r/pull/7" }];
+    watches[0].done(events);
+    expect(sent).toEqual([{ text: eventsMessage(events), options: undefined }]);
+    emit("agent_start");
+    emit("agent_settled", {}, ctx(home));
+    expect(watches).toHaveLength(2);
+    watches[1].done(events);
+    expect(sent).toHaveLength(1);
+    expect(timers.at(-1)?.ms).toBe(UNCHANGED_RETRY_MS);
+  });
+
+  test("a watcher that cannot run becomes a note for the user, not a crash of Pi", () => {
+    mkdirSync(join(home, ".bell-labs"));
+    const { pi, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    emit("session_start", {}, ctx(home));
+    watches[0].failed(new Error("spawn bun ENOENT"));
+    expect(notes).toEqual(["Bell Labs watcher stopped: spawn bun ENOENT. Run bell-labs watch by hand."]);
+  });
+
+  test("Dijkstra gets its next pass 5 minutes after a pass ends, unless a message comes first", () => {
+    Object.assign(process.env, { BELL_LABS_ROLE: "dijkstra", BELL_LABS_HOME: home, BELL_LABS_ID: "dijkstra-1" });
+    const { pi, sent, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    emit("session_start", {}, ctx(home));
+    emit("agent_start");
+    emit("agent_settled", {}, ctx(home));
+    expect(timers.map((t) => t.ms)).toEqual([PASS_INTERVAL_MS]);
+    emit("agent_start");
+    expect(timers[0].cancelled).toBe(true);
+    emit("agent_settled", {}, ctx(home));
+    timers[1].fn();
+    expect(sent).toEqual([{ text: "Start your next pass.", options: undefined }]);
+  });
+
+  test("a Ken records its context use, and its bash calls obey the deny rules", () => {
+    Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264" });
+    const { pi, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    emit("session_start", {}, ctx(home));
+    emit("turn_end", {}, ctx(home));
+    expect(readFileSync(join(home, ".bell-labs", "context", "api-264"), "utf8")).toBe("42\n");
+    expect(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } })).toEqual([
+      { block: true, reason: "Bell Labs denies this command (Bash(git push * main))" },
+    ]);
+  });
+
+  test("pi -p in the environment of a session gets the deny rules, but records no context and starts no watcher", () => {
+    mkdirSync(join(home, ".bell-labs"));
+    Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264" });
+    const { pi, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    emit("session_start", {}, ctx(home, false));
+    emit("turn_end", {}, ctx(home, false));
+    emit("agent_settled", {}, ctx(home, false));
+    expect(() => readFileSync(join(home, ".bell-labs", "context", "api-264"))).toThrow("ENOENT");
+    expect(timers).toEqual([]);
+    expect(emit("tool_call", { toolName: "bash", input: { command: "gh pr merge 1 --admin" } })?.[0]).toMatchObject({ block: true });
+  });
+});

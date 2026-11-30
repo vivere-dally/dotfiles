@@ -61,7 +61,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 - Issue: <URL>
 - Repo: <repo>, clone <clone> (slot <n>), default branch <branch>
 - Branch: <type>/<issue>-<slug>
-- Model: <model>, effort <level>, because <reason>
+- Harness: <claude|pi>, model <model>, effort <level>, because <reason>
 ## Objective
 <what must be true at the end, in the words of the issue>
 ## Inputs

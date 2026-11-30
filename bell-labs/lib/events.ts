@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registeredSessions } from "./sessions.ts";
-import { readJson, writeJson, type Paths } from "./state.ts";
+import { readJson, withLock, writeJson, type Paths } from "./state.ts";
 
 /** The status kinds that need Linus. `working:`, `waiting-ci:`, and `waiting-verify:` belong to Dijkstra. */
 export const WAKE_KINDS = new Set(["needs-decision", "waiting-user", "waiting-merge", "parked", "done"]);
@@ -40,6 +40,11 @@ const dijkstraContexts = (paths: Paths): Record<string, number> => {
  */
 export const scan = (paths: Paths, now = new Date()): void => {
   const seenFile = join(paths.state, "watch.json");
+  // A Claude Code watcher and the Pi extension can scan at the same time.
+  withLock(seenFile, () => scanUnderLock(paths, seenFile, now));
+};
+
+const scanUnderLock = (paths: Paths, seenFile: string, now: Date): void => {
   const seen = readJson<Record<string, string>>(seenFile, {});
   let changed = false;
   const emit = (lane: string, status: string) => {

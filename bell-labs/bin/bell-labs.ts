@@ -4,7 +4,7 @@ import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
-import { halt, type Harness, HARNESSES, kill, PROTOCOL, peek, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { halt, type Harness, HARNESSES, kill, PROTOCOL, peek, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
 import { writePiAgents } from "../lib/pi-agents.ts";
 import { checkFindings, reviewTheo } from "../lib/review.ts";
 import { DEFAULT_LAND_OPTS, land, landPr, revert } from "../lib/landing.ts";
@@ -165,9 +165,11 @@ const startText = (paths: Paths, harness: Harness): string => {
   if (harness === "claude") writeLinusSettings(paths);
   const cleaned = weeklyTmpClean(paths);
   const events = pending(paths);
+  const warnings = harness === "claude" ? statusLineWarnings() : [];
   return [
     "# Bell Labs start",
     `Home: ${paths.home}. ${cleaned ? "The weekly cleanup deleted tmp/." : "The weekly cleanup of tmp/ is not due."}`,
+    ...(warnings.length ? [`## Warnings for the user\n\n${warnings.map((w) => `- ${w}`).join("\n")}`] : []),
     renderPrompt(readFileSync(ROLE_PROMPTS.linus, "utf8").trim(), harness),
     readFileSync(PROTOCOL, "utf8").trim(),
     section("Handover", join(paths.state, "handover.md")),

@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { FINDING_FORMAT } from "./review.ts";
 import { readJson, run, update, writeJson, type Paths, type Result } from "./state.ts";
@@ -126,6 +127,18 @@ export const writeLinusSettings = (paths: Paths): string => {
   writeJson(file, settings);
   return file;
 };
+/**
+ * The files of the status line command of `session.json`. Without them, no context file
+ * updates, and no restart at 80% comes: Claude Code gives no other signal.
+ */
+export const statusLineWarnings = (home = homedir()): string[] => {
+  const command = readJson<ClaudeSettings>(SESSION_SETTINGS, {}).statusLine as { command?: string } | undefined;
+  const files = [...(command?.command ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1].replace("$HOME", home));
+  return files
+    .filter((file) => !existsSync(file))
+    .map((file) => `${file} is missing: the status line cannot record the context use, thus no restart at 80% comes`);
+};
+
 export const tmuxSession = (paths: Paths): string => `bell-labs-${basename(paths.home).replace(/[^A-Za-z0-9_-]/g, "-")}`;
 
 export const sessionEnv = (paths: Paths, role: Role, id: string): Record<string, string> => ({
@@ -172,7 +185,7 @@ const paneState = (target: string, opts: SessionOpts): { exists: boolean; dead: 
   return { exists: true, dead: dead === "1", command: command.join(" ") };
 };
 
-export type Spawned = SessionRecord & { running: boolean; detail: string };
+export type Spawned = SessionRecord & { running: boolean; detail: string; warnings: string[] };
 
 /**
  * Starts a Claude Code or a Pi session in a tmux window, and counts it only when the
@@ -201,20 +214,22 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   opts.tmux(["set-option", "-w", "-t", target, "remain-on-exit", "on"]);
 
   const record: SessionRecord = { id: a.id, role: a.role, harness: a.harness, target, cwd: a.cwd, spawnedAt: new Date().toISOString() };
+  // The Pi extension records the context use itself.
+  const warnings = a.harness === "claude" ? statusLineWarnings() : [];
   for (let waited = 0; waited <= opts.spawnTimeoutMs; waited += 250) {
     const pane = paneState(target, opts);
     if (pane.exists && !pane.dead && opts.isAgent(a.harness, pane.command)) {
       update<SessionRegistry>(registryFile(paths), { sessions: [] }, (reg) => {
         reg.sessions = [...reg.sessions.filter((s) => s.id !== a.id), record];
       });
-      return { ...record, running: true, detail: `runs ${pane.command}` };
+      return { ...record, running: true, detail: `runs ${pane.command}`, warnings };
     }
     if (!pane.exists || pane.dead) break;
     opts.sleep(250);
   }
   const output = opts.tmux(["capture-pane", "-p", "-J", "-t", target, "-S", "-30"]).out;
   opts.tmux(["kill-window", "-t", target]);
-  return { ...record, running: false, detail: output || `the pane did not start ${a.harness}` };
+  return { ...record, running: false, detail: output || `the pane did not start ${a.harness}`, warnings };
 };
 
 const find = (paths: Paths, id: string): SessionRecord => {

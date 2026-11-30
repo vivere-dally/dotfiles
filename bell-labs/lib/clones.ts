@@ -194,6 +194,52 @@ const prepare = (paths: Paths, clone: Clone, opts: CloneOpts): { slot: number; b
   return { slot, branch, warnings };
 };
 
+const LEASE_ATTEMPTS = 3;
+
+/** A clone for a lane: a free clone, a clone with leftover work (`dirty`), or none (make one). */
+export type Pick = { clone?: Clone; dirty: boolean; skipped: string[] };
+
+/**
+ * Picks a clone without the lock of the registry. `whyNotFree` fetches, and a fetch can
+ * take longer than the lock waits, thus the fetch must not hold the lock.
+ */
+export const pickClone = (paths: Paths, repo: string, lane: string): Pick => {
+  const clones = readJson<CloneRegistry>(registryFile(paths), { clones: [] }).clones;
+  const held = clones.find((c) => c.lease?.lane === lane);
+  if (held) throw new Error(`lane ${lane} already holds ${held.name}`);
+  const open = clones.filter((c) => c.repo === repo && !c.lease && existsSync(c.path));
+  const skipped: string[] = [];
+  const free = open.find((c) => {
+    const why = whyNotFree(c.path);
+    if (why) skipped.push(`${c.name}: ${why}`);
+    return !why;
+  });
+  if (free) return { clone: free, dirty: false, skipped };
+  return open.length ? { clone: open[0], dirty: true, skipped } : { dirty: false, skipped };
+};
+
+/**
+ * Writes the lease of a pick under the lock. It gives `undefined` when another process
+ * leased the picked clone after the pick, so that the caller picks again.
+ */
+export const leaseClone = (paths: Paths, repo: string, lane: string, pick: Pick): Clone | undefined => {
+  let leased: Clone | undefined;
+  update<CloneRegistry>(registryFile(paths), { clones: [] }, (reg) => {
+    const held = reg.clones.find((c) => c.lease?.lane === lane);
+    if (held) throw new Error(`lane ${lane} already holds ${held.name}`);
+    let entry = pick.clone && reg.clones.find((c) => c.name === pick.clone?.name);
+    if (pick.clone && (!entry || entry.lease)) return;
+    if (!entry) {
+      const name = nextName(paths, repo, new Set(reg.clones.map((c) => c.name)));
+      entry = { name, repo, path: join(paths.home, name), lease: null };
+      reg.clones.push(entry);
+    }
+    entry.lease = { lane, since: new Date().toISOString() };
+    leased = { ...entry };
+  });
+  return leased;
+};
+
 /**
  * Gives a clone of `repo` that no lane holds to `lane`, or makes a new clone when each
  * clone is held. A clean clone comes first. The leftover work of an interrupted lane
@@ -205,32 +251,15 @@ export const acquire = (paths: Paths, repo: string, lane: string, opts: CloneOpt
   const origin = git(base, "remote", "get-url", "origin");
   if (!origin.ok) throw new Error(`${base} is not a clone with an origin remote: ${origin.err}`);
 
-  const skipped: string[] = [];
-  let created = false;
-  let dirty = false;
-  const registry = update<CloneRegistry>(registryFile(paths), { clones: [] }, (reg) => {
-    const held = reg.clones.find((c) => c.lease?.lane === lane);
-    if (held) throw new Error(`lane ${lane} already holds ${held.name}`);
-    const open = reg.clones.filter((c) => c.repo === repo && !c.lease && existsSync(c.path));
-    let chosen = open.find((c) => {
-      const why = whyNotFree(c.path);
-      if (why) skipped.push(`${c.name}: ${why}`);
-      return !why;
-    });
-    if (!chosen && open.length) {
-      chosen = open[0];
-      dirty = true;
-    }
-    if (!chosen) {
-      const name = nextName(paths, repo, new Set(reg.clones.map((c) => c.name)));
-      chosen = { name, repo, path: join(paths.home, name), lease: null };
-      reg.clones.push(chosen);
-      created = true;
-    }
-    chosen.lease = { lane, since: new Date().toISOString() };
-  });
-  const clone = registry.clones.find((c) => c.lease?.lane === lane);
-  if (!clone) throw new Error(`lane ${lane} got no clone`);
+  let pick: Pick | undefined;
+  let clone: Clone | undefined;
+  for (let attempt = 0; attempt < LEASE_ATTEMPTS && !clone; attempt++) {
+    pick = pickClone(paths, repo, lane);
+    clone = leaseClone(paths, repo, lane, pick);
+  }
+  if (!pick || !clone) throw new Error(`other lanes took each clone that acquire picked for ${lane}. Run acquire again`);
+  const { skipped, dirty } = pick;
+  const created = pick.clone === undefined;
 
   try {
     if (created) {

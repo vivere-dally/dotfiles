@@ -183,6 +183,16 @@ describe("the bell-labs Pi extension", () => {
     ]);
   });
 
+  test("a subagent child, and each process that it starts, gets the deny rules but is not the session", () => {
+    Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264", PI_SUBAGENT_CHILD: "1" });
+    const { pi, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    emit("session_start", {}, ctx(home));
+    emit("turn_end", {}, ctx(home));
+    expect(() => readFileSync(join(home, ".bell-labs", "context", "api-264"))).toThrow("ENOENT");
+    expect(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } })?.[0]).toMatchObject({ block: true });
+  });
+
   test("pi -p in the environment of a session gets the deny rules, but records no context and starts no watcher", () => {
     mkdirSync(join(home, ".bell-labs"));
     Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264" });

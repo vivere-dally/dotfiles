@@ -4,8 +4,10 @@ import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
-import { type Harness, HARNESSES, PROTOCOL, peek, renderPrompt, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { halt, type Harness, HARNESSES, kill, PROTOCOL, peek, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
 import { writePiAgents } from "../lib/pi-agents.ts";
+import { checkFindings, reviewTheo } from "../lib/review.ts";
+import { DEFAULT_LAND_OPTS, land, landPr, revert } from "../lib/landing.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
@@ -33,6 +35,15 @@ const USAGE = `Usage: bell-labs <command>
   watch [--timeout <seconds>]            Wait for a lane event for Linus, then print the pending events
   events ack <id>... | --all             Acknowledge events
   pi-agents                              Write the Pi files of the subagents from their Claude Code files
+  review theo --issue <issue> [--base <branch>]
+                                         Run Theo on GLM through Pi for the branch in the current folder
+  findings check <lane> [--head <sha>]   Check the findings ledger of a lane against the panel and the head
+  land <lane> [--dry-run]                Merge the PR of a lane when each landing check holds on its head
+  land --pr <url> [--dry-run]            Merge a PR of no lane (a revert) when its state and checks hold
+  revert <pr>                            Open the revert PR of a merged PR
+  halt                                   Park each lane at a clean state, and stop each Dijkstra
+  kill                                   Stop each pane at once
+  resume                                 End a halt, so that spawn runs again
 
 The home folder is --home, else BELL_LABS_HOME, else the current folder.`;
 
@@ -43,7 +54,7 @@ const flag = (args: string[], name: string): string | undefined => {
 
 const main = (argv: string[]): unknown => {
   const home = flag(argv, "--home") ?? process.env.BELL_LABS_HOME ?? process.cwd();
-  const valued = new Set(["--home", "--lane", "--cwd", "--model", "--effort", "--prompt", "--lines", "--timeout", "--harness"]);
+  const valued = new Set(["--home", "--lane", "--cwd", "--model", "--effort", "--prompt", "--lines", "--timeout", "--harness", "--issue", "--base", "--head", "--pr"]);
   const args = argv.filter((a, i) => !a.startsWith("--") && !valued.has(argv[i - 1] ?? ""));
   const paths = pathsFor(home);
   const [group, action, target, extra] = args;
@@ -51,7 +62,7 @@ const main = (argv: string[]): unknown => {
     if (!value) throw new Error(`missing ${what}\n\n${USAGE}`);
     return value;
   };
-  const command = ["start", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "help", "pi-agents"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  const command = ["start", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "help", "pi-agents", "land", "revert", "halt", "kill", "resume"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
   const harness = (flag(argv, "--harness") ?? "claude") as Harness;
   if (!HARNESSES.includes(harness)) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harness}`);
   switch (command) {
@@ -61,6 +72,30 @@ const main = (argv: string[]): unknown => {
       return startText(paths, harness);
     case "pi-agents":
       return { written: writePiAgents() };
+    case "review theo": {
+      const r = reviewTheo(process.cwd(), need(flag(argv, "--issue"), "--issue <issue>"), flag(argv, "--base"));
+      return `${r.report}\n\n(Head ${r.head}, base ${r.base}. Saved in ${r.file}.)`;
+    }
+    case "findings check": {
+      const r = checkFindings(paths, need(target, "<lane>"), flag(argv, "--head"));
+      if (!r.ok) process.exitCode = 1;
+      return r;
+    }
+    case "land": {
+      const opts = { ...DEFAULT_LAND_OPTS, dryRun: argv.includes("--dry-run") };
+      const pr = flag(argv, "--pr");
+      const r = pr ? landPr(pr, opts) : land(paths, need(action, "<lane>"), opts);
+      if (r.gaps.length) process.exitCode = 1;
+      return r;
+    }
+    case "revert":
+      return revert(need(action, "<pr>"));
+    case "halt":
+      return halt(paths);
+    case "kill":
+      return kill(paths);
+    case "resume":
+      return resume(paths);
     case "panel":
       return panel(paths, process.cwd());
     case "help":

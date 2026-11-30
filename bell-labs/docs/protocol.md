@@ -21,7 +21,8 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | --- | --- | --- |
 | `lanes/<lane>/brief.md` | Linus | The task of the lane (template below) |
 | `lanes/<lane>/status` | Ken | One status line (below) |
-| `lanes/<lane>/report.md` | Ken | Progress, attempts, decisions, findings, proof, handover |
+| `lanes/<lane>/report.md` | Ken | Progress, attempts, decisions, proof, handover |
+| `lanes/<lane>/findings.md` | Ken | The findings ledger: a verdict for each reviewer, and a disposition for each finding (template below) |
 | `dijkstra/<id>/lanes` | Linus | The lanes of one Dijkstra, one per line |
 | `dijkstra/<id>/notes.md` | Dijkstra | The progress quantity of each lane, for each pass |
 | `PIPELINE.md` | Linus | One row for each work item: stage, next action, owner, `depends-on` |
@@ -30,7 +31,7 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | `cards.md` | Linus | The open cards |
 | `REPOS.md`, `repos.json` | Linus | The facts of each repo, and its slot keys and deny rules |
 | `handover.md` | Linus | What the next Linus must know |
-| `clones.json`, `sessions.json`, `events/` | `bell-labs` | Read them through the commands, not by hand |
+| `clones.json`, `sessions.json`, `events/`, `halt` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. |
 | `context/<id>` | The status line | The context use of each session, in percent. No command shows it, thus read the file. |
 
 `bell-labs help` lists the commands.
@@ -60,7 +61,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 # <lane>
 - Issue: <URL>
 - Repo: <repo>, clone <clone> (slot <n>), default branch <branch>
-- Branch: <type>/<issue>-<slug>
+- Branch: <type>/<issue>-<slug>, base <origin/default branch, or the branch of the lane below in a stack>
 - Harness: <claude|pi>, model <model>, effort <level>, because <reason>
 ## Objective
 <what must be true at the end, in the words of the issue>
@@ -74,7 +75,26 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 
 ## The report
 
-Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Findings (one row for each review finding: reviewer, finding, disposition, reason), Proof, and Handover (what a fresh Ken must know to continue).
+Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue).
+
+## The findings ledger
+
+Ken keeps `lanes/<lane>/findings.md`. `bell-labs findings check <lane>` reads it, and passes when:
+
+- each reviewer that `bell-labs panel` names has a verdict row with `ok` on the head SHA, or on the same change
+- each finding is `fixed`, or `rejected` with a reason
+
+```markdown
+## Verdicts
+| Reviewer | Verdict | Head SHA |
+| --- | --- | --- |
+| ken-thompson-review | ok | <SHA> |
+| theo-de-raadt | ok | <SHA> |
+## Findings
+| Id | Reviewer | Severity | Finding | Disposition | Reason |
+| --- | --- | --- | --- | --- | --- |
+| R1 | theo-de-raadt | minor | <file:line, the finding> | fixed | |
+```
 
 ## Cards
 

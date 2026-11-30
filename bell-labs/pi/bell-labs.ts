@@ -202,7 +202,8 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
     busy = false;
     recordContext(ctx);
     if (!interactive) return;
-    if (session?.role === "dijkstra") cancelTimer = opts.setTimer(() => !busy && send("Start your next pass."), PASS_INTERVAL_MS);
+    const halted = () => existsSync(join(session?.home ?? "", ".bell-labs", "halt"));
+    if (session?.role === "dijkstra") cancelTimer = opts.setTimer(() => !busy && !halted() && send("Start your next pass."), PASS_INTERVAL_MS);
     if (session?.role === "linus" && restartWatch && !stopWatch) {
       restartWatch = false;
       runWatch();

@@ -16,14 +16,15 @@ const WRITER = { tools: "read, grep, find, ls, bash, edit, write", excludeTools:
 export const PI_FRONT_MATTER: Record<string, Record<string, string>> = {
   "ken-thompson-review": READER,
   "michael-stonebraker-review": READER,
-  // Theo gets no shell: Ken writes the diff and the issue into files for it.
-  "theo-de-raadt": { tools: "read, grep, find, ls", model: "zai/glm-5.3", thinking: "high", acceptanceRole: "read-only" },
   "richard-hipp": WRITER,
   "michael-stonebraker": WRITER,
 };
 
 /** pi-subagents replaces the base prompt of Pi by default, and the agent would lose the guidance of Pi. */
 const SHARED = { systemPromptMode: "append", inheritProjectContext: "true", inheritGlobalContext: "true", defaultContext: "fresh" };
+
+/** The prompt of a Claude Code agent file, without its front matter. */
+export const agentBody = (text: string): string => text.replace(/^---\n[\s\S]*?\n---\n/, "").trimStart();
 
 export const piAgent = (name: string, claudeText: string): string => {
   const front = /^---\n([\s\S]*?)\n---\n/.exec(claudeText);
@@ -39,7 +40,7 @@ export const piAgent = (name: string, claudeText: string): string => {
     "---",
     `<!-- Generated from claude/.claude/agents/${name}.md by \`bell-labs pi-agents\`. Edit that file, then run the command. -->`,
     "",
-    claudeText.slice(front[0].length).trimStart(),
+    agentBody(claudeText),
   ].join("\n");
 };
 

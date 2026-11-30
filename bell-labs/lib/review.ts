@@ -1,0 +1,153 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { list } from "./clones.ts";
+import { panel } from "./panel.ts";
+import { agentBody, CLAUDE_AGENTS } from "./pi-agents.ts";
+import { git, run, type Paths, type Result } from "./state.ts";
+
+/** The finding format that Ken gives each reviewer. The Ken prompt shows it as `{{finding_format}}`. */
+export const FINDING_FORMAT = [
+  "```text",
+  "[<id>] <critical|major|minor> · <high|medium|low> confidence · <file>:<line> · <finding> · <evidence> · <fix>",
+  "Verdict: ok | ok concept | not ok, on <head SHA>",
+  "```",
+  "",
+  "- `ok`: the change can merge when each finding has a disposition.",
+  "- `ok concept`: the approach is correct, but the code must change before the merge. Name the findings that must be fixed.",
+  "- `not ok`: the approach is wrong. The change needs a different design.",
+].join("\n");
+
+export type ReviewOpts = { run: (cmd: string, args: string[], cwd?: string, input?: string) => Result; pi: string; model: string };
+export const DEFAULT_REVIEW_OPTS: ReviewOpts = { run, pi: "pi", model: "zai/glm-5.3" };
+
+const defaultBase = (top: string) => git(top, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out || "origin/main";
+
+/**
+ * Runs Theo on GLM through Pi. Pi gives Theo no shell and no network, thus the diff and
+ * the issue go into files first. The report also goes to `tmp/review-theo.md`.
+ */
+export const reviewTheo = (cwd: string, issue: string, base?: string, opts: ReviewOpts = DEFAULT_REVIEW_OPTS): { head: string; base: string; file: string; report: string } => {
+  const top = git(cwd, "rev-parse", "--show-toplevel").out;
+  if (!top) throw new Error(`${cwd} is not in a git repository`);
+  const head = git(top, "rev-parse", "HEAD").out;
+  const from = base ?? defaultBase(top);
+  const diff = git(top, "diff", `${from}...${head}`);
+  if (!diff.ok) throw new Error(`git diff ${from}...${head}: ${diff.err}`);
+  const body = opts.run("gh", ["issue", "view", issue], top);
+  if (!body.ok) throw new Error(`gh issue view ${issue}: ${body.err}`);
+  // `--comments` prints the comments only, thus the body needs its own call.
+  const comments = opts.run("gh", ["issue", "view", issue, "--comments"], top);
+  mkdirSync(join(top, "tmp"), { recursive: true });
+  writeFileSync(join(top, "tmp", "review.diff"), `${diff.out}\n`);
+  writeFileSync(join(top, "tmp", "review-issue.md"), `${body.out}\n\n## Comments\n\n${comments.out || "(none)"}\n`);
+  const task = [
+    `Do the security review of the change for the issue ${issue}.`,
+    "",
+    "- The issue is in tmp/review-issue.md.",
+    `- The diff is in tmp/review.diff (${from}...${head}). The working tree is checked out at that head SHA.`,
+    `- Head SHA: ${head}`,
+    "",
+    "Give each finding in this format:",
+    "",
+    FINDING_FORMAT,
+  ].join("\n");
+  const theo = agentBody(readFileSync(join(CLAUDE_AGENTS, "theo-de-raadt.md"), "utf8"));
+  const args = ["-p", "--model", opts.model, "--thinking", "high", "--no-session", "--tools", "read,grep,find,ls", "--append-system-prompt", theo, task];
+  const r = opts.run(opts.pi, args, top);
+  if (!r.ok) throw new Error(`pi failed (${r.err || "no output"}). Give the same task to the theo-de-raadt agent`);
+  const file = join(top, "tmp", "review-theo.md");
+  writeFileSync(file, `${r.out}\n`);
+  return { head, base: from, file, report: r.out };
+};
+
+export type Verdict = { reviewer: string; verdict: string; sha: string };
+export type Finding = { id: string; reviewer: string; severity: string; finding: string; disposition: string; reason: string };
+
+const tableRows = (text: string, heading: string): string[][] => {
+  const start = text.search(new RegExp(`^## ${heading}\\s*$`, "m"));
+  if (start < 0) return [];
+  const section = text.slice(start).split(/\n(?=## )/)[0];
+  return section
+    .split("\n")
+    .filter((line) => line.trim().startsWith("|"))
+    .slice(2)
+    .map((line) => line.trim().slice(1, -1).split("|").map((cell) => cell.trim()));
+};
+
+/** Reads `lanes/<lane>/findings.md`: a `## Verdicts` table and a `## Findings` table (protocol template). */
+export const parseLedger = (text: string): { verdicts: Verdict[]; findings: Finding[] } => ({
+  verdicts: tableRows(text, "Verdicts").map(([reviewer = "", verdict = "", sha = ""]) => ({ reviewer, verdict, sha })),
+  findings: tableRows(text, "Findings").map(([id = "", reviewer = "", severity = "", finding = "", disposition = "", reason = ""]) => ({
+    id,
+    reviewer,
+    severity,
+    finding,
+    disposition,
+    reason,
+  })),
+});
+
+/**
+ * The patch id of the own change of `commit`: its commits that `base` does not hold yet,
+ * by patch. In a stack, the commits of the lane below count as held after that lane lands.
+ */
+const ownChange = (clone: string, base: string, commit: string): string => {
+  const own = git(clone, "cherry", base, commit)
+    .out.split("\n")
+    .filter((line) => line.startsWith("+ "))
+    .map((line) => line.slice(2));
+  if (own.length === 0) return "";
+  const diff = git(clone, "diff", `${own[0]}^`, commit).out;
+  return diff ? run("git", ["patch-id", "--stable"], clone, `${diff}\n`).out.split(" ")[0] : "";
+};
+
+/**
+ * A verdict on `reviewed` still holds for `head` when it is the same commit, the same tree
+ * (an autosquash), or the same own change on a newer base (a rebase without a conflict
+ * edit, or a stack after the lane below landed).
+ */
+export const sameChange = (clone: string, base: string, reviewed: string, head: string): boolean => {
+  const a = git(clone, "rev-parse", "--verify", `${reviewed}^{commit}`).out;
+  const b = git(clone, "rev-parse", "--verify", `${head}^{commit}`).out;
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (git(clone, "rev-parse", `${a}^{tree}`).out === git(clone, "rev-parse", `${b}^{tree}`).out) return true;
+  const id = ownChange(clone, base, b);
+  return id !== "" && ownChange(clone, base, a) === id;
+};
+
+export type FindingsCheck = { ok: boolean; head: string; reviewers: string[]; gaps: string[]; notes: string[] };
+
+/**
+ * The review part of the proof of a lane: each reviewer that the panel names gave `ok` on
+ * the head (or on the same change), and each finding is fixed or rejected with a reason.
+ */
+export const checkFindings = (paths: Paths, lane: string, head?: string): FindingsCheck => {
+  const gaps: string[] = [];
+  const notes: string[] = [];
+  const clone = list(paths).find((c) => c.lease?.lane === lane);
+  if (!clone) return { ok: false, head: head ?? "", reviewers: [], gaps: [`no clone holds the lane ${lane}`], notes };
+  const at = head ?? git(clone.path, "rev-parse", "HEAD").out;
+  const reviewers = panel(paths, clone.path).reviewers;
+  const file = join(paths.state, "lanes", lane, "findings.md");
+  if (!existsSync(file)) return { ok: false, head: at, reviewers, gaps: [`no findings ledger at ${file}`], notes };
+  const ledger = parseLedger(readFileSync(file, "utf8"));
+  const base = defaultBase(clone.path);
+
+  for (const reviewer of reviewers) {
+    const row = ledger.verdicts.find((v) => v.reviewer === reviewer);
+    if (!row) gaps.push(`${reviewer} has no verdict`);
+    else if (row.verdict !== "ok") gaps.push(`${reviewer} gave "${row.verdict}": fix the named findings, then get a recheck`);
+    else if (!sameChange(clone.path, base, row.sha, at)) gaps.push(`the ok of ${reviewer} is on ${row.sha}, a different change than ${at}: get a review of the difference`);
+  }
+  for (const f of ledger.findings) {
+    if (f.disposition === "fixed") continue;
+    if (f.disposition === "rejected") {
+      if (!f.reason) gaps.push(`${f.id} is rejected without a reason`);
+      else if (f.reviewer === "theo-de-raadt") notes.push(`${f.id} is a rejected Theo finding: a landing trigger`);
+      continue;
+    }
+    gaps.push(`${f.id} has no disposition ("${f.disposition}"): fix it, or reject it with a reason`);
+  }
+  return { ok: gaps.length === 0, head: at, reviewers, gaps, notes };
+};

@@ -213,6 +213,28 @@ describe("events", () => {
     expect(pending(paths).map((e) => e.status)).toEqual(["needs-decision: keep the old endpoint?", "waiting-merge: https://github.com/o/r/pull/1"]);
   });
 
+  test("a Dijkstra at 80% of its context wakes Linus one time, and again after a restart", () => {
+    writeFileSync(join(paths.state, "sessions.json"), JSON.stringify({ sessions: [{ id: "dijkstra-1", role: "dijkstra", target: "@1", cwd: paths.home, spawnedAt: "" }, { id: "api-264", role: "ken", target: "@2", cwd: paths.home, spawnedAt: "" }] }));
+    const context = (id: string, used: number) => {
+      mkdirSync(join(paths.state, "context"), { recursive: true });
+      writeFileSync(join(paths.state, "context", id), `${used}\n`);
+    };
+    context("dijkstra-1", 79);
+    context("api-264", 95);
+    scan(paths, new Date("2026-11-30T10:00:00Z"));
+    expect(pending(paths)).toEqual([]);
+    context("dijkstra-1", 83);
+    scan(paths, new Date("2026-11-30T10:00:05Z"));
+    context("dijkstra-1", 86);
+    scan(paths, new Date("2026-11-30T10:00:10Z"));
+    expect(pending(paths)).toMatchObject([{ lane: "dijkstra-1", status: "context: 83%" }]);
+    context("dijkstra-1", 4);
+    scan(paths, new Date("2026-11-30T10:00:15Z"));
+    context("dijkstra-1", 81);
+    scan(paths, new Date("2026-11-30T10:00:20Z"));
+    expect(pending(paths).map((e) => e.status)).toEqual(["context: 83%", "context: 81%"]);
+  });
+
   test("watch returns pending events at once, and they stay until Linus acknowledges them", () => {
     status("api-301", "done: https://github.com/o/r/pull/1 merged");
     const first = watch(paths, { pollMs: 10, timeoutMs: 50, sleep: Bun.sleepSync });

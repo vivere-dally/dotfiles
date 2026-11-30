@@ -1,9 +1,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { registeredSessions } from "./sessions.ts";
 import { readJson, writeJson, type Paths } from "./state.ts";
 
 /** The status kinds that need Linus. `working:`, `waiting-ci:`, and `waiting-verify:` belong to Dijkstra. */
 export const WAKE_KINDS = new Set(["needs-decision", "waiting-user", "waiting-merge", "parked", "done"]);
+
+/** The context use, in percent, at which Linus restarts a Dijkstra. Dijkstra restarts each Ken at the same use. */
+export const RESTART_PERCENT = 80;
 
 export type LaneEvent = { id: string; lane: string; status: string };
 
@@ -20,20 +24,41 @@ const statusLines = (paths: Paths): Record<string, string> => {
   return lines;
 };
 
-/** Turns each new status line of a wake kind into an event file. The event stays until Linus acknowledges it. */
+const dijkstraContexts = (paths: Paths): Record<string, number> => {
+  const used: Record<string, number> = {};
+  for (const s of registeredSessions(paths)) {
+    const file = join(paths.state, "context", s.id);
+    if (s.role === "dijkstra" && existsSync(file)) used[s.id] = Number(readFileSync(file, "utf8").trim());
+  }
+  return used;
+};
+
+/**
+ * Turns each new status line of a wake kind into an event file, and each Dijkstra whose
+ * context use reaches RESTART_PERCENT into a `context:` event. An event stays until Linus
+ * acknowledges it.
+ */
 export const scan = (paths: Paths, now = new Date()): void => {
   const seenFile = join(paths.state, "watch.json");
   const seen = readJson<Record<string, string>>(seenFile, {});
   let changed = false;
+  const emit = (lane: string, status: string) => {
+    mkdirSync(eventsDir(paths), { recursive: true });
+    const id = `${now.toISOString().replace(/[:.]/g, "-")}-${lane}`;
+    writeFileSync(join(eventsDir(paths), `${id}.md`), `lane: ${lane}\nstatus: ${status}\n`);
+  };
   for (const [lane, status] of Object.entries(statusLines(paths))) {
     if (seen[lane] === status) continue;
     seen[lane] = status;
     changed = true;
-    const kind = status.split(":")[0];
-    if (!WAKE_KINDS.has(kind)) continue;
-    mkdirSync(eventsDir(paths), { recursive: true });
-    const id = `${now.toISOString().replace(/[:.]/g, "-")}-${lane}`;
-    writeFileSync(join(eventsDir(paths), `${id}.md`), `lane: ${lane}\nstatus: ${status}\n`);
+    if (WAKE_KINDS.has(status.split(":")[0])) emit(lane, status);
+  }
+  for (const [id, used] of Object.entries(dijkstraContexts(paths))) {
+    const level = used >= RESTART_PERCENT ? "high" : "low";
+    if (seen[`context:${id}`] === level) continue;
+    seen[`context:${id}`] = level;
+    changed = true;
+    if (level === "high") emit(id, `context: ${used}%`);
   }
   if (changed) writeJson(seenFile, seen);
 };

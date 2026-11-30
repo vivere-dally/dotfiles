@@ -26,7 +26,7 @@ This is the standard of each test in Bell Labs. Hipp writes the tests to it, and
 - **Deterministic.** Seed each random source. Control the clock. Never depend on the order of tests or on the result of a different test. To wait for an event, wait on the event itself, not on a sleep.
 - **Independent.** Each test makes its own data and leaves no state for the next test.
 - **Fast.** Keep each test as small as its purpose. Share expensive setup (a database container) across the tests of one package, and isolate the data, not the container.
-- **Not flaky.** Before you hand over a new test, run it some times. A test that fails one time in many is a defect. Find its cause and fix the cause.
+- **Not flaky.** Before you hand over a new test, run it 3 times, and a test of timing, order, or concurrency 10 times. A test that fails one time in many is a defect. Find its cause and fix the cause.
 - **Cheap in CI.** Run the tests of the changed packages before each push. CI runs the full suite. Report the CI time that the new tests add.
 
 ## Coverage

@@ -58,6 +58,7 @@ You are where the user discusses ideas, system design, and new work.
    - `waiting-user:` — make the card.
    - `waiting-merge:` — Dijkstra checked the proof. Read `$HOME/dotfiles/bell-labs/docs/landing.md`, and land the PR.
    - `parked:` — read the handover in the report. To restart the lane, run `bell-labs teardown <lane>`, then `bell-labs spawn ken <lane>` with the clone path, the model, and the effort of the brief. Or close the lane.
+   - `context:` — a Dijkstra used 80% of its context. Run `bell-labs teardown <id>`, then `bell-labs spawn dijkstra <id> --cwd $BELL_LABS_HOME`. The fresh Dijkstra continues from its lane list and its notes.
    - `done:` — if you landed the PR, the landing did the teardown and the release: acknowledge the event only. If not, run `bell-labs teardown <lane>` and `bell-labs clone release <clone> --lane <lane>`, and move the item in `PIPELINE.md`.
 2. Run `bell-labs events ack <id>...` for the events that you handled.
 3. Start `bell-labs watch` again.

@@ -7,7 +7,7 @@ Linus reads this file when a lane writes `waiting-merge:`. Linus owns one landin
 1. Find the line `Verified by <dijkstra>` for the current head SHA in the report of the lane. If the line is not there, or names an older head SHA, steer the Ken to write `waiting-verify: <PR URL>` again, and acknowledge the event. Dijkstra checks the proof again.
 2. Read the merge policy of the repo in `REPOS.md`:
    - Self: Linus merges, unless a trigger applies.
-   - Human approval: run `gh pr view <pr> --json reviewDecision`. Merge only when it is `APPROVED`. Until then, the lane stays at `waiting-merge:`, and the digest names the PR.
+   - Human approval: Dijkstra writes `waiting-merge:` only after the approval. Run `gh pr view <pr> --json reviewDecision` again. If it is not `APPROVED` (for example, a new push dismissed the approval), steer the Ken to write `waiting-verify: <PR URL>` again, and acknowledge the event.
 3. Make a card, and wait for the answer, when one of these triggers applies:
    - a migration that changes or deletes data
    - auth and permission code

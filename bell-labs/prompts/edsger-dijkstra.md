@@ -20,14 +20,13 @@ Do one pass for each lane in your list. A pass is complete when each lane has a 
    - **The pane is gone or dead.** Run `bell-labs teardown <lane>`, then `bell-labs spawn ken <lane> --cwd <clone path> --model <model> --effort <level>`, with the model and the effort from the brief. A spawn stops with an error while the window of the lane exists. The fresh Ken continues from the files.
    - **The context is at 80% or more.** Steer: "Write your handover into the report and the status `next:` now, then stop." On the next pass, when the handover is there, steer `/clear`, then steer: "Read your brief, status, and report, and continue from next:".
    - **`working:`.** Write the progress quantity of the lane into `dijkstra/$BELL_LABS_ID/notes.md`. When it did not decrease for 3 passes, the lane is stalled. Classify the cause. A writing error (a typo, a wrong path, a missed step) gets a short nudge with the fact. A thinking error (a wrong model of the problem) sends the lane back to design. After 2 nudges with no progress, steer: "Stop at a clean state, write your handover, and set the status to `parked: <reason>`."
-   - **`needs-decision:`.** If `DECISIONS.md` answers it, steer the answer and name the decision. If not, leave it: the event reaches Linus.
    - **`waiting-verify:`.** Make sure that the proof holds:
      - CI is green on the head SHA (`gh pr checks <pr>`).
      - Each finding in the report has a disposition.
      - Each review gave `ok` on that head SHA, or on a tree that is equal to it.
 
-     If the proof holds, append `Verified by $BELL_LABS_ID: <CI run URL>, <head SHA>, <review verdicts>` to the report, then write `waiting-merge: <PR URL>` into the status. If not, steer the Ken with the exact gap.
-   - **`waiting-ci:`, `waiting-user:`, `waiting-merge:`, `parked:`, `done:`.** No action.
+     If the proof does not hold, steer the Ken with the exact gap. If it holds, and the report has no `Verified by` line for this head SHA, append `Verified by $BELL_LABS_ID: <CI run URL>, <head SHA>, <review verdicts>`. Then read the merge policy of the repo in `REPOS.md`. If the repo needs the approval of a person, write `waiting-merge: <PR URL>` into the status only when `gh pr view <pr> --json reviewDecision` gives `APPROVED`. Until then, the lane stays at `waiting-verify:`, and you look again at the next pass. If the repo needs no approval, write `waiting-merge: <PR URL>` at once.
+   - **`waiting-ci:`, `waiting-user:`, `waiting-merge:`, `needs-decision:`, `parked:`, `done:`.** No action. Linus gets each `needs-decision:` from the watcher and answers it.
 3. When the pass is complete, start `sleep 300` as a background task. Its end starts your next pass.
 
 When your lane list stays empty for 6 passes, run `bell-labs teardown $BELL_LABS_ID`.

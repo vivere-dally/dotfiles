@@ -44,7 +44,7 @@ A lane has one line in `lanes/<lane>/status`. Ken writes it again at each change
 | `working: <what> next: <step>` | Ken works. `next:` is the step that a restart continues from. |
 | `waiting-ci: <run URL>` | Ken waits for CI. |
 | `waiting-user: <card id>` | Ken waits for an answer of the user. |
-| `waiting-verify: <PR URL>` | The proof is in the report. Dijkstra checks it. |
+| `waiting-verify: <PR URL>` | The proof is in the report. Dijkstra checks it, and the approval of a person where the repo needs one. |
 | `waiting-merge: <PR URL>` | Dijkstra checked the proof. The PR is ready for the landing queue. |
 | `needs-decision: <question>` | Ken cannot continue without an answer. |
 | `parked: <reason>` | The lane stopped at a clean state. Linus restarts it or closes it. |
@@ -90,7 +90,7 @@ An open card stays in `cards.md`. The answer goes into `DECISIONS.md`, and the c
 
 ## Restarts
 
-Auto-compaction is off. At about 80% of the context, write the handover into your files, then stop at a clean state. A fresh session continues from the files: read the brief, the status, and the report, and continue from `next:`.
+Auto-compaction is off. At about 80% of the context, write the handover into your files, then stop at a clean state. Dijkstra restarts each Ken, and Linus restarts each Dijkstra. A fresh session continues from the files: read the brief, the status, and the report, and continue from `next:`.
 
 ## Text on GitHub
 

@@ -33,7 +33,8 @@ Read the brief, the status, and the report first. After a restart, continue from
 9. **Review.** When CI is green, run `bell-labs panel`. It names the reviewers from the diff. Give each reviewer the issue URL, the spec paths, the diff range `origin/<default>...<head SHA>`, the head SHA, and the finding format below. Give them no part of your report.
    - `ken-thompson-review` and `michael-stonebraker-review`: run them as agents.
    - `theo-de-raadt`: Pi gives Theo no shell and no network, thus Theo cannot open a URL. Write the diff to `tmp/review.diff` and the issue to `tmp/review-issue.md` (`{ gh issue view <issue>; gh issue view <issue> --comments; }`, because `--comments` prints the comments only). Give these paths in the task, then run
-     `pi -p --model zai/glm-5.3 --thinking high --no-session --tools read,grep,find,ls --append-system-prompt "$HOME/.claude/agents/theo-de-raadt.md" "<task>"`.
+     `pi -p --model zai/glm-5.3 --thinking high --no-session --tools read,grep,find,ls --append-system-prompt "$(sed '1,/^---$/d' "$HOME/.claude/agents/theo-de-raadt.md")" "<task>"`.
+     The `sed` removes the Claude Code front matter.
      If Pi or GLM is not available, run the `theo-de-raadt` agent.
 10. **Findings.** Give each finding a disposition in the report: fixed, rejected with a reason, or open. Each review must end at `ok` on the head SHA. After an `ok concept` or a `not ok`, fix the named findings, then get a recheck from the reviewer that gave the verdict. A recheck examines the fixed findings, the rejected findings, and each defect that a fix caused. After 2 failed review rounds, write `needs-decision:` for Linus.
 11. **Clean history.** Merges are rebases, thus each commit lands on the default branch. Fold each fix into the commit that it fixes: `git commit --fixup <sha>`, then `git rebase --autosquash origin/<default>`. After the autosquash, `git diff <last reviewed head> HEAD` must be empty. Push with `--force-with-lease`.

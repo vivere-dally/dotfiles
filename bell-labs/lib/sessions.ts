@@ -47,6 +47,7 @@ const THEO_TASK =
 export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
   claude: {
     agent_tool: "the Agent tool",
+    opsx: "An `opsx:<name>` step is the `/opsx:<name>` command of the repo.",
     next_pass: "When the pass is complete, start `sleep 300` as a background task. Its end starts your next pass.",
     watch_start: 'If no `bell-labs watch` task runs in this session, start it as a background task (section "Events").',
     watch: "`bell-labs watch` waits for a lane state that needs you, prints the pending events, and stops. Run it as a background task, so that its end starts your next turn. Then:",
@@ -55,6 +56,7 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
   },
   pi: {
     agent_tool: "the `subagent` tool",
+    opsx: "An `opsx:<name>` step is an OpenSpec skill of the repo, and Pi does not load it. Read the `SKILL.md` of the matching `openspec-*` skill (for example `.claude/skills/openspec-explore/`, `openspec-ff-change/`, `openspec-sync-specs/`, `openspec-archive-change/`), and obey it.",
     next_pass: "When the pass is complete, stop. The `bell-labs` extension starts your next pass after 5 minutes.",
     watch_start: "The `bell-labs` extension runs `bell-labs watch` for you, and sends you the pending events as a message.",
     watch: "The `bell-labs` extension runs `bell-labs watch`, and sends you the pending events as a message. Then:",

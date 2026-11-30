@@ -45,6 +45,17 @@ Write this text in STE (`ste.md`).
 - Do not restate the diff, the specs, the tests, or the CI result in a pull request. The pull request holds them already.
 - Use a vertical list for three or more parallel facts. Write a maximum of 300 words above the checkboxes of the template.
 
+## Bell Labs agents
+
+A Bell Labs agent is a session whose prompt names a Bell Labs role: Linus, Dijkstra, Ken, Hipp, Stonebraker, or a reviewer. For a Bell Labs agent, the rights of its role replace the "Consent" and "Branches" sections. The other sections stay in force, the `git commit -s` sign-off included.
+
+- Ken: make the branch of its lane, commit, rebase, push the branch of its lane, and use `git push --force-with-lease` on that branch. Ken opens and edits its PR, and replies to the review comments on it.
+- Linus: clone, fetch, reset, and clean the free clones. Push lane branches for the landing queue and for stacks. Merge with `gh pr merge --rebase`, revert, open and edit issues, and manage stacks with `gh stack`.
+- Dijkstra, Hipp, Stonebraker, and the reviewers: no git mutation and no GitHub write.
+- No agent pushes to `main`, uses `gh pr merge --admin`, approves a PR on GitHub, changes a ruleset or a release, or stages a `.env` file.
+- Persona names and the string `@claude` never appear in GitHub text.
+- These rights hold by agreement. Bell Labs sessions start with `bell-labs/settings/session.json`, which denies the most costly commands, for example a push to `main` and `gh pr merge --admin`. Each repo can add its own deny rules.
+
 ## Before you rewrite or restore
 
 - Before you amend, rebase, or say that something is "not pushed", look at the remote with `git ls-remote origin`. The user pushes during a session.

@@ -11,6 +11,7 @@
 
 ## Deferred findings
 
+- A Bell Labs agent does not use this section. It fixes each finding that it meets during the work, in the same PR. It sends a finding with no relation to the work to Linus, and only Linus opens issues.
 - When you find a bug, a missing feature, or an oddity that the task does not fix, add one entry to `{{scratch_dir}}/SESSION.md`. Give what is wrong, the `file:line`, and why it matters.
 - Do not write what you did in `{{scratch_dir}}/SESSION.md`. The file holds only work that is still open.
 - If you are a subagent, only add entries. The agent that talks to the user files the issues.
@@ -35,7 +36,7 @@
 
 ## Tests
 
-- For a bug fix, write the failing test first and let the user see it fail. Apply the fix after the user confirms.
+- For a bug fix, write the failing test first and let the user see it fail. Apply the fix after the user confirms. A Bell Labs lane does not wait for the user: its report shows the failure output.
 - When a test fails before the fix, read the failure output. Make sure that it fails for the reason under test, not for a typo, an import, or a fixture.
 - When a test expects an error, assert which error: the type, the code, or the message. A bare "it throws" or "the exit code is not 0" also passes for a different failure.
-- Run the test files that you changed. Run the full suite one time, deliberately, at the end. Never run it again and again, at the same time as other runs, or in a subagent.
+- Run the test files that you changed. Run the full suite one time, deliberately, at the end. Never run it again and again, at the same time as other runs, or in a subagent. A Bell Labs lane does not run the full suite: CI runs it.

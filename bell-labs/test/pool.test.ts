@@ -1,0 +1,258 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { acquire, type CloneOpts, list, release, resetSlot, setEnvKeys } from "../lib/clones.ts";
+import { gatherMemory, projectFolderName, sharedMemoryDir } from "../lib/memory.ts";
+import { init, pathsFor, type Paths, weeklyTmpClean, writeJson } from "../lib/state.ts";
+
+Object.assign(process.env, {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+});
+
+const sh = (cwd: string, ...args: string[]): string => {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+
+type Fixture = { root: string; seed: string; paths: Paths; calls: string[][]; opts: CloneOpts };
+
+const addRepo = (root: string, home: string, repo: string, ignoreEnv: boolean): string => {
+  const origin = join(root, `${repo}.git`);
+  sh(root, "init", "--quiet", "--bare", "-b", "main", origin);
+  const seed = join(root, `${repo}-seed`);
+  sh(root, "clone", "--quiet", origin, seed);
+  writeFileSync(join(seed, ".gitignore"), ignoreEnv ? ".env\ntmp/\n" : "tmp/\n");
+  writeFileSync(join(seed, "README.md"), "start\n");
+  sh(seed, "add", ".");
+  sh(seed, "commit", "--quiet", "-m", "Start");
+  sh(seed, "push", "--quiet", "origin", "main");
+  sh(root, "clone", "--quiet", origin, join(home, repo));
+  writeFileSync(join(home, repo, ".env"), "SECRET=keep-me\n# a comment\nAPP_PORT=8090\nexport DB_PG_PORT=5432\n");
+  return seed;
+};
+
+let fx: Fixture;
+
+beforeEach(() => {
+  const root = mkdtempSync(join(tmpdir(), "bell-labs-"));
+  const home = join(root, "home");
+  mkdirSync(home);
+  const seed = addRepo(root, home, "api", true);
+  addRepo(root, home, "web", false);
+  const paths = pathsFor(home, join(root, "machine"));
+  init(paths);
+  writeJson(join(paths.state, "repos.json"), {
+    api: { slotEnv: { COMPOSE_PROJECT_NAME: "{clone}", APP_PORT: "{port:8090}", DB_PG_PORT: "{port:5432}", API_URL: "http://localhost:{port:8090}" } },
+  });
+  const calls: string[][] = [];
+  const opts: CloneOpts = { docker: (args) => (calls.push(args), { ok: true, out: "", err: "" }) };
+  fx = { root, seed, paths, calls, opts };
+});
+
+const envOf = (path: string) => readFileSync(join(path, ".env"), "utf8");
+
+describe("clone acquire", () => {
+  test("makes a new clone with its slot keys, its memory link, and a reset slot", () => {
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    expect(got).toMatchObject({ clone: "api-eddard-stark", slot: 1, branch: "main", created: true });
+    expect(sh(got.path, "status", "--porcelain")).toBe("");
+    expect(envOf(got.path)).toBe(
+      "SECRET=keep-me\n# a comment\nAPP_PORT=8190\nDB_PG_PORT=5532\nCOMPOSE_PROJECT_NAME=api-eddard-stark\nAPI_URL=http://localhost:8190\n",
+    );
+    const settings = JSON.parse(readFileSync(join(got.path, ".claude", "settings.local.json"), "utf8"));
+    expect(settings.autoMemoryDirectory).toBe(sharedMemoryDir(fx.paths, "api"));
+    expect(fx.calls[0]).toEqual(["ps", "-aq", "--filter", "label=com.docker.compose.project=api-eddard-stark"]);
+    expect(list(fx.paths)[0]).toMatchObject({ name: "api-eddard-stark", slot: 1, lease: { lane: "api-264" } });
+  });
+
+  test("the deny rules of a repo reach the local settings of its clone", () => {
+    writeJson(join(fx.paths.state, "repos.json"), { api: { deny: ["Bash(just reset-everything *)"] } });
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    const settings = JSON.parse(readFileSync(join(got.path, ".claude", "settings.local.json"), "utf8"));
+    expect(settings.permissions.deny).toEqual(["Bash(just reset-everything *)"]);
+    expect(settings.autoMemoryDirectory).toBe(sharedMemoryDir(fx.paths, "api"));
+  });
+
+  test("a second lane gets a second clone with the next slot", () => {
+    acquire(fx.paths, "api", "api-264", fx.opts);
+    const second = acquire(fx.paths, "api", "api-301", fx.opts);
+    expect(second).toMatchObject({ clone: "api-catelyn-stark", slot: 2 });
+    expect(envOf(second.path)).toContain("APP_PORT=8290\n");
+  });
+
+  test("a lane holds one clone at a time", () => {
+    acquire(fx.paths, "api", "api-264", fx.opts);
+    expect(() => acquire(fx.paths, "api", "api-264", fx.opts)).toThrow("already holds api-eddard-stark");
+  });
+
+  test("a freed clone is used again: same slot, empty tmp, fresh main", () => {
+    const first = acquire(fx.paths, "api", "api-264", fx.opts);
+    release(fx.paths, first.clone, "api-264");
+    mkdirSync(join(first.path, "tmp"));
+    writeFileSync(join(first.path, "tmp", "junk.log"), "x");
+    writeFileSync(join(fx.seed, "README.md"), "next\n");
+    sh(fx.seed, "commit", "--quiet", "-am", "Next");
+    sh(fx.seed, "push", "--quiet", "origin", "main");
+
+    const again = acquire(fx.paths, "api", "api-301", fx.opts);
+    expect(again).toMatchObject({ clone: "api-eddard-stark", slot: 1, created: false });
+    expect(existsSync(join(again.path, "tmp"))).toBe(false);
+    expect(sh(again.path, "rev-parse", "HEAD")).toBe(sh(fx.seed, "rev-parse", "HEAD"));
+  });
+
+  test("a repo with no slot keys and no ignore of .env still gets a lane, with warnings for Linus", () => {
+    const got = acquire(fx.paths, "web", "web-1", fx.opts);
+    expect(got.clone).toBe("web-eddard-stark");
+    expect(got.warnings.join("\n")).toContain("repos.json has no slot keys for web");
+    expect(got.warnings.join("\n")).toContain("web does not ignore .env");
+  });
+
+  test("an interrupted clone that no lane holds is taken, and its leftover work goes into a stash", () => {
+    const first = acquire(fx.paths, "api", "api-264", fx.opts);
+    writeFileSync(join(first.path, "half-done.go"), "package x\n");
+    release(fx.paths, first.clone, "api-264", true);
+
+    const again = acquire(fx.paths, "api", "api-301", fx.opts);
+    expect(again).toMatchObject({ clone: "api-eddard-stark", created: false });
+    expect(again.warnings[0]).toContain("It is in the stash");
+    expect(sh(again.path, "status", "--porcelain")).toBe("");
+    expect(sh(again.path, "stash", "list")).toContain("bell-labs leftover of an interrupted lane");
+    expect(sh(again.path, "stash", "show", "--include-untracked", "--name-only", "stash@{0}")).toContain("half-done.go");
+  });
+
+  test("a clean clone comes before an interrupted one", () => {
+    const first = acquire(fx.paths, "api", "api-264", fx.opts);
+    const second = acquire(fx.paths, "api", "api-301", fx.opts);
+    writeFileSync(join(first.path, "half-done.go"), "package x\n");
+    release(fx.paths, first.clone, "api-264", true);
+    release(fx.paths, second.clone, "api-301");
+    expect(acquire(fx.paths, "api", "api-400", fx.opts).clone).toBe("api-catelyn-stark");
+  });
+});
+
+describe("clone release", () => {
+  test("a clone with uncommitted changes stays leased, unless the release is forced", () => {
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    writeFileSync(join(got.path, "new.go"), "package x\n");
+    expect(() => release(fx.paths, got.clone)).toThrow("it has uncommitted changes");
+    release(fx.paths, got.clone, "api-264", true);
+    expect(list(fx.paths)[0].lease).toBeNull();
+  });
+
+  test("a clone with unpushed commits stays leased", () => {
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    sh(got.path, "switch", "--quiet", "-c", "feat/264-x");
+    writeFileSync(join(got.path, "a.go"), "package a\n");
+    sh(got.path, "add", "a.go");
+    sh(got.path, "commit", "--quiet", "-m", "Add a");
+    expect(() => release(fx.paths, got.clone)).toThrow("branch feat/264-x has commits that no remote has");
+  });
+
+  const landLaneBranch = (rewrite: boolean) => {
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    sh(got.path, "switch", "--quiet", "-c", "feat/264-x");
+    writeFileSync(join(got.path, "a.go"), "package a\n");
+    sh(got.path, "add", "a.go");
+    sh(got.path, "commit", "--quiet", "-m", "Add a");
+    sh(got.path, "push", "--quiet", "origin", "feat/264-x");
+    sh(fx.seed, "fetch", "--quiet", "origin");
+    if (rewrite) {
+      // A GitHub rebase merge writes each commit again, so the hash on main differs from the hash on the lane branch.
+      process.env.GIT_COMMITTER_DATE = "2030-01-01T00:00:00Z";
+      sh(fx.seed, "cherry-pick", "origin/feat/264-x");
+      delete process.env.GIT_COMMITTER_DATE;
+      expect(sh(fx.seed, "rev-parse", "HEAD")).not.toBe(sh(got.path, "rev-parse", "feat/264-x"));
+    } else {
+      sh(fx.seed, "merge", "--quiet", "--ff-only", "origin/feat/264-x");
+    }
+    sh(fx.seed, "push", "--quiet", "origin", "main", ":feat/264-x");
+    release(fx.paths, got.clone, "api-264");
+    const again = acquire(fx.paths, "api", "api-301", fx.opts);
+    expect(again.clone).toBe("api-eddard-stark");
+    expect(sh(again.path, "branch", "--list", "feat/264-x")).toBe("");
+  };
+
+  test("a lane branch that merged with a rebase does not block the clone, and is deleted", () => landLaneBranch(true));
+
+  test("a lane branch that merged unchanged is deleted too", () => landLaneBranch(false));
+
+  test("a lane can free only its own clone", () => {
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    expect(() => release(fx.paths, got.clone, "api-301")).toThrow("is not leased to lane api-301");
+  });
+});
+
+describe("env keys", () => {
+  test("only the named keys change, and the file mode stays", () => {
+    const file = join(fx.root, "x.env");
+    writeFileSync(file, "A=1\n\n# keep\nexport B=2\nC=3", { mode: 0o600 });
+    setEnvKeys(file, { B: "20", D: "4" });
+    expect(readFileSync(file, "utf8")).toBe("A=1\n\n# keep\nB=20\nC=3\nD=4");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("slot reset", () => {
+  test("removes only the containers and volumes with the label of the slot project", () => {
+    const calls: string[][] = [];
+    const out: Record<string, string> = { ps: "c1\nc2", volume: "v1" };
+    resetSlot("api-arya-stark", { docker: (args) => (calls.push(args), { ok: true, out: args[0] === "ps" ? out.ps : args[1] === "ls" ? out.volume : "", err: "" }) });
+    expect(calls).toEqual([
+      ["ps", "-aq", "--filter", "label=com.docker.compose.project=api-arya-stark"],
+      ["rm", "-f", "c1", "c2"],
+      ["volume", "ls", "-q", "--filter", "label=com.docker.compose.project=api-arya-stark"],
+      ["volume", "rm", "v1"],
+    ]);
+  });
+
+  test("a machine with no docker gives a warning, not an error", () => {
+    expect(resetSlot("x", { docker: () => ({ ok: false, out: "", err: "command not found" }) })[0]).toContain("docker is not available");
+  });
+});
+
+describe("memory gather", () => {
+  test("joins the memory of each clone of one repo, and keeps conflicts apart", () => {
+    const projects = join(fx.root, "projects");
+    const folder = (clone: string, files: Record<string, string>) => {
+      const dir = join(projects, projectFolderName(join(fx.paths.home, clone)), "memory");
+      mkdirSync(dir, { recursive: true });
+      for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body);
+    };
+    const memory = (name: string, description: string) => `---\nname: ${name}\ndescription: "${description}"\n---\n\nbody\n`;
+    folder("api", { "a.md": memory("a", "same"), "b.md": memory("b", "first"), "MEMORY.md": "old index\n" });
+    folder("api2", { "a.md": memory("a", "same"), "b.md": memory("b", "second") });
+    folder("api-arya-stark", { "c.md": memory("c", "only here") });
+    folder("api-lint", { "d.md": memory("d", "another repo") });
+
+    const report = gatherMemory(fx.paths, "api", projects);
+    expect(report.copied.sort()).toEqual(["a.md", "b.md", "c.md"]);
+    expect(report.duplicates).toEqual(["a.md"]);
+    expect(report.conflicts).toEqual(["b.from-2.md"]);
+    expect(readFileSync(join(sharedMemoryDir(fx.paths, "api"), "MEMORY.md"), "utf8")).toBe(
+      "- [a](a.md) — same\n- [b](b.from-2.md) — second\n- [b](b.md) — first\n- [c](c.md) — only here\n",
+    );
+  });
+});
+
+describe("tmp weekly", () => {
+  test("deletes tmp/ of Linus once a week", () => {
+    const tmp = join(fx.paths.home, "tmp");
+    const start = new Date("2026-11-30T09:00:00Z");
+    mkdirSync(tmp);
+    expect(weeklyTmpClean(fx.paths, start)).toBe(true);
+    expect(existsSync(tmp)).toBe(false);
+    mkdirSync(tmp);
+    expect(weeklyTmpClean(fx.paths, new Date("2026-12-06T09:00:00Z"))).toBe(false);
+    expect(existsSync(tmp)).toBe(true);
+    expect(weeklyTmpClean(fx.paths, new Date("2026-12-07T09:00:00Z"))).toBe(true);
+    expect(existsSync(tmp)).toBe(false);
+  });
+});

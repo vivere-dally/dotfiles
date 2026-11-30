@@ -1,0 +1,274 @@
+import { chmodSync, copyFileSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { linkMemory, sharedMemoryDir } from "./memory.ts";
+import { git, readJson, run, update, writeJson, type Paths, type Result } from "./state.ts";
+
+export const STARKS = ["eddard", "catelyn", "robb", "sansa", "arya", "bran", "rickon", "benjen", "lyanna", "brandon", "rickard", "cregan"];
+
+type Lease = { lane: string; since: string };
+export type Clone = { name: string; repo: string; path: string; lease: Lease | null };
+type CloneRegistry = { clones: Clone[] };
+type SlotRegistry = { slots: Record<string, number> };
+
+/** What `repos.json` in the state folder says about one repo. Linus keeps it current. */
+export type RepoConfig = {
+  /** Values for `.env`. `{port:N}` becomes N + 100 × slot, `{clone}` the clone name, `{slot}` the slot number. */
+  slotEnv?: Record<string, string>;
+  /** The base `.env` that the user keeps. Default: `.env` of the base clone. */
+  baseEnv?: string;
+  /** A command that installs the dependencies, run in the clone. */
+  setup?: string;
+  /** Claude Code deny rules for this repo, for example a reset recipe that reaches outside the slot. */
+  deny?: string[];
+};
+
+export type CloneOpts = { docker: (args: string[]) => Result };
+export const DEFAULT_CLONE_OPTS: CloneOpts = { docker: (args) => run("docker", args) };
+
+const registryFile = (paths: Paths) => join(paths.state, "clones.json");
+const slotsFile = (paths: Paths) => join(paths.machine, "slots.json");
+const repoConfig = (paths: Paths, repo: string): RepoConfig =>
+  readJson<Record<string, RepoConfig>>(join(paths.state, "repos.json"), {})[repo] ?? {};
+
+const defaultBranch = (path: string): string =>
+  git(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out.replace(/^origin\//, "") || "main";
+
+/**
+ * Local branches with work that exists nowhere else. A rebase merge gives the lane
+ * commits new hashes on the default branch, so a commit counts as saved when
+ * `git cherry` finds an equivalent patch there.
+ */
+const unsavedBranches = (path: string): { unsaved: string[]; merged: string[] } => {
+  const base = `origin/${defaultBranch(path)}`;
+  const unsaved: string[] = [];
+  const merged: string[] = [];
+  for (const branch of git(path, "for-each-ref", "--format=%(refname:short)", "refs/heads").out.split("\n").filter(Boolean)) {
+    if (!git(path, "log", branch, "--not", "--remotes", "--oneline").out) continue;
+    const cherry = git(path, "cherry", base, branch).out.split("\n").filter(Boolean);
+    (cherry.some((line) => line.startsWith("+")) ? unsaved : merged).push(branch);
+  }
+  return { unsaved, merged };
+};
+
+/** The reason that a clone cannot take a new lane, or `undefined` when it can. */
+export const whyNotFree = (path: string): string | undefined => {
+  if (!existsSync(path)) return "the folder does not exist";
+  const status = git(path, "status", "--porcelain");
+  if (!status.ok) return `git status failed: ${status.err}`;
+  if (status.out) return "it has uncommitted changes";
+  const fetched = git(path, "fetch", "--prune", "--quiet", "origin");
+  if (!fetched.ok) return `git fetch failed: ${fetched.err}`;
+  const { unsaved } = unsavedBranches(path);
+  return unsaved.length ? `branch ${unsaved.join(", ")} has commits that no remote has` : undefined;
+};
+
+const nextName = (paths: Paths, repo: string, taken: Set<string>): string => {
+  for (let round = 1; ; round++) {
+    for (const stark of STARKS) {
+      const name = `${repo}-${stark}-stark${round === 1 ? "" : `-${round}`}`;
+      if (!taken.has(name) && !existsSync(join(paths.home, name))) return name;
+    }
+  }
+};
+
+export const slotOf = (paths: Paths, path: string): number =>
+  update<SlotRegistry>(slotsFile(paths), { slots: {} }, (reg) => {
+    if (reg.slots[path] !== undefined) return;
+    const used = new Set(Object.values(reg.slots));
+    let slot = 1;
+    while (used.has(slot)) slot++;
+    reg.slots[path] = slot;
+  }).slots[path];
+
+export const renderSlotEnv = (template: Record<string, string>, clone: string, slot: number): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(template).map(([key, value]) => [
+      key,
+      value
+        .replace(/\{port:(\d+)\}/g, (_, base: string) => String(Number(base) + 100 * slot))
+        .replace(/\{clone\}/g, clone)
+        .replace(/\{slot\}/g, String(slot)),
+    ]),
+  );
+
+/** Sets each key in an env file. Each other line stays as it was, byte for byte. */
+export const setEnvKeys = (file: string, keys: Record<string, string>): void => {
+  const existed = existsSync(file);
+  const lines = existed ? readFileSync(file, "utf8").split("\n") : [""];
+  for (const [key, value] of Object.entries(keys)) {
+    const line = `${key}=${value}`;
+    const at = lines.findIndex((l) => l.startsWith(`${key}=`) || l.startsWith(`export ${key}=`));
+    if (at >= 0) lines[at] = line;
+    else if (lines[lines.length - 1] === "") lines.splice(lines.length - 1, 0, line);
+    else lines.push(line);
+  }
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, lines.join("\n"));
+  chmodSync(tmp, existed ? statSync(file).mode : 0o600);
+  renameSync(tmp, file);
+};
+
+/** Removes the containers and volumes of the compose project of one slot, by the compose label, so no other project can match. */
+export const resetSlot = (project: string, opts: CloneOpts = DEFAULT_CLONE_OPTS): string[] => {
+  const label = `label=com.docker.compose.project=${project}`;
+  const containers = opts.docker(["ps", "-aq", "--filter", label]);
+  if (!containers.ok) return [`docker is not available, the slot of ${project} was not reset: ${containers.err}`];
+  const warnings: string[] = [];
+  const ids = containers.out.split("\n").filter(Boolean);
+  if (ids.length) {
+    const removed = opts.docker(["rm", "-f", ...ids]);
+    if (!removed.ok) warnings.push(`docker rm failed: ${removed.err}`);
+  }
+  const volumes = opts.docker(["volume", "ls", "-q", "--filter", label]).out.split("\n").filter(Boolean);
+  if (volumes.length) {
+    const removed = opts.docker(["volume", "rm", ...volumes]);
+    if (!removed.ok) warnings.push(`docker volume rm failed: ${removed.err}`);
+  }
+  return warnings;
+};
+
+/** Adds deny rules to the local Claude Code settings of a clone. Rules that are there stay. */
+export const addDenyRules = (clonePath: string, rules: string[]): void => {
+  const file = join(clonePath, ".claude", "settings.local.json");
+  const settings = readJson<{ permissions?: { deny?: string[] } }>(file, {});
+  const deny = new Set([...(settings.permissions?.deny ?? []), ...rules]);
+  settings.permissions = { ...settings.permissions, deny: [...deny] };
+  writeJson(file, settings);
+};
+
+export type Acquired = { clone: string; path: string; slot: number; branch: string; created: boolean; skipped: string[]; warnings: string[] };
+
+/** Keeps the work of an interrupted lane in a stash, so the clone can take a new lane and nothing is lost. */
+const saveLeftovers = (clone: Clone): string[] => {
+  const notes: string[] = [];
+  if (git(clone.path, "status", "--porcelain").out) {
+    const label = `bell-labs leftover of an interrupted lane, ${new Date().toISOString()}`;
+    const stashed = git(clone.path, "stash", "push", "--include-untracked", "--message", label);
+    if (!stashed.ok) throw new Error(`${clone.name} has leftover work that git stash cannot save: ${stashed.err}`);
+    notes.push(`${clone.name} had uncommitted leftover work. It is in the stash "${label}"`);
+  }
+  const { unsaved } = unsavedBranches(clone.path);
+  if (unsaved.length) notes.push(`${clone.name} keeps local branch ${unsaved.join(", ")} with commits that no remote has`);
+  return notes;
+};
+
+const prepare = (paths: Paths, clone: Clone, opts: CloneOpts): { slot: number; branch: string; warnings: string[] } => {
+  const { path, repo, name } = clone;
+  const config = repoConfig(paths, repo);
+  const env = join(path, ".env");
+  const baseEnv = config.baseEnv ?? join(paths.home, repo, ".env");
+  const warnings: string[] = [];
+  if (!config.slotEnv) {
+    warnings.push(`repos.json has no slot keys for ${repo}. Find out if two stacks of ${repo} can run at the same time, and talk to the user about the changes`);
+  }
+  if (existsSync(baseEnv) && !git(path, "check-ignore", "-q", ".env").ok) {
+    warnings.push(`${repo} does not ignore .env in git, thus a broad git add can stage it. Tell the user`);
+  }
+
+  rmSync(join(path, "tmp"), { recursive: true, force: true });
+  const fetched = git(path, "fetch", "--prune", "--quiet", "origin");
+  if (!fetched.ok) throw new Error(`git fetch failed in ${name}: ${fetched.err}`);
+  const branch = defaultBranch(path);
+  const switched = git(path, "switch", "--quiet", branch);
+  if (!switched.ok) throw new Error(`git switch ${branch} failed in ${name}: ${switched.err}`);
+  const merged = git(path, "merge", "--ff-only", "--quiet", `origin/${branch}`);
+  if (!merged.ok) throw new Error(`${name}: ${branch} cannot fast-forward to origin/${branch}: ${merged.err}`);
+  const { merged: rebased } = unsavedBranches(path);
+  for (const local of git(path, "for-each-ref", "--format=%(refname:short)", "refs/heads").out.split("\n").filter(Boolean)) {
+    if (local === branch) continue;
+    const onDefault = git(path, "merge-base", "--is-ancestor", local, `origin/${branch}`).ok;
+    const onRemote = git(path, "show-ref", "--verify", "--quiet", `refs/remotes/origin/${local}`).ok;
+    if (rebased.includes(local) || (onDefault && !onRemote)) git(path, "branch", "-D", local);
+  }
+
+  if (!existsSync(env) && existsSync(baseEnv)) copyFileSync(baseEnv, env);
+  const slot = slotOf(paths, path);
+  if (config.slotEnv) setEnvKeys(env, renderSlotEnv(config.slotEnv, name, slot));
+  linkMemory(path, sharedMemoryDir(paths, repo));
+  if (config.deny?.length) addDenyRules(path, config.deny);
+  warnings.push(...resetSlot(name, opts));
+  if (config.setup) {
+    const setup = run("sh", ["-c", config.setup], path);
+    if (!setup.ok) throw new Error(`setup of ${name} failed: ${setup.err}`);
+  }
+  return { slot, branch, warnings };
+};
+
+/**
+ * Gives a clone of `repo` that no lane holds to `lane`, or makes a new clone when each
+ * clone is held. A clean clone comes first. The leftover work of an interrupted lane
+ * goes into a stash. The clone ends on a fresh default branch, with an empty `tmp/`,
+ * its slot keys in `.env`, its memory linked, and its slot stack reset.
+ */
+export const acquire = (paths: Paths, repo: string, lane: string, opts: CloneOpts = DEFAULT_CLONE_OPTS): Acquired => {
+  const base = join(paths.home, repo);
+  const origin = git(base, "remote", "get-url", "origin");
+  if (!origin.ok) throw new Error(`${base} is not a clone with an origin remote: ${origin.err}`);
+
+  const skipped: string[] = [];
+  let created = false;
+  let dirty = false;
+  const registry = update<CloneRegistry>(registryFile(paths), { clones: [] }, (reg) => {
+    const held = reg.clones.find((c) => c.lease?.lane === lane);
+    if (held) throw new Error(`lane ${lane} already holds ${held.name}`);
+    const open = reg.clones.filter((c) => c.repo === repo && !c.lease && existsSync(c.path));
+    let chosen = open.find((c) => {
+      const why = whyNotFree(c.path);
+      if (why) skipped.push(`${c.name}: ${why}`);
+      return !why;
+    });
+    if (!chosen && open.length) {
+      chosen = open[0];
+      dirty = true;
+    }
+    if (!chosen) {
+      const name = nextName(paths, repo, new Set(reg.clones.map((c) => c.name)));
+      chosen = { name, repo, path: join(paths.home, name), lease: null };
+      reg.clones.push(chosen);
+      created = true;
+    }
+    chosen.lease = { lane, since: new Date().toISOString() };
+  });
+  const clone = registry.clones.find((c) => c.lease?.lane === lane);
+  if (!clone) throw new Error(`lane ${lane} got no clone`);
+
+  try {
+    if (created) {
+      const cloned = run("git", ["clone", "--quiet", origin.out, clone.path]);
+      if (!cloned.ok) throw new Error(`git clone failed: ${cloned.err}`);
+    }
+    const leftovers = dirty ? saveLeftovers(clone) : [];
+    const { slot, branch, warnings } = prepare(paths, clone, opts);
+    return { clone: clone.name, path: clone.path, slot, branch, created, skipped, warnings: [...leftovers, ...warnings] };
+  } catch (error) {
+    update<CloneRegistry>(registryFile(paths), { clones: [] }, (reg) => {
+      const entry = reg.clones.find((c) => c.name === clone.name);
+      if (!entry) return;
+      if (created && !existsSync(clone.path)) reg.clones.splice(reg.clones.indexOf(entry), 1);
+      else entry.lease = null;
+    });
+    throw error;
+  }
+};
+
+/** Frees a clean clone. `force` frees the clone of an interrupted lane as it is; the next acquire saves its work. */
+export const release = (paths: Paths, name: string, lane?: string, force = false): void => {
+  update<CloneRegistry>(registryFile(paths), { clones: [] }, (reg) => {
+    const clone = reg.clones.find((c) => c.name === name);
+    if (!clone) throw new Error(`no clone named ${name}`);
+    if (lane && clone.lease?.lane !== lane) throw new Error(`${name} is not leased to lane ${lane}`);
+    const why = force ? undefined : whyNotFree(clone.path);
+    if (why) throw new Error(`${name} cannot be freed, because ${why}. Use --force for an interrupted lane`);
+    clone.lease = null;
+  });
+};
+
+export const list = (paths: Paths): (Clone & { slot?: number })[] => {
+  const slots = readJson<SlotRegistry>(slotsFile(paths), { slots: {} }).slots;
+  return readJson<CloneRegistry>(registryFile(paths), { clones: [] }).clones.map((c) => ({ ...c, slot: slots[c.path] }));
+};
+
+export const listMarkdown = (paths: Paths): string => {
+  const rows = list(paths).map((c) => `| ${c.name} | ${c.repo} | ${c.slot ?? "-"} | ${c.lease ? `${c.lease.lane} since ${c.lease.since}` : "free"} |`);
+  return ["| Clone | Repo | Slot | Lane |", "| --- | --- | --- | --- |", ...rows].join("\n");
+};

@@ -20,6 +20,7 @@
 - Do not change the state of a remote or live system without consent for that command.
 - Read-only inspection is permitted. To do a test of a migration, use the throwaway database of the test suite.
 - Never start an app, a daemon, or a service as a side step. Ask before a probe touches live data.
+- A Bell Labs lane can start the dev stack of its own slot. It can also write to the database of its slot, migrations and seeds included. The slot keys are in the `.env` of its clone.
 
 ## Scratch files
 

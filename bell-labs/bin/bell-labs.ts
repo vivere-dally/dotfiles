@@ -1,0 +1,117 @@
+#!/usr/bin/env bun
+import { join } from "node:path";
+import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
+import { ack, pending, watch } from "../lib/events.ts";
+import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
+import { peek, type Role, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
+
+const USAGE = `Usage: bell-labs <command>
+
+  init                                   Make the state folder, and make plain claude in the home folder start Linus
+  start                                  What each Linus session runs first: init, then tmp weekly
+  clone acquire <repo> --lane <lane>     Give a clone of <repo> that no lane holds to <lane>, or make one
+  clone release <clone> [--lane <lane>] [--force]
+                                         Free a clean clone. --force frees the clone of an interrupted lane
+  clone list                             Show each clone, its slot, and its lane, as a Markdown table
+  slot reset <clone>                     Remove the containers and volumes of the slot stack
+  memory link <path> <repo>              Point the auto memory of <path> at the shared folder of <repo>
+  memory gather <repo>                   Copy the memory of each existing clone of <repo> into its shared folder
+  memory reindex <repo>                  Make MEMORY.md of <repo> again from its files
+  tmp weekly                             Delete tmp/ of this Linus when the last deletion is 7 days old
+  spawn <ken|dijkstra> <id> --cwd <path> [--model <m>] [--effort <e>] [--prompt <text>]
+                                         Start a session in tmux, and count it only when it runs Claude
+  steer <id> <message>                   Type a message into the pane of a Dijkstra or a Ken
+  peek <id> [--lines <n>]                Show the last lines of the pane
+  teardown <id>                          Close the window of a session
+  sessions                               Show each session and its state, as a Markdown table
+  watch [--timeout <seconds>]            Wait for a lane event for Linus, then print the pending events
+  events ack <id>... | --all             Acknowledge events
+
+The home folder is --home, else BELL_LABS_HOME, else the current folder.`;
+
+const flag = (args: string[], name: string): string | undefined => {
+  const at = args.indexOf(name);
+  return at >= 0 ? args[at + 1] : undefined;
+};
+
+const main = (argv: string[]): unknown => {
+  const home = flag(argv, "--home") ?? process.env.BELL_LABS_HOME ?? process.cwd();
+  const valued = new Set(["--home", "--lane", "--cwd", "--model", "--effort", "--prompt", "--lines", "--timeout"]);
+  const args = argv.filter((a, i) => !a.startsWith("--") && !valued.has(argv[i - 1] ?? ""));
+  const paths = pathsFor(home);
+  const [group, action, target, extra] = args;
+  const need = (value: string | undefined, what: string): string => {
+    if (!value) throw new Error(`missing ${what}\n\n${USAGE}`);
+    return value;
+  };
+  const command = ["start", "spawn", "steer", "peek", "teardown", "sessions", "watch"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  switch (command) {
+    case "init":
+      return { made: init(paths), settings: writeLinusSettings(paths) };
+    case "start":
+      return { made: init(paths), settings: writeLinusSettings(paths), tmpCleaned: weeklyTmpClean(paths) };
+    case "clone acquire":
+      return acquire(paths, need(target, "<repo>"), need(flag(argv, "--lane"), "--lane <lane>"));
+    case "clone release":
+      release(paths, need(target, "<clone>"), flag(argv, "--lane"), argv.includes("--force"));
+      return { released: target };
+    case "clone list":
+      return listMarkdown(paths);
+    case "slot reset":
+      return { warnings: resetSlot(need(target, "<clone>")) };
+    case "memory link":
+      linkMemory(need(target, "<path>"), sharedMemoryDir(paths, need(extra, "<repo>")));
+      return { linked: target };
+    case "memory gather":
+      return gatherMemory(paths, need(target, "<repo>"));
+    case "memory reindex":
+      return { indexed: reindexMemory(sharedMemoryDir(paths, need(target, "<repo>"))) };
+    case "tmp weekly":
+      return { cleaned: weeklyTmpClean(paths) };
+    case "spawn": {
+      const role = need(action, "<ken|dijkstra>") as Role;
+      if (role !== "ken" && role !== "dijkstra") throw new Error(`spawn takes ken or dijkstra, not ${role}`);
+      const id = need(target, "<id>");
+      return spawn(paths, {
+        role,
+        id,
+        cwd: need(flag(argv, "--cwd"), "--cwd <path>"),
+        model: flag(argv, "--model"),
+        effort: flag(argv, "--effort"),
+        prompt: flag(argv, "--prompt") ?? defaultPrompt(paths, role, id),
+      });
+    }
+    case "steer":
+      steer(paths, need(action, "<id>"), need(target, "<message>"));
+      return { steered: action };
+    case "peek":
+      return peek(paths, need(action, "<id>"), Number(flag(argv, "--lines") ?? 80));
+    case "teardown":
+      teardown(paths, need(action, "<id>"));
+      return { closed: action };
+    case "sessions":
+      return sessionsMarkdown(paths);
+    case "watch": {
+      const timeout = flag(argv, "--timeout");
+      return watch(paths, { pollMs: 2000, timeoutMs: timeout ? Number(timeout) * 1000 : undefined, sleep: Bun.sleepSync });
+    }
+    case "events ack":
+      return { acknowledged: ack(paths, argv.includes("--all") ? pending(paths).map((e) => e.id) : args.slice(2)) };
+    default:
+      throw new Error(USAGE);
+  }
+};
+
+const defaultPrompt = (paths: Paths, role: Role, id: string): string =>
+  role === "ken"
+    ? `You are the Ken of lane ${id}. Read your brief at ${join(paths.state, "lanes", id, "brief.md")}, then your status and report in the same folder, and continue.`
+    : `You are ${id}. Read your lane list at ${join(paths.state, "dijkstra", id, "lanes")} and start your pass.`;
+
+try {
+  const out = main(process.argv.slice(2));
+  console.log(typeof out === "string" ? out : JSON.stringify(out, null, 2));
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}

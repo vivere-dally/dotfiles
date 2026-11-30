@@ -1,0 +1,346 @@
+# Bell Labs: build spec
+
+- Status: approved design, not built. Date: 2026-11-29.
+- Sources: the design session of 2026-11-29, the review by Fable 5.2, Codex, and GLM 5.3 (`tmp/claude/bell-labs/reviews/`), and the decision log (`tmp/claude/bell-labs/brainstorm.md`).
+- Reference: `~/Downloads/crew-system-explained.md`. Bell Labs reuses its ideas when this spec does not say otherwise.
+
+## 1. Goal
+
+One user runs many AI coding agents in parallel on real work in GitHub repositories. The user talks to one agent only. The agents take each piece of work from an idea or a GitHub issue to a merged PR. Bell Labs starts live on the primary repositories, and the user monitors it. There is no pilot.
+
+## 2. Roles
+
+The persona names honor great engineers. Each agent works in the spirit of its namesake. The persona research is in `docs/research/bell-labs-<name>.md`. Persona names never appear in GitHub text. Each commit uses `git commit -s` with the identity of the user only.
+
+| Name | Job | Runtime | Started by |
+| --- | --- | --- | --- |
+| Linus Torvalds | The partner of the user for ideas, system design, and new work. Opens all GitHub issues. Starts lanes. Manages clones, slots, and memory. Owns the landing queue and merges. Writes no product code. | Long-lived Claude Code session in tmux | The user |
+| Edsger W. Dijkstra | Owns a maximum of 7 lanes. Does a pass every 5 minutes. Nudges stuck lanes, relays questions, makes sure that each `done:` claim has proof, parks a lane with no progress. | Long-lived Claude Code session in tmux | Linus |
+| Ken Thompson | Owns one issue from the start to a green, reviewed PR. Writes the OpenSpec artifacts and the product code. | One Claude Code session in tmux for each issue, in its own clone | Linus |
+| D. Richard Hipp | The only agent that writes tests. | Subagent of Ken | Ken |
+| Michael Stonebraker | Does all database work (queries, migrations, schema). A fresh Stonebraker reviews each DB diff. | Subagent of Ken | Ken |
+| Theo de Raadt | Security review of each PR. Mandatory. Read-only. | Headless Pi run with GLM 5.3. If Pi or GLM is not available: Claude or Codex. | Ken |
+| Ken (review mode) | General review of the PR. Gets the diff, the issue, and the specs, not the report of the builder. | Fresh subagent | Ken |
+| Codex | Audit of the OpenSpec artifacts, one pass. | Headless `codex exec`, read-only sandbox | Ken |
+
+Rules:
+
+- The builder of a change never reviews it.
+- Only Hipp writes tests. When Ken must fix a test (for example a flaky test), Ken gives the task to Hipp.
+- The work on the DB performance toolchain of a repo is a normal Ken lane, with Stonebraker as its DB agent.
+- Theo reports each concrete defect, also when exploitability is not shown. Theo labels it "defect, exploitability not shown". Theo drops only a concern that points at no code.
+
+Dijkstra lifecycle:
+
+- Linus starts the first Dijkstra with the first lane, also for one lane. This keeps the 5-minute passes out of the context of Linus.
+- When all Dijkstras hold 7 lanes, Linus starts one more.
+- A Dijkstra with no lanes for 30 minutes stops.
+- Linus gives each new lane to the Dijkstra with the fewest lanes.
+
+## 3. Folders and state
+
+State lives in files, not in context. No state file is in a `tmp/` folder.
+
+Each Linus keeps one folder in the folder where it starts (for example `~/repos/work/.bell-labs/` or `~/repos/me/.bell-labs/`). More than one Linus can run on the machine, each with its own projects.
+
+| Path in `<parent>/.bell-labs/` | Content |
+| --- | --- |
+| `lanes/<lane>/brief.md` | Objective, inputs, limits, the API contract for a cross-repo feature, the model and its reason |
+| `lanes/<lane>/status` | One line (section 4) |
+| `lanes/<lane>/report.md` | Progress, attempts, decisions, findings ledger, proof |
+| `dijkstra/<n>/lanes` | The lanes of each Dijkstra |
+| `PIPELINE.md` | One row for each work item: stage, next action, owner, `depends-on` |
+| `DIRECTIVES.md` | Each order of the user, verbatim, with its date |
+| `DECISIONS.md` | Each decision of the user, so that Linus answers lanes as the user does |
+| `cards.md` | The open cards |
+| `REPOS.md` | Each repo: what it owns, how it starts, its merge policy, its slot keys. Linus builds it from its conversations with the user. |
+| `clones.json` | The clone registry: clone, repo, path, lease (lane and start time). Only `bell-labs clone` writes it. Agents read it through `bell-labs clone list`, which prints a Markdown table. |
+| `repos.json` | For each repo: the slot keys of `.env`, the path of the base `.env`, and the setup command. Linus keeps it current. |
+| `events/` | Events from the watcher, kept until Linus acknowledges them (`bell-labs events ack`) |
+| `watch.json` | The last status line that the watcher saw for each lane |
+| `sessions.json` | Each session in tmux: id, role, tmux window id, folder, start time. Only `bell-labs spawn` and `teardown` write it. |
+| `context/<id>` | The context use of each session, in percent, from the status line script |
+| `memory/<repo>/` | The shared memory of each repo (section 8) |
+| `handover.md` | The handover of Linus |
+| `digest/<date>.md` | The morning digests |
+
+The machine owns the resources that all Linuses share, in `~/.bell-labs/`:
+
+- `slots.json`: the slot of each clone path. A slot number is unique on the machine, and a clone keeps its slot for its full life.
+- The permit server and its socket (section 9).
+- The supervisor configuration (section 12).
+
+## 4. Lane states
+
+The status file holds one line:
+
+| State | Meaning | Exit |
+| --- | --- | --- |
+| `working: <what> next: <step>` | The lane works. | Any other state |
+| `waiting-ci: <run URL>` | The lane waits for CI. | CI ends |
+| `waiting-user: <card id>` | The lane waits for a card. | The user answers |
+| `waiting-merge: <PR URL>` | The PR is ready and waits in the landing queue or for human approvals. | Merge, or a change request |
+| `needs-decision: <question>` | The lane needs an answer. | Dijkstra, Linus, or a card answers |
+| `parked: <reason>` | Dijkstra or Linus stopped the lane. | Linus restarts it or tears it down |
+| `done: <proof>` | The PR merged. | Teardown |
+
+Dijkstra parks only a `working:` lane that makes no progress for 3 passes. Progress is a named quantity that must decrease, for example the failing tests, the open tasks, or the open findings. The wait states are not stuck. When a lane parks, its slot stack stops and the lane writes a handover in its report. The morning digest lists the parked lanes, and Linus restarts or tears down each one.
+
+## 5. The flow of one issue
+
+### Intake
+
+1. The user discusses an idea with Linus, or gives Linus a GitHub issue.
+2. For an idea, Linus drafts the issues, one for each repo. Linus shows the full list to the user as one card. Linus opens the issues only after the user approves.
+3. For a cross-repo feature, Linus writes the API contract into each brief and records `depends-on` in `PIPELINE.md`. The backend merges first.
+4. Before Linus starts two lanes in the same repo, the scout (`viv-issue-scout`) predicts the files of each issue. Issues that overlap run in sequence or as a PR stack. OpenSpec spec files do not count as overlap.
+5. Linus starts a lane only when the Claude usage limits and the test permits let it. Other work waits in `PIPELINE.md`.
+
+### Start of a lane
+
+6. Linus takes a clone that no lane holds, or makes a new clone (section 8). Linus deletes the `tmp/` folder of the clone. Linus makes sure that the clone is clean and on a fresh `main`. Then Linus resets the slot database and installs the dependencies.
+7. Linus selects the model and the effort (section 13), writes the brief, and runs `bell-labs spawn ken <lane>`. The spawn counts only when the pane runs Claude. If Claude does not start, the window closes and the spawn returns the last output of the pane.
+
+### Ken
+
+8. Ken reads the issue, then does `opsx:explore` with the issue as the input, then `opsx:ff`.
+9. If `main` is red or CI is flaky before the work starts, Ken stops and reports the root cause. The user decides.
+10. If the clarity gate stops, Ken writes `needs-decision:`. Dijkstra or Linus answers from `DECISIONS.md`, or Linus makes a card.
+11. Codex audits the artifacts one time. Ken fixes the critical findings that it accepts. No second audit.
+12. Ken gives the database tasks to Stonebraker and does the other tasks.
+13. Tests: for a bug, Hipp writes the failing regression test before the fix, and the report shows the failure output. For a feature, Hipp writes the tests after the implementation, from the spec scenarios.
+14. Ken fixes each finding that it meets during the work, in the same PR, after the primary task. If the fix touches files outside the predicted set of the lane, Ken asks Linus first. A finding with no relation to the work goes to Linus. Only Linus opens issues, after a duplicate search.
+15. Ken commits, pushes its branch at a milestone, and opens a draft PR with `Closes #N`. CI cancels the runs that a newer push replaced.
+
+### Review
+
+16. When CI is green, the panel script selects the reviewers from the diff paths: Ken (review mode) and Theo always, Stonebraker when the diff touches the database. Each review records the head SHA that it reviewed.
+17. Each finding gets a disposition: fixed, rejected with a reason, or open. A rejected finding goes back to the reviewer that raised it, for one recheck. A recheck examines the fixed findings, the rejected findings, and defects that a fix caused.
+18. After 2 failed review rounds, Linus raises the model one step. After one more failed round, the open findings become a card.
+19. Ken folds the review fixes into the commits that they fix (`git commit --fixup`, `git rebase --autosquash`), because merges are rebases and each commit lands on `main`. After the autosquash, the tree must be the same as the reviewed tree. If it is not, the difference gets a review.
+20. Ken does `opsx sync` and `opsx archive` as the last commit. Each repo ignores `openspec/changes/archive/`.
+21. CI is green again. Ken marks the PR ready, writes `waiting-merge:`, and records the accepted findings of each reviewer in its report.
+22. Dijkstra makes sure that the proof is true: the CI run, the reviewed SHA, the PR state.
+
+### Landing
+
+23. Linus lands the PR through the landing queue (section 10).
+24. After the merge, Linus deletes the branch, frees the clone, and the lane writes `done:` with proof.
+
+## 6. Testing (Hipp)
+
+- Unit tests only for code with a lot of logic. Integration tests for all other code, through the real entry point: for example a real database in a container, no mocking libraries, and assertions on state. The test rules of each repo win.
+- SQLite principles that apply (<https://www.sqlite.org/testing.html>):
+  - A bug is not fixed until a test shows it.
+  - Boundary values.
+  - Anomaly tests (injected failures).
+  - Tiers: a fast tier before each push, the full suite in CI.
+  - Deterministic tests.
+- No mutation testing.
+- No scheduled slow tier (fault loops, soak tests, fuzz runs) now. Add it when a repo has bugs that only these tests find.
+- A lane does not run the full suite locally. CI runs it. Locally, a lane runs the tests of the packages that it changed.
+- The testing philosophy (`bell-labs/docs/testing-philosophy.md`, not written yet) guides Hipp. Its source is the Hipp persona research and these rules.
+
+## 7. Database (Stonebraker)
+
+- Ken gives all queries, migrations, and schema changes to Stonebraker.
+- Stonebraker measures before it claims a speedup.
+- A lane can run migrations on the database of its own slot without consent.
+- A fresh Stonebraker reviews each diff that touches the database.
+- A query plan on an empty database proves nothing. The first toolchain lane of each repo adds a seed script that loads data of production shape and volume into a slot database.
+
+## 8. Clones, slots, memory, and `tmp/`
+
+### Clones
+
+- No git worktrees. Each repo has a pool of permanent full clones with a Stark suffix (`api-eddard-stark`, `api-arya-stark`), next to the base clone.
+- Linus gives a free clone to a new Ken. If all clones are busy, Linus makes one more clone. A clone of one repo has no relation to a clone of another repo.
+- A clone has one lease holder at a time. After a restart, Linus compares the leases with the live panes and GitHub before it gives a clone to a new lane.
+- Only a lease blocks a clone. A clone that no lane holds can take a new lane, also when an interrupted lane left work in it. A clean clone comes first. Leftover uncommitted work goes into a stash, and Linus tells the user about it.
+- `bell-labs clone release` frees only a clean clone. A commit that a rebase merge wrote again on the default branch counts as saved (`git cherry`). `--force` frees the clone of an interrupted lane as it is.
+- When a clone takes a new lane, the old lane branches that are on the default branch are deleted.
+- Each time Linus starts a Ken in a clone, Linus deletes the `tmp/` folder of that clone.
+- The user trusts the parent folder in Claude Code, thus a new clone shows no trust prompt.
+
+### Slots
+
+- Each clone has a permanent slot number from `~/.bell-labs/slots.md`.
+- The user keeps a base `.env` for each repo, by default the `.env` of the base clone. `bell-labs clone acquire` copies it into a new clone. Then it changes only the slot keys, line by line, and keeps each other line as it was. No agent reads the file.
+- The slot keys come from `repos.json`. A value can hold `{port:N}` (N + 100 × slot), `{clone}`, and `{slot}`. For example: `COMPOSE_PROJECT_NAME={clone}` and `APP_PORT={port:8090}`.
+- If a repo does not ignore `.env` in git, Linus tells the user, and the user decides.
+- Linus finds out if a repo is ready for Bell Labs by reading it: can two dev stacks run at the same time, which `.env` keys hold ports and names, and does git ignore `.env`. Linus talks to the user about each gap, and records the result in `repos.json` and `REPOS.md`. A repo with no slot keys still gets lanes.
+- A lane starts the dev stack of its slot only when it uses it. A compose profile turns off the services that lanes do not use (for example an admin UI).
+- `bell-labs slot reset` removes the containers and volumes that carry the compose label of the slot project. No other project can match that label. The deny rules of a repo block its commands that reach outside the slot (section 10).
+- When a feature spans repos, Linus points the frontend clone at the backend clone of the same feature. A key in the `.env` of the frontend clone holds the address.
+
+### Memory
+
+- Each repo has one shared memory folder, `<parent>/.bell-labs/memory/<repo>/`.
+- Each clone of the repo, the base clone included, sets `autoMemoryDirectory` to the shared folder in its `.claude/settings.local.json`. Linus writes that file when it makes a clone. This setting also covers the sessions that the user starts in a clone.
+- One time, Linus merges the existing memory folders of each repo into the shared folder and removes duplicates. A contradiction between 2 memories becomes a card.
+- When the user asks Linus to save a memory, Linus selects the scope: one repo, the projects of that Linus, or all agents (the global rules in dotfiles).
+- At each morning start, Linus rebuilds the `MEMORY.md` index of each shared folder.
+
+### The `tmp/` folder of Linus
+
+- Each week, Linus deletes its own `tmp/` folder. Linus records the date of the last deletion and does it at the first start after 7 days.
+
+## 9. Test permits
+
+- A pool of 4 to 8 test permits for the full machine. An agent takes one permit for a test run and gives it back after the run. Other agents wait in a first-come queue.
+- `bell-labs permit` connects to the permit server. A permit is an open connection, thus the permit of a crashed agent comes back.
+- Each test run uses limited parallelism (`go test -p`, vitest `--maxWorkers`).
+- Lint runs do not take a permit.
+- The test entry point of each repo (for example `just test`) goes through `bell-labs permit`. The prompts tell lanes to use it.
+
+## 10. Git, GitHub, and the landing queue
+
+### Rights
+
+The rules in `llm-capabilities/rules/git.template.md` change for these roles. The rights hold by agreement, through the rules and the persona prompts. No script parses commands to enforce them, because a parser cannot see each form of a command (`sh -c`, git aliases, scripts).
+
+| Role | Rights |
+| --- | --- |
+| Ken | Make its branch, commit, rebase, push its branch, `git push --force-with-lease` on its branch, open and edit its PR |
+| Linus | Clone, fetch, reset and clean free clones, push lane branches for the landing queue and for stacks, merge with a rebase, revert, open and edit issues, manage stacks with `gh stack` |
+| All others | No git mutations |
+
+Each Bell Labs session starts with `--settings bell-labs/settings/session.json`. Its Claude Code deny rules stop the most costly commands in the forms that agents usually write:
+
+- a push to `main`
+- `gh pr merge --admin`
+
+Each repo can add deny rules in `repos.json` (`deny`), for example a reset recipe that reaches outside the slot. `bell-labs clone acquire` writes them into the `.claude/settings.local.json` of the clone. `REPOS.md` records the server rules of each repo, for example its rulesets and push protection.
+
+### The landing queue
+
+Linus owns one landing queue for each repo. For each PR, in order:
+
+1. Rebase the branch on a fresh `main`. Conflicts use `/viv-merge-conflicts`. If the rebase changed the tree, the difference gets a review.
+2. Wait for green CI on the rebased head.
+3. Merge with a rebase.
+4. Read back that the commits are on `main`.
+5. Watch CI on `main`. If it turns red because of the merge, Linus reverts first and then starts a fix lane. A failure of the CI runners is not a reason to revert.
+
+The landing queue enforces "up to date before a merge". The repos do not have a required-check setting.
+
+### Merge policy
+
+`REPOS.md` gives each repo one of these policies:
+
+- Self: Linus merges by itself, unless a trigger applies.
+- Human approval: other human reviewers must approve. Linus cannot merge without the approvals.
+
+Before a merge, Linus reads the review dispositions, the test output, and the diff of each file that a trigger names. Linus does not merge a change that it cannot explain.
+
+Triggers for a merge card (Linus waits for the user):
+
+- a migration that changes or deletes data
+- auth and permission code
+- a Theo finding that Ken rejected
+- a change to a public API contract
+- CI/CD or infrastructure files
+- new dependencies
+- a version bump, or another change that starts a release
+- a decision that Linus made for the user in this PR
+- any PR that Linus decides needs a review by the user
+
+Other rules:
+
+- `REPOS.md` records what a merge to `main` starts, for example a deploy or a release.
+- Agents never write text on GitHub that starts a workflow, for example `@claude`.
+- Ken writes the PR description and the replies to review comments on its own PR. Each other message to a person becomes a card. On a repo with human approval, the human reviewers read this text.
+
+## 11. Linus and the user
+
+- Linus is the one place where the user discusses ideas, system design, and new work. Linus gives deep reading (code, research) to subagents and keeps their conclusions. Each decision goes into `DECISIONS.md`.
+- Events arrive between the messages of the user. Linus answers each one in one line.
+- Cards: Linus prints a card with an id and continues. The user answers in the chat ("C3: yes"). Linus does not use a blocking question tool for cards.
+- Linus behaves as the delegate of the user. It answers lane questions from `DECISIONS.md`. When no decision covers a question, it makes a card.
+- When auto mode refuses an action in a lane, the lane asks Linus, and Linus can approve it.
+- Each morning, Linus gives a digest: what merged, what waits for the user, what parked, and each decision that Linus made for the user overnight (merges, approvals of refused actions, answers to lanes).
+
+## 12. Supervision and restarts
+
+- The watcher (`bell-labs watch`) runs as a background task in the Linus session. It wakes only on `needs-decision:`, `waiting-user:`, `waiting-merge:`, `parked:`, and `done:`. The task stops at the first event, and its end starts a turn of Linus. Linus handles the events, acknowledges them, and starts the watcher again. Dijkstra can also send a message to Linus with `SendMessage`, which starts a turn of an idle session. The watcher writes each event to `events/` until Linus acknowledges it. No script types into the pane of Linus.
+- Scripts can type into the panes of Dijkstra and Ken (`bell-labs steer`, a bracketed paste and then Enter). tmux targets each window by its id (`@N`), because a window name is not unique.
+- The user starts Linus with plain `claude` in the home folder, best inside tmux, so that Linus keeps running when the terminal closes. `bell-labs init` writes `<home>/.claude/settings.json` one time: the Linus agent, the Bell Labs environment, the status line, the deny rules, and a SessionStart hook. The hook runs `bell-labs start` (the state folder and the weekly cleanup of `tmp/`). Each other key of that file stays. A session that starts in a clone reads the settings of that clone, thus it is not Linus. Dijkstra and the Kens run in the tmux session `bell-labs-<folder>`.
+- A launchd supervisor, outside the models:
+  - makes sure that each registered pane runs Claude
+  - resumes the panes after a usage-limit reset
+  - restarts a dead Dijkstra or Ken from its files
+  - holds `caffeinate` while lanes run
+- Compaction stays off for all roles (`autoCompactEnabled: false`).
+  - Ken and Dijkstra start again at about 80% of the context: `/clear`, then "read your brief, status, and report, and continue from `next:`".
+  - Linus starts again only at a pause in the conversation, after it writes the open discussion (topic, positions, open questions) into `handover.md`.
+  - A status line script writes `context_window.used_percentage` of each session to its state file. The supervisor reads it.
+- Each morning, Linus starts again from `handover.md`.
+- `bell-labs halt` parks each lane at a clean state. `bell-labs kill` stops each pane.
+
+## 13. Models
+
+- No fixed effort flags. Linus selects the model and the effort for each lane from the size and the risk of the issue (database, security, concurrency). Linus writes the choice and its reason in the brief.
+- The user can ask for more in the chat ("this task is difficult"), and Linus adjusts.
+- Each lane records the accepted findings of each reviewer. Recurring types of findings go into the prompt of Ken.
+
+## 14. Changes outside Bell Labs
+
+| Where | Change |
+| --- | --- |
+| `llm-capabilities/rules/git.template.md` | The role rights of section 10 |
+| `llm-capabilities/rules/engineering.template.md` | No user confirmation before a test-first fix (the report shows the failure). No local full suite. The deferred-findings flow (`tmp/claude/SESSION.md`) changes to section 5 step 14. |
+| `llm-capabilities/rules/working-style.template.md` | Lanes can start the dev stack of their slot and can write to the database of their slot. |
+| Each repo | Linus finds what the repo needs for Bell Labs and talks to the user about it: parallel dev stacks, an ignore rule for `.env`, and old rules that forbid slot migrations or point to the OpenSpec archive. |
+| Each repo with OpenSpec | Ignore `openspec/changes/archive/`. |
+
+Run `scripts/llm-capabilities.sh` after each change to a template.
+
+## 15. What to build
+
+### Layout in dotfiles
+
+| Path | Content |
+| --- | --- |
+| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `clone`, `slot reset`, `memory`, `tmp weekly`, `start`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `events ack`. Later: `halt`, `kill`, `permit`, `panel`, `land`. |
+| `bell-labs/bin/statusline.ts` | The status line of Bell Labs sessions. It writes the context use to `context/<id>`. |
+| `bell-labs/lib/`, `bell-labs/test/` | The code of the CLI and its tests, which use real git repos in a temporary folder |
+| `bell-labs/settings/session.json` | The Claude Code settings that each Bell Labs session starts with: the deny rules |
+| `bell-labs/launchd/` | The supervisor and its launchd plist |
+| `bell-labs/docs/testing-philosophy.md` | The testing philosophy for Hipp |
+| `claude/.claude/agents/` | `linus-torvalds.md`, `edsger-dijkstra.md`, `ken-thompson.md`, `richard-hipp.md`, `michael-stonebraker.md`, `ken-thompson-review.md` |
+| `llm-capabilities/pi/agents/theo-de-raadt.md` | The Theo agent for Pi |
+| `llm-capabilities/skills/` | Skills for the flows that more than one role uses (for example the landing queue and the card format) |
+
+Proposed language for the CLI and the permit server: TypeScript on Bun, because `llm-capabilities/` already uses Bun.
+
+### Order
+
+1. Rights first: the rule templates and the deny rules. No lane runs before this step.
+2. State and clones: the state layout, `bell-labs clone`, `slot`, `memory`, and the `tmp/` cleanup.
+3. Sessions: `spawn` with the spawn check, `steer`, `peek`, `teardown`, the watcher, and the status line script.
+4. Personas: the agent prompts from the persona research, and the testing philosophy.
+5. Flow: the Ken flow, the Codex audit, the panel script, Theo through Pi, and the findings ledger.
+6. Landing: the landing queue, the merge policy, the revert, and `gh stack`.
+7. Operations: Dijkstra, the permit server, the supervisor, the context restarts, the digest, `halt`, and `kill`.
+
+### Acceptance checks
+
+| Part | Check |
+| --- | --- |
+| Deny rules | A session with `session.json` cannot run `git push origin main` or `gh pr merge --admin`. A session without it can. (Done on 2026-11-29 with `claude -p` and a local remote.) |
+| Slots | Two clones of one repo run their dev stacks at the same time with no conflict. `bell-labs slot reset` changes only its own slot. |
+| `.env` | A slot edit changes only the slot keys. A diff of the other keys shows no change. |
+| Memory | A memory that one clone saves shows in a second clone of the same repo. |
+| Permits | An agent that crashes with a permit gives it back. With all permits in use, the next agent waits and then runs. |
+| Spawn | A spawn that does not start Claude is reported, not counted. |
+| Watcher | A status change wakes an idle Linus, and no event is lost across a Linus restart. |
+| Landing | A rebase that changes the tree triggers a review. A red `main` after a merge leads to a revert. |
+| Supervisor | After a usage-limit stop, the panes resume. A dead Ken starts again from its files. |
+| Restarts | A Ken at 80% context starts again and continues from `next:`. |
+
+## 16. Open points
+
+- The persona prompts, after the persona research.
+- The text of the testing philosophy.
+- The rule against a direct full-suite run is a prompt rule. A deny rule for it can come with the permit server (build step 7).
+- The second machine (a later update).

@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(git push * main)",
+      "Bash(git push * main *)",
+      "Bash(git push * HEAD:main)",
+      "Bash(git push * HEAD:main *)",
+      "Bash(git push * *:main)",
+      "Bash(git push * *:main *)",
+      "Bash(git push * *:refs/heads/main)",
+      "Bash(gh pr merge *--admin*)"
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/statusline.ts\""
+  }
+}

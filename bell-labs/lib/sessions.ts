@@ -1,0 +1,179 @@
+import { basename, dirname, join } from "node:path";
+import { readJson, run, update, writeJson, type Paths, type Result } from "./state.ts";
+
+export type Role = "linus" | "dijkstra" | "ken";
+
+export type SessionRecord = { id: string; role: Role; target: string; cwd: string; spawnedAt: string };
+type SessionRegistry = { sessions: SessionRecord[] };
+
+export type SessionOpts = {
+  tmux: (args: string[], input?: string) => Result;
+  claude: string;
+  /** Claude Code sets the title of its process to its version, thus tmux shows `2.1.330` and not `claude`. */
+  isClaude: (paneCommand: string) => boolean;
+  sleep: (ms: number) => void;
+  spawnTimeoutMs: number;
+};
+
+export const DEFAULT_SESSION_OPTS: SessionOpts = {
+  tmux: (args, input) => run("tmux", args, undefined, input),
+  claude: "claude",
+  isClaude: (cmd) => cmd === "claude" || /^\d+\.\d+\.\d+$/.test(cmd),
+  sleep: (ms) => Bun.sleepSync(ms),
+  spawnTimeoutMs: 20_000,
+};
+
+export const SESSION_SETTINGS = join(dirname(import.meta.dir), "settings", "session.json");
+
+const AGENTS: Record<Role, string> = { linus: "linus-torvalds", dijkstra: "edsger-dijkstra", ken: "ken-thompson" };
+
+const registryFile = (paths: Paths) => join(paths.state, "sessions.json");
+
+/** The live copy of the dotfiles. Settings that Claude Code reads point here, not at the clone that ran this code. */
+const LIVE_BELL_LABS = "$HOME/dotfiles/bell-labs";
+
+type ClaudeSettings = {
+  agent?: string;
+  env?: Record<string, string>;
+  statusLine?: unknown;
+  permissions?: { deny?: string[]; [key: string]: unknown };
+  hooks?: Record<string, { matcher?: string; hooks: { type: string; command: string }[] }[]>;
+  [key: string]: unknown;
+};
+
+/**
+ * Makes plain `claude` in the home folder start Linus: writes the agent, the Bell Labs
+ * environment, the status line, the deny rules, and a SessionStart hook into
+ * `<home>/.claude/settings.json`. Each other key of that file stays. Running it again
+ * changes nothing.
+ */
+export const writeLinusSettings = (paths: Paths): string => {
+  const file = join(paths.home, ".claude", "settings.json");
+  const session = readJson<ClaudeSettings>(SESSION_SETTINGS, {});
+  const settings = readJson<ClaudeSettings>(file, {});
+  const id = `linus-${basename(paths.home)}`;
+  settings.agent = AGENTS.linus;
+  settings.env = { ...settings.env, ...sessionEnv(paths, "linus", id) };
+  settings.statusLine = session.statusLine;
+  settings.permissions = {
+    ...settings.permissions,
+    deny: [...new Set([...(settings.permissions?.deny ?? []), ...(session.permissions?.deny ?? [])])],
+  };
+  const command = `"$HOME/.local/bin/bun" "${LIVE_BELL_LABS}/bin/bell-labs.ts" start --home "${paths.home}"`;
+  const start = settings.hooks?.SessionStart ?? [];
+  if (!start.some((group) => group.hooks.some((h) => h.command === command))) start.push({ hooks: [{ type: "command", command }] });
+  settings.hooks = { ...settings.hooks, SessionStart: start };
+  writeJson(file, settings);
+  return file;
+};
+export const tmuxSession = (paths: Paths): string => `bell-labs-${basename(paths.home).replace(/[^A-Za-z0-9_-]/g, "-")}`;
+
+export const sessionEnv = (paths: Paths, role: Role, id: string): Record<string, string> => ({
+  BELL_LABS_ROLE: role,
+  BELL_LABS_HOME: paths.home,
+  BELL_LABS_ID: id,
+});
+
+export type ClaudeArgs = { role: Role; id: string; agent?: string; model?: string; effort?: string; prompt?: string };
+
+export const claudeArgs = (a: ClaudeArgs): string[] => [
+  "--agent", a.agent ?? AGENTS[a.role],
+  "--settings", SESSION_SETTINGS,
+  "--permission-mode", "auto",
+  "--name", a.id,
+  ...(a.model ? ["--model", a.model] : []),
+  ...(a.effort ? ["--effort", a.effort] : []),
+  ...(a.prompt ? [a.prompt] : []),
+];
+
+const paneState = (target: string, opts: SessionOpts): { exists: boolean; dead: boolean; command: string } => {
+  const r = opts.tmux(["display-message", "-p", "-t", target, "#{pane_dead} #{pane_current_command}"]);
+  if (!r.ok) return { exists: false, dead: true, command: "" };
+  const [dead, ...command] = r.out.split(" ");
+  return { exists: true, dead: dead === "1", command: command.join(" ") };
+};
+
+export type Spawned = SessionRecord & { running: boolean; detail: string };
+
+/**
+ * Starts a Claude Code session in a tmux window, and counts it only when the pane
+ * runs Claude. A window whose Claude does not start is removed, and its last
+ * output comes back in `detail`.
+ */
+export const spawn = (paths: Paths, a: ClaudeArgs & { cwd: string }, opts: SessionOpts = DEFAULT_SESSION_OPTS): Spawned => {
+  if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude in the home folder");
+  const session = tmuxSession(paths);
+  const known = readJson<SessionRegistry>(registryFile(paths), { sessions: [] }).sessions.find((s) => s.id === a.id);
+  if (known && paneState(known.target, opts).exists) throw new Error(`${a.id} already runs in window ${known.target}`);
+  const hasSession = opts.tmux(["has-session", "-t", `=${session}`]).ok;
+  const names = hasSession ? opts.tmux(["list-windows", "-t", `=${session}`, "-F", "#{window_name}"]).out.split("\n") : [];
+  if (names.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
+
+  const env = Object.entries(sessionEnv(paths, a.role, a.id)).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+  const command = [opts.claude, ...claudeArgs(a)];
+  // A window id (@N) is unique in the tmux server. A window name is not, thus the id is the target.
+  const made = hasSession
+    ? opts.tmux(["new-window", "-d", "-P", "-F", "#{window_id}", "-t", `=${session}:`, "-n", a.id, "-c", a.cwd, ...env, "--", ...command])
+    : opts.tmux(["new-session", "-d", "-P", "-F", "#{window_id}", "-s", session, "-n", a.id, "-c", a.cwd, ...env, "--", ...command]);
+  if (!made.ok) throw new Error(`tmux could not start ${a.id}: ${made.err}`);
+  const target = made.out;
+  opts.tmux(["set-option", "-w", "-t", target, "remain-on-exit", "on"]);
+
+  const record: SessionRecord = { id: a.id, role: a.role, target, cwd: a.cwd, spawnedAt: new Date().toISOString() };
+  for (let waited = 0; waited <= opts.spawnTimeoutMs; waited += 250) {
+    const pane = paneState(target, opts);
+    if (pane.exists && !pane.dead && opts.isClaude(pane.command)) {
+      update<SessionRegistry>(registryFile(paths), { sessions: [] }, (reg) => {
+        reg.sessions = [...reg.sessions.filter((s) => s.id !== a.id), record];
+      });
+      return { ...record, running: true, detail: `runs ${pane.command}` };
+    }
+    if (!pane.exists || pane.dead) break;
+    opts.sleep(250);
+  }
+  const output = opts.tmux(["capture-pane", "-p", "-J", "-t", target, "-S", "-30"]).out;
+  opts.tmux(["kill-window", "-t", target]);
+  return { ...record, running: false, detail: output || "the pane did not start Claude" };
+};
+
+const find = (paths: Paths, id: string): SessionRecord => {
+  const record = readJson<SessionRegistry>(registryFile(paths), { sessions: [] }).sessions.find((s) => s.id === id);
+  if (!record) throw new Error(`no session named ${id}`);
+  return record;
+};
+
+/** Types a message into the pane of a Dijkstra or a Ken, as a bracketed paste, then presses Enter. */
+export const steer = (paths: Paths, id: string, message: string, opts: SessionOpts = DEFAULT_SESSION_OPTS): void => {
+  const record = find(paths, id);
+  const pane = paneState(record.target, opts);
+  if (!pane.exists || pane.dead) throw new Error(`${id} does not run. Spawn it again from its files`);
+  const buffer = `bell-labs-${id}`;
+  const loaded = opts.tmux(["load-buffer", "-b", buffer, "-"], message);
+  if (!loaded.ok) throw new Error(`tmux load-buffer failed: ${loaded.err}`);
+  opts.tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", record.target]);
+  opts.sleep(300);
+  opts.tmux(["send-keys", "-t", record.target, "Enter"]);
+};
+
+export const peek = (paths: Paths, id: string, lines = 80, opts: SessionOpts = DEFAULT_SESSION_OPTS): string => {
+  const r = opts.tmux(["capture-pane", "-p", "-J", "-t", find(paths, id).target, "-S", `-${lines}`]);
+  if (!r.ok) throw new Error(`tmux capture-pane failed: ${r.err}`);
+  return r.out;
+};
+
+export const teardown = (paths: Paths, id: string, opts: SessionOpts = DEFAULT_SESSION_OPTS): void => {
+  const record = find(paths, id);
+  opts.tmux(["kill-window", "-t", record.target]);
+  update<SessionRegistry>(registryFile(paths), { sessions: [] }, (reg) => {
+    reg.sessions = reg.sessions.filter((s) => s.id !== id);
+  });
+};
+
+export const sessionsMarkdown = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): string => {
+  const rows = readJson<SessionRegistry>(registryFile(paths), { sessions: [] }).sessions.map((s) => {
+    const pane = paneState(s.target, opts);
+    const state = !pane.exists ? "gone" : pane.dead ? "dead" : opts.isClaude(pane.command) ? "runs Claude" : `runs ${pane.command}`;
+    return `| ${s.id} | ${s.role} | ${state} | ${s.cwd} | ${s.spawnedAt} |`;
+  });
+  return ["| Session | Role | State | Folder | Started |", "| --- | --- | --- | --- | --- |", ...rows].join("\n");
+};

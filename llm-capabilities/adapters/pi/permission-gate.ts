@@ -4,8 +4,9 @@
  * It is an accident and privacy guard, not an operating-system sandbox.
  */
 
+import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -108,19 +109,32 @@ const commandRules: CommandRule[] = [
     pattern: /\bgit\b[\s\S]*\b(?:checkout|restore)\b/,
     reason: "working-tree restoration",
     matches: (name, args, sh) =>
-      git("checkout", (rest) => rest.includes("--"))(name, args, sh) || git("restore", () => true)(name, args, sh),
+      git("checkout", (rest) => rest.includes("--"))(name, args, sh) || git("restore", restoresWorkingTree)(name, args, sh),
   },
   {
+    // `--force-with-lease` and `--force-if-includes` refuse to drop commits that the
+    // pusher has not seen. `--force`, `-f`, and a `+<refspec>` drop them.
     pattern: /\bgit\b[\s\S]*\bpush\b/,
     reason: "forced Git push",
-    matches: git("push", (args) => args.some((a) => a.startsWith("--force")) || hasShortFlag(args, /f/)),
+    matches: git("push", (args) => args.includes("--force") || hasShortFlag(args, /f/) || args.some((a) => a.startsWith("+"))),
   },
 ];
+
+/** `git restore --staged` changes only the index: the work in the files stays. */
+function restoresWorkingTree(args: string[]): boolean {
+  const staged = args.includes("--staged") || hasShortFlag(args, /S/);
+  const worktree = args.includes("--worktree") || hasShortFlag(args, /W/);
+  return !staged || worktree;
+}
 
 const filesystemMutation =
   /(?:^|[;&|\n]\s*)(?:command\s+|env(?:\s+-[^\s]+|\s+[A-Za-z_][A-Za-z0-9_]*=[^\s]+)*\s+)?(?:chmod|chown|cp|dd|install|ln|mkdir|mktemp|mv|rm|tee|touch|truncate)\b/;
 const mutationCommands = new Set(["chmod", "chown", "cp", "dd", "install", "ln", "mkdir", "mktemp", "mv", "rm", "tee", "touch", "truncate"]);
-const pathPrefix = /^(?:\/|~\/|\$HOME\/|\$\{HOME\}\/|\.\.?\/)/;
+const pathPrefix = /^(?:\/|~(?:\/|$)|\$HOME(?:\/|$)|\$\{HOME\}(?:\/|$)|\.\.?(?:\/|$))/;
+// These commands write only their destination: the last operand, or the folder of `-t`.
+// Their other operands are files that they read.
+const destinationOnly = new Set(["cp", "install", "ln"]);
+const DEVICE = /^\/dev\/(?:null|stdout|stderr|fd\/\d+)$/;
 
 const PREVIEW_LIMIT = 500;
 // The directory is inside the project, thus the write checks below let it without a
@@ -132,16 +146,68 @@ const PI_TEMP_GUIDELINE =
 const preview = (text: string): string =>
   text.length <= PREVIEW_LIMIT ? text : `${text.slice(0, PREVIEW_LIMIT)}…`;
 
-const inside = (cwd: string, path: string): boolean => {
-  const pathFromCwd = relative(resolve(cwd), resolve(cwd, path));
-  return pathFromCwd === "" || (pathFromCwd !== ".." && !pathFromCwd.startsWith(`..${sep}`));
+const expandHome = (path: string): string => {
+  for (const home of ["~", "$HOME", "${HOME}"]) {
+    if (path === home) return homedir();
+    if (path.startsWith(`${home}/`)) return resolve(homedir(), path.slice(home.length + 1));
+  }
+  return path;
 };
 
-const expandHome = (path: string): string => {
-  if (path.startsWith("~/")) return resolve(homedir(), path.slice(2));
-  if (path.startsWith("$HOME/")) return resolve(homedir(), path.slice(6));
-  if (path.startsWith("${HOME}/")) return resolve(homedir(), path.slice(8));
-  return path;
+/** Pi strips a leading `@`, expands `~/`, and reads a `file://` URL in the path of `write` and `edit`. */
+const toolPath = (path: string): string => {
+  const bare = path.startsWith("@") ? path.slice(1) : path;
+  return bare.startsWith("file://") ? fileURLToPath(bare) : expandHome(bare);
+};
+
+const within = (root: string, path: string, rootItself: boolean): boolean => {
+  const rel = relative(root, path);
+  return rel === "" ? rootItself : rel !== ".." && !rel.startsWith(`..${sep}`);
+};
+
+const projectRoots = new Map<string, string>();
+
+/**
+ * The Git top-level folder of the working folder, else the working folder. `--show-cdup`
+ * keeps the spelling of the working folder; a real path from `--show-toplevel` would not
+ * match it under a link such as /var on macOS.
+ */
+const projectRoot = (cwd: string): string => {
+  let root = projectRoots.get(cwd);
+  if (root === undefined) {
+    const r = spawnSync("git", ["rev-parse", "--show-cdup"], { cwd, encoding: "utf8" });
+    root = resolve(cwd, r.status === 0 ? r.stdout.trim() : "");
+    projectRoots.set(cwd, root);
+  }
+  return root;
+};
+
+/**
+ * Folders outside the project that hold no user data or repository history: the
+ * temporary folders, the roots of `PI_GATE_WRITE_ROOTS` (separated by colons), and the
+ * output files of pi-subagents. A change of the folder itself still asks.
+ */
+const writeRoots = (): string[] => {
+  const roots = new Set(["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", tmpdir()]);
+  try {
+    roots.add(realpathSync(tmpdir()));
+  } catch {
+    // A missing temporary folder leaves the other roots.
+  }
+  for (const root of (process.env.PI_GATE_WRITE_ROOTS ?? "").split(":")) if (root) roots.add(resolve(expandHome(root)));
+  return [...roots];
+};
+
+// pi-subagents writes the output files of a child under ~/.pi/agent/sessions/<project>/subagent-artifacts/.
+const isSubagentArtifact = (path: string): boolean => {
+  const parts = relative(join(homedir(), ".pi", "agent", "sessions"), path).split(sep);
+  return parts.length > 2 && parts[0] !== ".." && parts[1] === "subagent-artifacts";
+};
+
+/** A path that the agent can change without a confirmation. */
+const inside = (cwd: string, path: string): boolean => {
+  const target = resolve(cwd, expandHome(path));
+  return within(projectRoot(cwd), target, true) || writeRoots().some((root) => within(root, target, false)) || isSubagentArtifact(target);
 };
 
 // `rm -r` on in-project targets is routine agent work, so only a target that resolves
@@ -149,7 +215,7 @@ const expandHome = (path: string): string => {
 const recursiveRmTargetsInsideProject = (cwd: string, args: string[]): boolean => {
   const tail = args.includes("--") ? args.slice(args.indexOf("--") + 1) : args;
   const targets = tail.filter((arg) => !arg.startsWith("-"));
-  return targets.length > 0 && targets.every((target) => inside(cwd, expandHome(target)));
+  return targets.length > 0 && targets.every((target) => inside(cwd, target));
 };
 
 // pi loads this file through a symlink in its extensions directory. The real path
@@ -166,8 +232,8 @@ const riskyCommandReason = async (cwd: string, command: string): Promise<string 
   const candidates = commandRules.filter((rule) => rule.pattern.test(command));
   if (candidates.length === 0) return undefined;
   const commands = await parseCommands(command);
-  // A script that the gate cannot read fails closed, with the reason of the text match.
-  if (!commands) return candidates[0].reason;
+  // A script that the gate cannot read fails closed.
+  if (!commands) return "a command that the gate cannot parse";
   const sh = await loadShell();
   for (const words of commands) {
     const [name, ...args] = sh.unwrap(words);
@@ -178,6 +244,17 @@ const riskyCommandReason = async (cwd: string, command: string): Promise<string 
 };
 
 type ShellFinding = { kind: "external"; path: string } | { kind: "unparsed" };
+
+const writtenPaths = (name: string, args: string[]): string[] => {
+  // `dd of=/path` names its output after the equals sign. `if=` is a read.
+  if (name === "dd") return args.filter((a) => a.startsWith("of=")).map((a) => a.slice("of=".length));
+  if (!destinationOnly.has(name)) return args;
+  const short = args.findIndex((a) => a === "-t" || a === "--target-directory");
+  if (short >= 0 && args[short + 1]) return [args[short + 1]];
+  const long = args.find((a) => a.startsWith("--target-directory="));
+  if (long) return [long.slice("--target-directory=".length)];
+  return args.filter((a) => !a.startsWith("-")).slice(-1);
+};
 
 const externalMutationPath = async (cwd: string, command: string): Promise<ShellFinding | undefined> => {
   if (!filesystemMutation.test(command)) return undefined;
@@ -191,11 +268,8 @@ const externalMutationPath = async (cwd: string, command: string): Promise<Shell
   for (const words of commands) {
     const [name, ...args] = unwrap(words);
     if (!name || !mutationCommands.has(name)) continue;
-    for (const arg of args) {
-      // `dd of=/path` names its file after the equals sign.
-      for (const candidate of [arg, arg.slice(arg.indexOf("=") + 1)]) {
-        if (pathPrefix.test(candidate) && !inside(cwd, expandHome(candidate))) externalPath = candidate;
-      }
+    for (const path of writtenPaths(name, args)) {
+      if (!DEVICE.test(path) && pathPrefix.test(path) && !inside(cwd, path)) externalPath = path;
     }
   }
   return externalPath === undefined ? undefined : { kind: "external", path: externalPath };
@@ -307,7 +381,7 @@ export default function registerPermissionGate(pi: Pi) {
 
     if (event.toolName === "write" || event.toolName === "edit") {
       const path = typeof event.input?.path === "string" ? event.input.path : "";
-      if (path && !inside(ctx.cwd, path)) {
+      if (path && !inside(ctx.cwd, toolPath(path))) {
         return confirmOrDeny(ctx, "Confirm external write", `write outside the active project (${path})`, preview(path));
       }
     }

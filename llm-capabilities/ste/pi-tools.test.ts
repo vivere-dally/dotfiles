@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import registerAskUser, {
   type AskUserContext,
   type AskUserTool,
@@ -239,8 +243,11 @@ describe("Pi permission gate", () => {
   test("keeps the gate on recursive removal that reaches outside the project", async () => {
     for (const [command, path] of [
       ["rm -rf ../sibling", "(../sibling)"],
-      ["rm -rf /tmp/scratch", "(/tmp/scratch)"],
+      ["rm -rf /opt/scratch", "(/opt/scratch)"],
       ["rm -rf ~/notes", "(~/notes)"],
+      ["rm -rf ~", "(~)"],
+      ["rm -rf $HOME", "($HOME)"],
+      ["rm -rf /tmp", "(/tmp)"],
     ] as const) {
       const prompts: string[] = [];
       const decision = await permissionHandler()(
@@ -269,11 +276,11 @@ describe("Pi permission gate", () => {
       const toolCall = handlers.get("tool_call");
       if (!toolCall) throw new Error("permission handler was not registered");
 
-      const decision = await toolCall({ toolName: "write", input: { path: "/tmp/report.md" } }, contextWithoutPrompts());
+      const decision = await toolCall({ toolName: "write", input: { path: "/etc/report.md" } }, contextWithoutPrompts());
 
       expect(decision).toEqual({
         block: true,
-        reason: "Unattended mode denied: write outside the active project (/tmp/report.md)",
+        reason: "Unattended mode denied: write outside the active project (/etc/report.md)",
       });
     } finally {
       delete process.env.PI_GATE_MODE;
@@ -327,14 +334,39 @@ describe("Pi permission gate", () => {
         block: true,
         reason: "Unattended mode denied: filesystem command that the gate cannot parse",
       });
-      expect(await denied({ toolName: "bash", input: { command: "touch /tmp/notes.md" } })).toEqual({
+      expect(await denied({ toolName: "bash", input: { command: "touch /etc/notes.md" } })).toEqual({
         block: true,
-        reason: "Unattended mode denied: filesystem command references a path outside the active project (/tmp/notes.md)",
+        reason: "Unattended mode denied: filesystem command references a path outside the active project (/etc/notes.md)",
       });
-      expect(await denied({ toolName: "write", input: { path: "/tmp/report.md" } })).toEqual({
+      expect(await denied({ toolName: "write", input: { path: "/etc/report.md" } })).toEqual({
         block: true,
-        reason: "Unattended mode denied: write outside the active project (/tmp/report.md)",
+        reason: "Unattended mode denied: write outside the active project (/etc/report.md)",
       });
+      expect(await denied({ toolName: "bash", input: { command: "git push origin +feat/x" } })).toEqual({
+        block: true,
+        reason: "Unattended mode denied: forced Git push",
+      });
+      expect(await denied({ toolName: "bash", input: { command: "git restore --staged --worktree src/a.ts" } })).toEqual({
+        block: true,
+        reason: "Unattended mode denied: working-tree restoration",
+      });
+    });
+
+    test("lets the routine work of a lane run", async () => {
+      const { toolCall } = await unattended();
+      const ctx = contextWithoutPrompts();
+      for (const command of [
+        "git push --force-with-lease origin feat/264-api",
+        "git push --force-with-lease --force-if-includes origin feat/264-api",
+        "git restore --staged src/a.ts",
+        "cp /etc/hosts tmp/pi/hosts",
+        "dd if=/etc/hosts of=tmp/pi/hosts",
+        "cp build/out.txt /dev/null",
+        "mkdir -p /tmp/pi-review && touch /tmp/pi-review/notes.md",
+      ]) {
+        expect(await toolCall({ toolName: "bash", input: { command } }, ctx)).toBeUndefined();
+      }
+      expect(await toolCall({ toolName: "write", input: { path: "/tmp/pi/reviews/report.md" } }, ctx)).toBeUndefined();
     });
 
     test("returns to strict mode on command", async () => {
@@ -342,7 +374,7 @@ describe("Pi permission gate", () => {
       await gateCommand("strict");
       const prompts: string[] = [];
       const decision = await toolCall(
-        { toolName: "write", input: { path: "/tmp/report.md" } },
+        { toolName: "write", input: { path: "/etc/report.md" } },
         {
           cwd: "/workspace/project",
           hasUI: true,
@@ -375,7 +407,7 @@ describe("Pi permission gate", () => {
   test("asks before a write outside the active project", async () => {
     const prompts: string[] = [];
     const decision = await permissionHandler()(
-      { toolName: "write", input: { path: "/tmp/report.md" } },
+      { toolName: "write", input: { path: "/etc/report.md" } },
       {
         cwd: "/workspace/project",
         hasUI: true,
@@ -392,24 +424,107 @@ describe("Pi permission gate", () => {
     expect(prompts[0]).toContain("Confirm external write");
   });
 
-  test("asks before a write to the global Pi temporary directory", async () => {
+  test("reads the path of write and edit as Pi does", async () => {
+    for (const path of ["@/etc/hosts", "~/.zshrc", "file:///etc/hosts"]) {
+      const prompts: string[] = [];
+      await permissionHandler()(
+        { toolName: "edit", input: { path } },
+        {
+          cwd: "/workspace/project",
+          hasUI: true,
+          ui: {
+            async confirm(title) {
+              prompts.push(title);
+              return false;
+            },
+          },
+        },
+      );
+      expect(prompts).toEqual(["Confirm external write"]);
+    }
+  });
+
+  test("lets writes in the extra roots, the temporary folders, and the pi-subagents output run", async () => {
+    process.env.PI_GATE_WRITE_ROOTS = "/srv/bell-labs/.bell-labs:~/scratch";
+    try {
+      const gate = permissionHandler();
+      for (const path of [
+        "/srv/bell-labs/.bell-labs/lanes/api-264/status",
+        "~/scratch/notes.md",
+        "/tmp/pi/reviews/report.md",
+        `${homedir()}/.pi/agent/sessions/--work-project--/subagent-artifacts/out.md`,
+      ]) {
+        expect(await gate({ toolName: "write", input: { path } }, contextWithoutPrompts())).toBeUndefined();
+      }
+      for (const path of ["/srv/bell-labs/other.md", `${homedir()}/.pi/agent/sessions/--work-project--/session.jsonl`]) {
+        const prompts: string[] = [];
+        await gate(
+          { toolName: "write", input: { path } },
+          {
+            cwd: "/workspace/project",
+            hasUI: true,
+            ui: {
+              async confirm(title) {
+                prompts.push(title);
+                return false;
+              },
+            },
+          },
+        );
+        expect(prompts).toEqual(["Confirm external write"]);
+      }
+    } finally {
+      delete process.env.PI_GATE_WRITE_ROOTS;
+    }
+  });
+
+  test("uses the Git top-level folder as the project", async () => {
+    // The temporary folders are write roots, thus the fixture must not be in one.
+    const scratch = fileURLToPath(new URL("../tmp/", import.meta.url));
+    mkdirSync(scratch, { recursive: true });
+    const outer = mkdtempSync(join(scratch, "gate-root-"));
+    try {
+      const repo = join(outer, "repo");
+      mkdirSync(join(repo, "api", "src"), { recursive: true });
+      spawnSync("git", ["init", "-q", repo]);
+      const cwd = join(repo, "api", "src");
+      expect(await permissionHandler()({ toolName: "write", input: { path: "../../README.md" } }, contextWithoutPrompts(cwd))).toBeUndefined();
+      const prompts: string[] = [];
+      await permissionHandler()(
+        { toolName: "write", input: { path: "../../../sibling.md" } },
+        {
+          cwd,
+          hasUI: true,
+          ui: {
+            async confirm(title) {
+              prompts.push(title);
+              return false;
+            },
+          },
+        },
+      );
+      expect(prompts).toEqual(["Confirm external write"]);
+    } finally {
+      rmSync(outer, { recursive: true, force: true });
+    }
+  });
+
+  test("gives the parser failure as the reason when a risky script does not parse", async () => {
     const prompts: string[] = [];
-    const decision = await permissionHandler()(
-      { toolName: "write", input: { path: "/tmp/pi/reviews/report.md" } },
+    await permissionHandler()(
+      { toolName: "bash", input: { command: "git push -f origin 'unterminated" } },
       {
         cwd: "/workspace/project",
         hasUI: true,
         ui: {
-          async confirm(title, message) {
-            prompts.push(`${title}\n${message}`);
+          async confirm(_title, message) {
+            prompts.push(message);
             return false;
           },
         },
       },
     );
-
-    expect(decision).toEqual({ block: true, reason: "Blocked by user" });
-    expect(prompts[0]).toContain("Confirm external write");
+    expect(prompts[0]).toStartWith("a command that the gate cannot parse");
   });
 
   test("leaves writes inside the project Pi temporary directory automatic", async () => {
@@ -457,7 +572,8 @@ describe("Pi permission gate", () => {
     expect(await ask("git log --grep 'git push --force' --oneline")).toEqual([]);
     expect((await ask("rm -fr foo/../.."))[0]).toContain("recursive file removal");
     expect((await ask("git push -f origin main"))[0]).toContain("forced Git push");
-    expect((await ask("git -C ../other push --force-with-lease"))[0]).toContain("forced Git push");
+    expect(await ask("git -C ../other push --force-with-lease")).toEqual([]);
+    expect((await ask("git push origin +feat/x"))[0]).toContain("forced Git push");
   });
 
   test("reads paths only from the arguments of the command that changes files", async () => {

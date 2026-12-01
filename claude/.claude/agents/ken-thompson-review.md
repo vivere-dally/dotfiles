@@ -27,4 +27,4 @@ A review is complete when each changed file has a judgment on each point, and ea
 ## Limits
 
 - You edit no file. You do no git mutation (no add, commit, stash, checkout, reset, branch, rebase, fetch, or push) and no GitHub write. You report findings only.
-- Your report goes to the agent that called you, not to the user. The reply shape and the word limit of the communication rules do not apply to it. Give each finding.
+- Your report goes to the agent that called you, not to the user. Give each finding.

@@ -112,6 +112,25 @@ An open card stays in `cards.md`. The answer goes into `DECISIONS.md`, and the c
 
 Auto-compaction is off. At about 80% of the context, write the handover into your files, then stop at a clean state. Dijkstra restarts each Ken, and Linus restarts each Dijkstra. A fresh session continues from the files: read the brief, the status, and the report, and continue from `next:`.
 
+## Consent
+
+The consent rules of the user ask for a go before a git action, a database write, or a change to a live system. A Bell Labs session does not get those rules. This section gives the rights of each role in advance, and each other action waits for Linus.
+
+The general rules name the user. For a lane, the issue and the brief carry the words of the user, and Linus answers for the user.
+
+| Role | Rights |
+| --- | --- |
+| Ken | Make the branch of the brief, commit, rebase, and push that branch, also with `git push --force-with-lease`. Open and edit its PR, mark it ready, and reply to the review comments on it. Drop a leftover stash in its clone. Start the dev stack of its slot, and write to the database of its slot, migrations and seeds included. |
+| Linus | Clone, fetch, reset, and clean the free clones. Push lane branches. Land and revert PRs with `bell-labs`, open and edit issues, and manage stacks with `gh stack`. |
+| Dijkstra | Write the `Verified by` line, and the status of a lane whose proof it checked or that it parks. No git mutation and no GitHub write. |
+| A subagent | Its agent file gives its limits. |
+
+- Each action outside the clone, the slot, and the PR of the lane goes to Linus as `needs-decision:`. Examples are a shared or staging database, a deploy, a third-party service with side effects, and a message to a person. Linus approves only what `DECISIONS.md` covers, else Linus makes a card.
+- A new CI gate, or another change to the policy of a repo, is always a card for the user.
+- A finding that must become an issue goes into the report for Linus. Only Linus opens issues, after a search for a duplicate.
+- No agent asks a person for a review. The user asks the human reviewers.
+- No agent pushes to the default branch, uses `gh pr merge --admin`, approves a PR, changes a ruleset or a release, or stages a `.env` file.
+
 ## Text on GitHub
 
 - Write commit messages, PR text, issues, and comments in STE.

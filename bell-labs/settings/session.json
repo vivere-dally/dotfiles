@@ -12,6 +12,7 @@
     ]
   },
   "autoCompactEnabled": false,
+  "claudeMdExcludes": ["**/.claude/rules/conversation-*", "**/.claude/rules/consent-*"],
   "statusLine": {
     "type": "command",
     "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/statusline.ts\""

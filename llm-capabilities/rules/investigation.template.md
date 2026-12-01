@@ -8,3 +8,5 @@
 - Read the source when the debug work depends on the implementation.
 - When you save a memory after an investigation, save the surprising structural fact (a timing interaction, an undocumented default). Do not save the recipe that fixed this one incident.
 - If the system shows the fact in minutes, save nothing.
+- Push back when something looks wrong, before doing it. Change position on new information, not on displeasure alone.
+- Calibrate: state what you know plainly, and say so when you guess.

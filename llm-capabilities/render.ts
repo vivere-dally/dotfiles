@@ -23,6 +23,7 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -103,6 +104,19 @@ function walk(dir: string): string[] {
   return files;
 }
 
+/**
+ * The layers of the rules, in the order of AGENTS.md. Craft goes to each agent.
+ * Conversation goes to a session that talks with a person. Consent goes to a session
+ * whose actions wait for the go of a person. A file name with the prefix `conversation-`
+ * or `consent-` names its layer. A session that gets fewer layers skips the others: in
+ * Claude Code by the file names, and in pi by the marker before each layer of AGENTS.md
+ * (`bell-labs/pi/bell-labs.ts`).
+ */
+const RULE_LAYERS = ["craft", "conversation", "consent"] as const;
+const layerOf = (file: string): (typeof RULE_LAYERS)[number] =>
+  file.startsWith("consent-") ? "consent" : file.startsWith("conversation-") ? "conversation" : "craft";
+const layerMarker = (layer: string) => `<!-- rule layer: ${layer} -->`;
+
 /** The rendered files of one harness, for the STE check after the build. */
 type Rendered = { path: string; text: string };
 
@@ -157,10 +171,18 @@ function buildHarness(harness: string, stage: string): Rendered[] {
   buildTree(join(srcRoot, "rules"), join(stage, "rules"), base, harness, rendered);
 
   // Codex, opencode, and pi read one user instruction file each, thus the rules go
-  // into one file for them. Claude Code reads the rules directory.
-  const ruleFiles = readdirSync(join(stage, "rules")).filter((f) => f.endsWith(".md")).sort();
-  const parts = ruleFiles.map((f) => readFileSync(join(stage, "rules", f), "utf8").trim());
-  if (base.global_instructions) parts.push(base.global_instructions.trim());
+  // into one file for them, in layers. Claude Code reads the rules directory.
+  const ruleFiles = readdirSync(join(stage, "rules")).sort();
+  const nested = ruleFiles.find((f) => lstatSync(join(stage, "rules", f)).isDirectory());
+  // A session drops a layer by the prefix of its file names. Claude Code documents the
+  // load of a subdirectory only for project rules, thus the user rules stay flat.
+  if (nested) throw new Error(`llm-capabilities/rules/${nested}: keep the rules flat, and name the layer with a prefix`);
+  const parts = RULE_LAYERS.flatMap((layer) => {
+    const texts = ruleFiles.filter((f) => f.endsWith(".md") && layerOf(f) === layer).map((f) => readFileSync(join(stage, "rules", f), "utf8").trim());
+    // The global instruction of a harness asks the user before a write outside the project.
+    if (layer === "consent" && base.global_instructions) texts.push(base.global_instructions.trim());
+    return texts.length ? [layerMarker(layer), ...texts] : [];
+  });
   const agentsSource = base.global_instructions
     ? `llm-capabilities/rules and llm-capabilities/harnesses/${harness}.json`
     : "llm-capabilities/rules";

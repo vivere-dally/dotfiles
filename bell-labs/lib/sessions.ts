@@ -97,10 +97,22 @@ export const registeredSessions = (paths: Paths): SessionRecord[] => readJson<Se
 /** The live copy of the dotfiles. Settings that Claude Code reads point here, not at the clone that ran this code. */
 const LIVE_BELL_LABS = "$HOME/dotfiles/bell-labs";
 
+/**
+ * The layers of the rules of the user that each role gets (`llm-capabilities/render.ts`).
+ * Linus talks with the user, thus it keeps the conversation layer. No role gets the
+ * consent layer: the protocol gives the rights of each role in advance.
+ */
+export const RULE_LAYERS: Record<Role, string[]> = { linus: ["craft", "conversation"], dijkstra: ["craft"], ken: ["craft"] };
+
+/** The `claudeMdExcludes` globs that skip the rule files of each layer that `role` does not get. */
+export const ruleExcludes = (role: Role): string[] =>
+  ["conversation", "consent"].filter((layer) => !RULE_LAYERS[role].includes(layer)).map((layer) => `**/.claude/rules/${layer}-*`);
+
 type ClaudeSettings = {
   env?: Record<string, string>;
   statusLine?: unknown;
   autoCompactEnabled?: boolean;
+  claudeMdExcludes?: string[];
   permissions?: { deny?: string[]; [key: string]: unknown };
   hooks?: Record<string, { matcher?: string; hooks: { type: string; command: string }[] }[]>;
   [key: string]: unknown;
@@ -120,6 +132,7 @@ export const writeLinusSettings = (paths: Paths): string => {
   settings.env = { ...settings.env, ...sessionEnv(paths, "linus", id) };
   settings.statusLine = session.statusLine;
   settings.autoCompactEnabled = session.autoCompactEnabled;
+  settings.claudeMdExcludes = [...new Set([...(settings.claudeMdExcludes ?? []), ...ruleExcludes("linus")])];
   settings.permissions = {
     ...settings.permissions,
     deny: [...new Set([...(settings.permissions?.deny ?? []), ...(session.permissions?.deny ?? [])])],

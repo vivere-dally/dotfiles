@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ack, dijkstraWatch, pending, scan, watch } from "../lib/events.ts";
@@ -27,6 +27,7 @@ const opts = (program: string, isAgent: (cmd: string) => boolean): SessionOpts =
   ...DEFAULT_SESSION_OPTS,
   tmux,
   current: () => "tmux",
+  claudeConfig: join(paths.home, "claude.json"),
   programs: { claude: program, pi: program },
   isAgent: (_harness, cmd) => isAgent(cmd),
   spawnTimeoutMs: 3000,
@@ -172,6 +173,27 @@ describe("spawn", () => {
     const out = peek(paths, "api-503", 20, o);
     expect(out).toContain(`--append-system-prompt ${join(paths.state, "prompts", "ken-pi.md")}`);
     expect(out).toContain(`GATE=unattended ROOTS=${paths.state}`);
+  });
+
+  test("a Claude Code session starts in a trusted folder: spawn trusts the repository root of the folder, and keeps each other key", () => {
+    const repo = join(bin, "clone-1");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    run("git", ["init", "-q", repo]);
+    const config = join(paths.home, "claude.json");
+    writeFileSync(config, JSON.stringify({ theme: "dark", projects: { "/other": { hasTrustDialogAccepted: false, allowedTools: [] } } }));
+    const claude = fakeClaude("claude-trust", "exec sleep 300");
+    spawn(paths, { role: "ken", id: "api-505", harness: "claude", cwd: join(repo, "src") }, opts(claude, (cmd) => cmd === "sleep"));
+    const saved = JSON.parse(readFileSync(config, "utf8"));
+    expect(saved.projects[realpathSync(repo)]).toEqual({ hasTrustDialogAccepted: true });
+    expect(saved.projects["/other"]).toEqual({ hasTrustDialogAccepted: false, allowedTools: [] });
+    expect(saved.theme).toBe("dark");
+  });
+
+  test("a Pi session leaves the trust of Claude Code as it is", () => {
+    const config = join(paths.home, "claude.json");
+    const pi = fakeClaude("pi-trust", "exec sleep 300");
+    spawn(paths, { role: "ken", id: "api-506", harness: "pi", cwd: bin }, { ...opts(pi, (cmd) => cmd === "sleep"), programs: { claude: "false", pi } });
+    expect(existsSync(config)).toBe(false);
   });
 
   test("a Claude Code pane gets the color of its role first, then its prompt as the first message", () => {
@@ -353,7 +375,7 @@ describe("the watcher of a Dijkstra", () => {
   });
 
   // Each sleep counts one poll of 1 s, thus a wait takes no real time.
-  const passWatch = (session: SessionOpts = { ...DEFAULT_SESSION_OPTS, tmux, current: () => "tmux" }, onPoll: (poll: number) => void = () => {}) => {
+  const passWatch = (session: SessionOpts = { ...DEFAULT_SESSION_OPTS, tmux, current: () => "tmux", claudeConfig: join(paths.home, "claude.json") }, onPoll: (poll: number) => void = () => {}) => {
     let polls = 0;
     const reasons = dijkstraWatch(paths, "dijkstra-1", {
       pollMs: 1000,

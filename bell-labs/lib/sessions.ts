@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { detectMux, type Mux, type MuxKind, type PaneLook, type Runner, rexMux, tmuxMux } from "./mux.ts";
@@ -17,6 +17,8 @@ type SessionRegistry = { sessions: SessionRecord[] };
 export type SessionOpts = {
   tmux: Runner;
   rex: Runner;
+  /** The file where Claude Code keeps the trust of each folder. */
+  claudeConfig: string;
   /** The multiplexer that gets a new session. Each later call uses the multiplexer of the record. */
   current: () => MuxKind;
   programs: Record<Harness, string>;
@@ -29,6 +31,7 @@ export const DEFAULT_SESSION_OPTS: SessionOpts = {
   tmux: (args, input) => run("tmux", args, undefined, input),
   rex: (args, input) => run("rex", args, undefined, input),
   current: () => detectMux(process.env),
+  claudeConfig: join(process.env.CLAUDE_CONFIG_DIR ?? homedir(), ".claude.json"),
   programs: { claude: "claude", pi: "pi" },
   // Claude Code sets the title of its process to its version, thus tmux shows `2.1.330`.
   // Rex shows the name of the executable, which is also a version for the native install.
@@ -234,6 +237,22 @@ export const paneStates = (records: SessionRecord[], opts: SessionOpts): Map<str
 
 export const paneState = (record: Pick<SessionRecord, "mux" | "target">, opts: SessionOpts): PaneLook => muxOf(record.mux, opts).look(record.target);
 
+/**
+ * Marks the repository root of `folder` as trusted, as the trust dialog does. Claude Code asks
+ * again for each git repository, also under a trusted parent, thus each clone needs its own entry.
+ * The permissions docs give `projects["<root>"].hasTrustDialogAccepted` as the way to trust a
+ * folder by hand. A running Claude Code also writes this file, thus a write at the same moment
+ * can drop the entry, and the dialog then comes one time.
+ */
+export const trustFolder = (folder: string, configFile: string): void => {
+  const top = run("git", ["-C", folder, "rev-parse", "--show-toplevel"]);
+  const root = top.ok ? top.out : realpathSync(folder);
+  const config = readJson<{ projects?: Record<string, Record<string, unknown>> }>(configFile, {});
+  if (config.projects?.[root]?.hasTrustDialogAccepted === true) return;
+  config.projects = { ...config.projects, [root]: { ...config.projects?.[root], hasTrustDialogAccepted: true } };
+  writeFileAtomic(configFile, `${JSON.stringify(config, null, 2)}\n`, 0o600);
+};
+
 export type Spawned = SessionRecord & { running: boolean; detail: string; warnings: string[] };
 
 /**
@@ -254,6 +273,7 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
 
   const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, a.harness) };
   const systemPrompt = writeSystemPrompt(paths, a.role, a.harness);
+  if (a.harness === "claude") trustFolder(a.cwd, opts.claudeConfig);
   const command = [opts.programs[a.harness], ...(a.harness === "pi" ? piArgs(a, systemPrompt) : claudeArgs(a, systemPrompt))];
   const made = mux.open(session, names !== undefined, { name: a.id, cwd: a.cwd, env, command });
   if (!made.ok) throw new Error(`${kind} could not start ${a.id}: ${made.err}`);

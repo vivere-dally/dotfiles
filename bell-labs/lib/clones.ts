@@ -123,6 +123,10 @@ export const resetSlot = (project: string, opts: Pick<CloneOpts, "docker"> = DEF
     const removed = opts.docker(["volume", "rm", ...volumes]);
     if (!removed.ok) warnings.push(`docker volume rm failed: ${removed.err}`);
   }
+  // A test container that its reaper removed leaves an anonymous volume with no label of the slot, thus no
+  // filter finds the volume of this slot. The prune removes only anonymous volumes that no container uses.
+  const pruned = opts.docker(["volume", "prune", "-f"]);
+  if (!pruned.ok) warnings.push(`docker volume prune failed: ${pruned.err}`);
   return warnings;
 };
 

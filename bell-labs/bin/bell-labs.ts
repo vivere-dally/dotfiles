@@ -21,7 +21,7 @@ const USAGE = `Usage: bell-labs <command>
   clone release <clone> [--lane <lane>] [--force]
                                          Free a clean clone. --force frees the clone of an interrupted lane
   clone list                             Show each clone, its slot, and its lane, as a Markdown table
-  slot reset <clone>                     Remove the containers and volumes of the slot stack
+  slot reset <clone>                     Remove the containers and volumes of the slot stack, and each unused anonymous volume
   memory link <path> <repo>              Point the auto memory of <path> at the shared folder of <repo>
   memory gather <repo>                   Copy the memory of each existing clone of <repo> into its shared folder
   memory reindex <repo>                  Make MEMORY.md of <repo> again from its files

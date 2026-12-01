@@ -304,7 +304,7 @@ describe("env keys", () => {
 });
 
 describe("slot reset", () => {
-  test("removes only the containers and volumes with the label of the slot project", () => {
+  test("removes the containers and volumes with the label of the slot project, then the unused anonymous volumes", () => {
     const calls: string[][] = [];
     const out: Record<string, string> = { ps: "c1\nc2", volume: "v1" };
     resetSlot("api-arya-stark", { docker: (args) => (calls.push(args), { ok: true, out: args[0] === "ps" ? out.ps : args[1] === "ls" ? out.volume : "", err: "" }) });
@@ -313,7 +313,15 @@ describe("slot reset", () => {
       ["rm", "-f", "c1", "c2"],
       ["volume", "ls", "-q", "--filter", "label=com.docker.compose.project=api-arya-stark"],
       ["volume", "rm", "v1"],
+      ["volume", "prune", "-f"],
     ]);
+  });
+
+  test("the anonymous volumes that no container uses go too, because a test container that died leaves its volume with no label of the slot", () => {
+    const warnings = resetSlot("api-arya-stark", {
+      docker: (args) => (args[1] === "prune" ? { ok: false, out: "", err: "daemon busy" } : { ok: true, out: "", err: "" }),
+    });
+    expect(warnings).toEqual(["docker volume prune failed: daemon busy"]);
   });
 
   test("a machine with no docker gives a warning, not an error", () => {

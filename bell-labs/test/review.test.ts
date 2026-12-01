@@ -352,7 +352,7 @@ describe("halt and kill", () => {
     const program = join(root, "agent");
     writeFileSync(program, "#!/bin/sh\nexec cat\n");
     chmodSync(program, 0o755);
-    return { ...DEFAULT_SESSION_OPTS, tmux, current: () => "tmux", programs: { claude: program, pi: program }, isAgent: (_h, cmd) => cmd === "cat", spawnTimeoutMs: 3000 };
+    return { ...DEFAULT_SESSION_OPTS, tmux, current: () => "tmux", claudeConfig: join(root, "claude.json"), programs: { claude: program, pi: program }, isAgent: (_h, cmd) => cmd === "cat", spawnTimeoutMs: 3000 };
   };
 
   test("halt steers each session to stop, and spawn refuses until resume", () => {

@@ -176,7 +176,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 - If a repo does not ignore `.env` in git, Linus tells the user, and the user decides.
 - Linus finds out if a repo is ready for Bell Labs by reading it: can two dev stacks run at the same time, which `.env` keys hold ports and names, and does git ignore `.env`. Linus talks to the user about each gap, and records the result in `repos.json` and `REPOS.md`. A repo with no slot keys still gets lanes.
 - A lane starts the dev stack of its slot only when it uses it. A compose profile turns off the services that lanes do not use (for example an admin UI).
-- `bell-labs slot reset` removes the containers and volumes that carry the compose label of the slot project. No other project can match that label. The deny rules of a repo block its commands that reach outside the slot (section 10).
+- `bell-labs slot reset` removes the containers and volumes that carry the compose label of the slot project. No other project can match that label. Then it removes each anonymous volume that no container uses. A test container that its reaper removed leaves such a volume, and the volume has no label of the slot. The deny rules of a repo block its commands that reach outside the slot (section 10).
 - When a feature spans repos, Linus points the frontend clone at the backend clone of the same feature. A key in the `.env` of the frontend clone holds the address.
 
 ### Memory

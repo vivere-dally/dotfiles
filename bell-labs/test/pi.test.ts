@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import registerBellLabs, { type BellLabsOpts, deniedBy, denyMatchers, detectSession, eventsMessage, PASS_INTERVAL_MS, type Pi, UNCHANGED_RETRY_MS } from "../pi/bell-labs.ts";
+import registerBellLabs, { type BellLabsOpts, deniedBy, denyMatchers, detectSession, eventsMessage, passMessage, type Pi, UNCHANGED_RETRY_MS } from "../pi/bell-labs.ts";
 import { CLAUDE_AGENTS, PI_AGENTS, PI_FRONT_MATTER, piAgent } from "../lib/pi-agents.ts";
 import { HARNESSES, renderPrompt, ROLE_PROMPTS, SESSION_SETTINGS } from "../lib/sessions.ts";
 
@@ -75,7 +75,7 @@ describe("the bell-labs Pi extension", () => {
   let home: string;
   let saved: NodeJS.ProcessEnv;
   let timers: { fn: () => void; ms: number; cancelled: boolean }[];
-  let watches: { home: string; done: (events: { id: string; lane: string; status: string }[]) => void; failed: (error: Error) => void }[];
+  let watches: { args: string[]; done: (result: unknown) => void; failed: (error: Error) => void; stopped: boolean }[];
   let notes: string[];
   let cli: string[][];
   let usage: number | null;
@@ -85,9 +85,11 @@ describe("the bell-labs Pi extension", () => {
       cli.push(args);
       return "# Linus Torvalds\nstart text";
     },
-    watch: (h, done, failed) => {
-      watches.push({ home: h, done, failed });
-      return () => {};
+    watch: (args, done, failed) => {
+      // Each test gives a watcher the result type of its command.
+      const w = { args, done: done as (result: unknown) => void, failed, stopped: false };
+      watches.push(w);
+      return () => void (w.stopped = true);
     },
     setTimer: (fn, ms) => {
       const timer = { fn, ms, cancelled: false };
@@ -135,6 +137,7 @@ describe("the bell-labs Pi extension", () => {
     const options = { sections: {} as Record<string, string> };
     emit("before_agent_start", { systemPromptOptions: options });
     expect(options.sections["bell-labs"]).toStartWith("# Linus Torvalds");
+    expect(watches[0].args).toEqual(["watch", "--home", home]);
 
     const events = [{ id: "e1", lane: "api-264", status: "waiting-merge: https://github.com/o/r/pull/7" }];
     watches[0].done(events);
@@ -156,19 +159,22 @@ describe("the bell-labs Pi extension", () => {
     expect(notes).toEqual(["Bell Labs watcher stopped: spawn bun ENOENT. Run bell-labs watch by hand."]);
   });
 
-  test("Dijkstra gets its next pass 5 minutes after a pass ends, unless a message comes first", () => {
+  test("Dijkstra gets its next pass when its watcher ends, unless a message comes first", () => {
     Object.assign(process.env, { BELL_LABS_ROLE: "dijkstra", BELL_LABS_HOME: home, BELL_LABS_ID: "dijkstra-1" });
     const { pi, sent, emit } = fakePi();
     registerBellLabs(pi, opts);
     emit("session_start", {}, ctx(home));
+    expect(watches).toEqual([]);
     emit("agent_start");
     emit("agent_settled", {}, ctx(home));
-    expect(timers.map((t) => t.ms)).toEqual([PASS_INTERVAL_MS]);
+    expect(watches.map((w) => w.args)).toEqual([["dijkstra-watch", "dijkstra-1", "--home", home]]);
     emit("agent_start");
-    expect(timers[0].cancelled).toBe(true);
+    expect(watches[0].stopped).toBe(true);
     emit("agent_settled", {}, ctx(home));
-    timers[1].fn();
-    expect(sent).toEqual([{ text: "Start your next pass.", options: undefined }]);
+    const reasons = ["api-264: waiting-verify: https://github.com/o/r/pull/7"];
+    watches[1].done(reasons);
+    expect(sent).toEqual([{ text: passMessage(reasons), options: undefined }]);
+    expect(timers).toEqual([]);
   });
 
   test("a Ken records its context use, and its bash calls obey the deny rules", () => {
@@ -193,6 +199,28 @@ describe("the bell-labs Pi extension", () => {
     expect(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } })?.[0]).toMatchObject({ block: true });
   });
 
+  test("a session cancels automatic compaction, and keeps /compact", () => {
+    Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264" });
+    const { pi, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    emit("session_start", {}, ctx(home));
+    expect(emit("session_before_compact", { reason: "threshold" })).toEqual([{ cancel: true }]);
+    expect(emit("session_before_compact", { reason: "overflow" })).toEqual([{ cancel: true }]);
+    expect(emit("session_before_compact", { reason: "manual" })).toEqual([undefined]);
+  });
+
+  test("a Pi outside a session, and a subagent child, keep automatic compaction", () => {
+    const outside = fakePi();
+    registerBellLabs(outside.pi, opts);
+    outside.emit("session_start", {}, ctx(home));
+    expect(outside.emit("session_before_compact", { reason: "threshold" })).toEqual([undefined]);
+    Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264", PI_SUBAGENT_CHILD: "1" });
+    const child = fakePi();
+    registerBellLabs(child.pi, opts);
+    child.emit("session_start", {}, ctx(home));
+    expect(child.emit("session_before_compact", { reason: "threshold" })).toEqual([undefined]);
+  });
+
   test("pi -p in the environment of a session gets the deny rules, but records no context and starts no watcher", () => {
     mkdirSync(join(home, ".bell-labs"));
     Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264" });
@@ -203,6 +231,7 @@ describe("the bell-labs Pi extension", () => {
     emit("agent_settled", {}, ctx(home, false));
     expect(() => readFileSync(join(home, ".bell-labs", "context", "api-264"))).toThrow("ENOENT");
     expect(timers).toEqual([]);
+    expect(watches).toEqual([]);
     expect(emit("tool_call", { toolName: "bash", input: { command: "gh pr merge 1 --admin" } })?.[0]).toMatchObject({ block: true });
   });
 });

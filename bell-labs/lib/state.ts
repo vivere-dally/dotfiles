@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -48,11 +48,23 @@ export const withLock = <T>(file: string, fn: () => T): T => {
 // Only this CLI writes these files, under withLock, thus they hold the shape that the caller stored.
 export const readJson = <T>(file: string, fallback: T): T => (existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as T) : fallback);
 
-export const writeJson = (file: string, value: unknown): void => {
+/** Replaces the file whole: a reader that opens it at the same time gets the old file or the new one, never a part. */
+export const writeFileAtomic = (file: string, text: string, mode?: number): void => {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+  writeFileSync(tmp, text);
+  if (mode !== undefined) chmodSync(tmp, mode);
   renameSync(tmp, file);
+};
+
+export const writeJson = (file: string, value: unknown): void => writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
+
+/** Adds `pattern` to the local excludes of a clone, unless git ignores `path` already. */
+export const excludeLocally = (clone: string, path: string, pattern: string): void => {
+  if (git(clone, "check-ignore", "-q", path).ok) return;
+  const exclude = join(clone, ".git", "info", "exclude");
+  const body = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+  writeFileSync(exclude, `${body}${body.endsWith("\n") || body === "" ? "" : "\n"}${pattern}\n`);
 };
 
 export const update = <T>(file: string, fallback: T, change: (value: T) => void): T =>

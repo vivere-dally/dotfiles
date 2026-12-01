@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { git, readJson, writeJson, type Paths } from "./state.ts";
+import { excludeLocally, readJson, writeJson, type Paths } from "./state.ts";
 
 export const sharedMemoryDir = (paths: Paths, repo: string): string => join(paths.state, "memory", repo);
 
@@ -15,11 +15,7 @@ export const linkMemory = (clonePath: string, dir: string): void => {
   const value = readJson<Record<string, unknown>>(settings, {});
   value.autoMemoryDirectory = dir;
   writeJson(settings, value);
-  if (!git(clonePath, "check-ignore", "-q", ".claude/settings.local.json").ok) {
-    const exclude = join(clonePath, ".git", "info", "exclude");
-    const body = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
-    writeFileSync(exclude, `${body}${body.endsWith("\n") || body === "" ? "" : "\n"}.claude/settings.local.json\n`);
-  }
+  excludeLocally(clonePath, ".claude/settings.local.json", ".claude/settings.local.json");
 };
 
 const frontmatterField = (text: string, field: string): string | undefined => {

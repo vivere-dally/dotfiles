@@ -4,7 +4,7 @@
  *
  * - Linus (a Pi that starts in a folder with `.bell-labs/`): the start text in the
  *   system prompt, and the watcher, whose events arrive as a message.
- * - Dijkstra: a message that starts the next pass 5 minutes after a pass ends.
+ * - Dijkstra: the watcher of its lanes, whose end starts the next pass as a message.
  * - Each session: the context use in `context/<id>`, and the deny rules.
  */
 
@@ -35,13 +35,12 @@ export type Pi = {
 export type BellLabsOpts = {
   /** Runs `bell-labs <args>` and returns its standard output. */
   cli: (args: string[]) => string;
-  /** Runs `bell-labs watch` and calls back with its events, or with the error. Returns a stop function. */
-  watch: (home: string, done: (events: LaneEvent[]) => void, failed: (error: Error) => void) => () => void;
+  /** Runs `bell-labs <args>` (a watcher) and calls back with its JSON output, or with the error. Returns a stop function. */
+  watch: <T>(args: string[], done: (result: T) => void, failed: (error: Error) => void) => () => void;
   setTimer: (fn: () => void, ms: number) => () => void;
   denyRules: () => string[];
 };
 
-export const PASS_INTERVAL_MS = 5 * 60 * 1000;
 /** A watcher that returns the same unacknowledged events waits this long before it runs again. */
 export const UNCHANGED_RETRY_MS = 60 * 1000;
 
@@ -57,9 +56,9 @@ export const DEFAULT_BELL_LABS_OPTS: BellLabsOpts = {
     if (r.status !== 0) throw new Error(`bell-labs ${args[0]}: ${r.stderr || r.error?.message || "failed"}`);
     return r.stdout;
   },
-  watch: (home, done, failed) => {
+  watch: <T>(args: string[], done: (result: T) => void, failed: (error: Error) => void) => {
     const [bun, script] = CLI();
-    const child = spawn(bun, [script, "watch", "--home", home], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(bun, [script, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     child.stdout.on("data", (chunk) => (out += chunk));
@@ -67,8 +66,9 @@ export const DEFAULT_BELL_LABS_OPTS: BellLabsOpts = {
     // Without this handler, a spawn error stops the whole Pi process.
     child.on("error", failed);
     child.on("close", (code, signal) => {
-      if (code === 0) done(JSON.parse(out || "[]") as LaneEvent[]);
-      else if (!signal) failed(new Error(err.trim() || `bell-labs watch exited with ${code}`));
+      // The CLI is the only writer of this output, and each watcher prints the JSON of its result.
+      if (code === 0) done(JSON.parse(out || "[]") as T);
+      else if (!signal) failed(new Error(err.trim() || `bell-labs ${args[0]} exited with ${code}`));
     });
     return () => child.kill();
   },
@@ -108,6 +108,8 @@ export const deniedBy = (command: string, matchers: { rule: string; re: RegExp }
   return matchers.find((m) => parts.some((part) => m.re.test(part)))?.rule;
 };
 
+export const passMessage = (reasons: string[]): string => ["Start your next pass. The watcher says:", ...reasons.map((r) => `- ${r}`)].join("\n");
+
 export const eventsMessage = (events: LaneEvent[]): string =>
   [
     "Bell Labs events:",
@@ -133,13 +135,14 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
 
   let notify: (message: string) => void = () => {};
 
+  const failed = (command: string) => (error: Error) => {
+    stopWatch = undefined;
+    notify(`Bell Labs watcher stopped: ${error.message}. Run bell-labs ${command} by hand.`);
+  };
+
   const runWatch = () => {
     if (!session) return;
-    const failed = (error: Error) => {
-      stopWatch = undefined;
-      notify(`Bell Labs watcher stopped: ${error.message}. Run bell-labs watch by hand.`);
-    };
-    stopWatch = opts.watch(session.home, (events) => {
+    stopWatch = opts.watch<LaneEvent[]>(["watch", "--home", session.home], (events) => {
       stopWatch = undefined;
       const key = events.map((e) => e.id).join(" ");
       if (events.length && key !== lastDelivered) {
@@ -150,7 +153,15 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
         // Linus did not acknowledge these events yet. A second message would repeat them.
         cancelTimer = opts.setTimer(runWatch, UNCHANGED_RETRY_MS);
       }
-    }, failed);
+    }, failed("watch"));
+  };
+
+  const runPassWatch = () => {
+    if (!session) return;
+    stopWatch = opts.watch<string[]>(["dijkstra-watch", session.id, "--home", session.home], (reasons) => {
+      stopWatch = undefined;
+      if (!busy) send(passMessage(reasons));
+    }, failed(`dijkstra-watch ${session.id}`));
   };
 
   const recordContext = (ctx: Context) => {
@@ -192,7 +203,11 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
 
   pi.on("agent_start", () => {
     busy = true;
-    if (interactive && session?.role === "dijkstra") cancelTimer?.();
+    // A message came before the watcher ended: the pass that it starts replaces the watcher.
+    if (interactive && session?.role === "dijkstra") {
+      stopWatch?.();
+      stopWatch = undefined;
+    }
   });
 
   pi.on("turn_end", (_event: never, ctx: Context) => recordContext(ctx));
@@ -201,8 +216,7 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
     busy = false;
     recordContext(ctx);
     if (!interactive) return;
-    const halted = () => existsSync(join(session?.home ?? "", ".bell-labs", "halt"));
-    if (session?.role === "dijkstra") cancelTimer = opts.setTimer(() => !busy && !halted() && send("Start your next pass."), PASS_INTERVAL_MS);
+    if (session?.role === "dijkstra" && !stopWatch) runPassWatch();
     if (session?.role === "linus" && restartWatch && !stopWatch) {
       restartWatch = false;
       runWatch();
@@ -215,6 +229,12 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
     const rule = deniedBy(call.input.command, matchers);
     return rule ? { block: true, reason: `Bell Labs denies this command (${rule})` } : undefined;
   });
+
+  // A session restarts from its files at 80% of its context, and a summary would hide that
+  // point. `/compact` of the user stays.
+  pi.on("session_before_compact", (event: never) =>
+    interactive && (event as { reason: string }).reason !== "manual" ? { cancel: true } : undefined,
+  );
 
   pi.on("session_shutdown", () => {
     stopWatch?.();

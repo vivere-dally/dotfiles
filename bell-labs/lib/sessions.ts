@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { FINDING_FORMAT } from "./review.ts";
-import { readJson, run, update, writeJson, type Paths, type Result } from "./state.ts";
+import { readJson, run, update, writeFileAtomic, writeJson, type Paths, type Result } from "./state.ts";
 
 export type Role = "linus" | "dijkstra" | "ken";
 export type Harness = "claude" | "pi";
@@ -53,7 +53,8 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
   claude: {
     agent_tool: "the Agent tool",
     opsx: "An `opsx:<name>` step is the `/opsx:<name>` command of the repo.",
-    next_pass: "When the pass is complete, start `sleep 300` as a background task. Its end starts your next pass.",
+    next_pass:
+      "When the pass is complete, start `bell-labs dijkstra-watch $BELL_LABS_ID` as a background task. It ends when a lane needs you, or when its longest wait runs out, and its end starts your next pass with the reasons.",
     watch_start: 'If no `bell-labs watch` task runs in this session, start it as a background task (section "Events").',
     watch: "`bell-labs watch` waits for a lane state that needs you, prints the pending events, and stops. Run it as a background task, so that its end starts your next turn. Then:",
     watch_again: "Start `bell-labs watch` again.",
@@ -62,7 +63,8 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
   pi: {
     agent_tool: "the `subagent` tool",
     opsx: "An `opsx:<name>` step is an OpenSpec skill of the repo, and Pi does not load it. Read the `SKILL.md` of the matching `openspec-*` skill (for example `.claude/skills/openspec-explore/`, `openspec-ff-change/`, `openspec-sync-specs/`, `openspec-archive-change/`), and obey it.",
-    next_pass: "When the pass is complete, stop. The `bell-labs` extension starts your next pass after 5 minutes.",
+    next_pass:
+      "When the pass is complete, stop. The `bell-labs` extension runs `bell-labs dijkstra-watch`, and starts your next pass with the reasons when a lane needs you, or when the longest wait runs out.",
     watch_start: "The `bell-labs` extension runs `bell-labs watch` for you, and sends you the pending events as a message.",
     watch: "The `bell-labs` extension runs `bell-labs watch`, and sends you the pending events as a message. Then:",
     watch_again: "The extension starts the watcher again when your turn ends.",
@@ -83,8 +85,8 @@ export const renderPrompt = (text: string, harness: Harness): string =>
  */
 export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness): string => {
   const file = join(paths.state, "prompts", `${role}-${harness}.md`);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${renderPrompt(readFileSync(ROLE_PROMPTS[role], "utf8").trim(), harness)}\n\n${readFileSync(PROTOCOL, "utf8").trim()}\n`);
+  // Another spawn can write the file while a session of the same role reads it at its start.
+  writeFileAtomic(file, `${renderPrompt(readFileSync(ROLE_PROMPTS[role], "utf8").trim(), harness)}\n\n${readFileSync(PROTOCOL, "utf8").trim()}\n`);
   return file;
 };
 
@@ -98,6 +100,7 @@ const LIVE_BELL_LABS = "$HOME/dotfiles/bell-labs";
 type ClaudeSettings = {
   env?: Record<string, string>;
   statusLine?: unknown;
+  autoCompactEnabled?: boolean;
   permissions?: { deny?: string[]; [key: string]: unknown };
   hooks?: Record<string, { matcher?: string; hooks: { type: string; command: string }[] }[]>;
   [key: string]: unknown;
@@ -116,6 +119,7 @@ export const writeLinusSettings = (paths: Paths): string => {
   const id = `linus-${basename(paths.home)}`;
   settings.env = { ...settings.env, ...sessionEnv(paths, "linus", id) };
   settings.statusLine = session.statusLine;
+  settings.autoCompactEnabled = session.autoCompactEnabled;
   settings.permissions = {
     ...settings.permissions,
     deny: [...new Set([...(settings.permissions?.deny ?? []), ...(session.permissions?.deny ?? [])])],
@@ -178,7 +182,7 @@ export const piArgs = (a: AgentArgs, systemPrompt: string): string[] => [
 const harnessEnv = (paths: Paths, harness: Harness): Record<string, string> =>
   harness === "pi" ? { PI_GATE_MODE: "unattended", PI_GATE_WRITE_ROOTS: paths.state } : {};
 
-const paneState = (target: string, opts: SessionOpts): { exists: boolean; dead: boolean; command: string } => {
+export const paneState = (target: string, opts: SessionOpts): { exists: boolean; dead: boolean; command: string } => {
   const r = opts.tmux(["display-message", "-p", "-t", target, "#{pane_dead} #{pane_current_command}"]);
   if (!r.ok) return { exists: false, dead: true, command: "" };
   const [dead, ...command] = r.out.split(" ");
@@ -281,7 +285,7 @@ export const isHalted = (paths: Paths): boolean => existsSync(haltFile(paths));
 const HALT_MESSAGE: Record<Role, string> = {
   linus: "",
   ken: "Bell Labs halts. Finish the step that runs now, write your handover into the report, set the status to `parked: halted by the user`, and stop.",
-  dijkstra: "Bell Labs halts. Take no action on your lanes, and start no next pass.",
+  dijkstra: "Bell Labs halts. Take no action on your lanes. The watcher starts your next pass when Bell Labs resumes.",
 };
 
 /** Stops the work at a clean state: each Ken parks itself, and each Dijkstra stops its passes. */

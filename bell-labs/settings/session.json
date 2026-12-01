@@ -11,6 +11,7 @@
       "Bash(gh pr merge *--admin*)"
     ]
   },
+  "autoCompactEnabled": false,
   "statusLine": {
     "type": "command",
     "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/statusline.ts\""

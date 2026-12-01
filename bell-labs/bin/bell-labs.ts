@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { join } from "node:path";
 import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
-import { ack, pending, watch } from "../lib/events.ts";
+import { ack, dijkstraWatch, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
 import { halt, type Harness, HARNESSES, kill, PROTOCOL, peek, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
@@ -34,6 +34,8 @@ const USAGE = `Usage: bell-labs <command>
   sessions                               Show each session and its state, as a Markdown table
   watch [--timeout <seconds>]            Wait for a lane event for Linus, then print the pending events
   events ack <id>... | --all             Acknowledge events
+  dijkstra-watch <id>                    Wait until a lane of the Dijkstra <id> needs it, or until its longest wait
+                                         runs out, then print the reasons. Its end starts the next pass
   pi-agents                              Write the Pi files of the subagents from their Claude Code files
   review theo --issue <issue> [--base <branch>]
                                          Run Theo on GLM through Pi for the branch in the current folder
@@ -62,7 +64,7 @@ const main = (argv: string[]): unknown => {
     if (!value) throw new Error(`missing ${what}\n\n${USAGE}`);
     return value;
   };
-  const command = ["start", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "help", "pi-agents", "land", "revert", "halt", "kill", "resume"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  const command = ["start", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "land", "revert", "halt", "kill", "resume"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
   const harness = (flag(argv, "--harness") ?? "claude") as Harness;
   if (!HARNESSES.includes(harness)) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harness}`);
   switch (command) {
@@ -146,6 +148,8 @@ const main = (argv: string[]): unknown => {
       const timeout = flag(argv, "--timeout");
       return watch(paths, { pollMs: 2000, timeoutMs: timeout ? Number(timeout) * 1000 : undefined, sleep: Bun.sleepSync });
     }
+    case "dijkstra-watch":
+      return dijkstraWatch(paths, need(action, "<id>"));
     case "events ack":
       return { acknowledged: ack(paths, argv.includes("--all") ? pending(paths).map((e) => e.id) : args.slice(2)) };
     default:

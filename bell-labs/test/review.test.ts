@@ -312,7 +312,7 @@ describe("halt and kill", () => {
     expect(halt(paths, o)).toEqual({ steered: ["api-264", "dijkstra-1"], failed: [] });
     Bun.sleepSync(300);
     expect(peek(paths, "api-264", 20, o)).toContain("parked: halted by the user");
-    expect(peek(paths, "dijkstra-1", 20, o)).toContain("start no next pass");
+    expect(peek(paths, "dijkstra-1", 20, o)).toContain("starts your next pass when Bell Labs resumes");
     expect(isHalted(paths)).toBe(true);
     expect(() => spawn(paths, { role: "ken", id: "api-265", harness: "claude", cwd: root }, o)).toThrow("Bell Labs is halted. Run bell-labs resume first");
     expect(resume(paths)).toEqual({ resumed: true });

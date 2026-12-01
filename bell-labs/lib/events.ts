@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { registeredSessions } from "./sessions.ts";
+import { DEFAULT_SESSION_OPTS, isHalted, paneState, registeredSessions, type SessionOpts } from "./sessions.ts";
 import { readJson, withLock, writeJson, type Paths } from "./state.ts";
 
 /** The status kinds that need Linus. `working:`, `waiting-ci:`, and `waiting-verify:` belong to Dijkstra. */
@@ -13,22 +13,31 @@ export type LaneEvent = { id: string; lane: string; status: string };
 
 const eventsDir = (paths: Paths) => join(paths.state, "events");
 
+const statusFile = (paths: Paths, lane: string) => join(paths.state, "lanes", lane, "status");
+const readStatus = (file: string): string => readFileSync(file, "utf8").split("\n")[0].trim();
+
 const statusLines = (paths: Paths): Record<string, string> => {
   const lanes = join(paths.state, "lanes");
   if (!existsSync(lanes)) return {};
   const lines: Record<string, string> = {};
   for (const lane of readdirSync(lanes)) {
-    const file = join(lanes, lane, "status");
-    if (existsSync(file)) lines[lane] = readFileSync(file, "utf8").split("\n")[0].trim();
+    const file = statusFile(paths, lane);
+    if (existsSync(file)) lines[lane] = readStatus(file);
   }
   return lines;
+};
+
+/** The context use of a session, in percent, from its status line or its Pi extension. */
+const contextOf = (paths: Paths, id: string): number | undefined => {
+  const file = join(paths.state, "context", id);
+  return existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : undefined;
 };
 
 const dijkstraContexts = (paths: Paths): Record<string, number> => {
   const used: Record<string, number> = {};
   for (const s of registeredSessions(paths)) {
-    const file = join(paths.state, "context", s.id);
-    if (s.role === "dijkstra" && existsSync(file)) used[s.id] = Number(readFileSync(file, "utf8").trim());
+    const percent = contextOf(paths, s.id);
+    if (s.role === "dijkstra" && percent !== undefined) used[s.id] = percent;
   }
   return used;
 };
@@ -87,6 +96,89 @@ export const watch = (paths: Paths, opts: { pollMs: number; timeoutMs?: number; 
     scan(paths);
     const events = pending(paths);
     if (events.length || (opts.timeoutMs !== undefined && waited >= opts.timeoutMs)) return events;
+    opts.sleep(opts.pollMs);
+  }
+};
+
+/**
+ * The longest wait between two passes of a Dijkstra, in seconds. A working lane needs the
+ * stall check. A lane that waits needs only a look now and then. With no lane that works or
+ * waits, the wait is 30 minutes: a Dijkstra with an empty list then stops.
+ */
+export const DIJKSTRA_WAIT_S = { working: 300, waiting: 900, idle: 1800 };
+type WaitTier = keyof typeof DIJKSTRA_WAIT_S;
+const WAIT_KINDS = new Set(["waiting-ci", "waiting-user", "waiting-verify", "waiting-merge", "needs-decision"]);
+
+type LaneLook = { status: string; written: number; pane: "runs" | "down" | "none"; context: number };
+type DijkstraLook = { lanes: string[]; look: Record<string, LaneLook> };
+
+export type DijkstraWatchOpts = { pollMs: number; sleep: (ms: number) => void; waitMs: Record<WaitTier, number>; session: SessionOpts };
+export const DEFAULT_DIJKSTRA_WATCH_OPTS: DijkstraWatchOpts = {
+  pollMs: 2000,
+  sleep: Bun.sleepSync,
+  waitMs: { working: DIJKSTRA_WAIT_S.working * 1000, waiting: DIJKSTRA_WAIT_S.waiting * 1000, idle: DIJKSTRA_WAIT_S.idle * 1000 },
+  session: DEFAULT_SESSION_OPTS,
+};
+
+const lookAt = (paths: Paths, id: string, opts: SessionOpts): DijkstraLook => {
+  const list = join(paths.state, "dijkstra", id, "lanes");
+  const lanes = existsSync(list) ? readFileSync(list, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
+  const sessions = registeredSessions(paths);
+  const look: Record<string, LaneLook> = {};
+  for (const lane of lanes) {
+    const file = statusFile(paths, lane);
+    const record = sessions.find((s) => s.id === lane);
+    const pane = record && paneState(record.target, opts);
+    look[lane] = {
+      status: existsSync(file) ? readStatus(file) : "",
+      written: existsSync(file) ? statSync(file).mtimeMs : 0,
+      pane: !pane ? "none" : pane.exists && !pane.dead ? "runs" : "down",
+      context: contextOf(paths, lane) ?? 0,
+    };
+  }
+  return { lanes, look };
+};
+
+const tierOf = (now: DijkstraLook): WaitTier => {
+  const kinds = Object.values(now.look).map((l) => l.status.split(":")[0]);
+  if (kinds.some((k) => !WAIT_KINDS.has(k) && k !== "parked" && k !== "done")) return "working";
+  return kinds.some((k) => WAIT_KINDS.has(k)) ? "waiting" : "idle";
+};
+
+/** What needs the Dijkstra now: a proof that Ken wrote again, a pane that stopped, a context that reached 80%. */
+const needs = (before: DijkstraLook, now: DijkstraLook): string[] => {
+  const reasons = before.lanes.join("\n") === now.lanes.join("\n") ? [] : ["your lane list changed"];
+  for (const lane of now.lanes) {
+    const was = before.look[lane];
+    const is = now.look[lane];
+    if (is.status.startsWith("waiting-verify:") && (was?.status !== is.status || was?.written !== is.written)) reasons.push(`${lane}: ${is.status}`);
+    if (was?.pane === "runs" && is.pane === "down") reasons.push(`${lane}: the pane stopped`);
+    if ((was?.context ?? 0) < RESTART_PERCENT && is.context >= RESTART_PERCENT) reasons.push(`${lane}: context ${is.context}%`);
+  }
+  return reasons;
+};
+
+/**
+ * Waits until a lane of the Dijkstra `id` needs it, or until the longest wait of its lanes
+ * runs out, and gives the reasons. The look at the end of each wait is kept, thus a change
+ * during the pass ends the next wait at once. While Bell Labs is halted, it waits for the resume.
+ */
+export const dijkstraWatch = (paths: Paths, id: string, opts: DijkstraWatchOpts = DEFAULT_DIJKSTRA_WATCH_OPTS): string[] => {
+  const seenFile = join(paths.state, "dijkstra", id, "watch.json");
+  const before = readJson<DijkstraLook | null>(seenFile, null) ?? lookAt(paths, id, opts.session);
+  let halted = false;
+  for (let waited = 0; ; waited += opts.pollMs) {
+    if (isHalted(paths)) halted = true;
+    else {
+      const now = lookAt(paths, id, opts.session);
+      const reasons = halted ? ["Bell Labs resumed"] : needs(before, now);
+      const limit = opts.waitMs[tierOf(now)];
+      if (reasons.length === 0 && waited >= limit) reasons.push(`no lane needed you for ${Math.round(limit / 1000)} s`);
+      if (reasons.length) {
+        writeJson(seenFile, now);
+        return reasons;
+      }
+    }
     opts.sleep(opts.pollMs);
   }
 };

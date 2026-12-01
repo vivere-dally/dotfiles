@@ -18,8 +18,9 @@ BACKUP="$HOME/.dotfiles-backup/$(date +%Y%m%d-%H%M%S)"
 # Stow folds a target dir that doesn't exist yet into one symlink. For ~/.claude
 # that would route Claude Code's runtime state (sessions, history, the
 # claude.ai-synced skills under skills/synced) into the repo, so it must be a
-# real dir before stow runs.
-mkdir -p "$HOME/.claude/agents" "$HOME/.claude/skills"
+# real dir before stow runs. ~/.local/lib is the same: pip --user installs
+# into ~/.local/lib/python3.X, which would land in the repo.
+mkdir -p "$HOME/.claude/agents" "$HOME/.claude/skills" "$HOME/.local/lib"
 
 # Stow refuses to overwrite files it doesn't own, which is the normal state of
 # a machine whose ~/.claude predates this repo. Move whatever is in the way

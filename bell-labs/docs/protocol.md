@@ -5,7 +5,7 @@ Bell Labs runs many coding agents in parallel for one user. Each agent carries t
 | Agent | Job |
 | --- | --- |
 | Linus Torvalds | The partner of the user. Opens issues, starts lanes, lands PRs. Writes no product code. |
-| Edsger W. Dijkstra | Supervises a maximum of 7 lanes, with a pass every 5 minutes. |
+| Edsger W. Dijkstra | Supervises a maximum of 7 lanes. A watcher starts each pass when a lane needs it, and at least every 5 minutes while a lane works. |
 | Ken Thompson | Owns one lane: one issue, from the first read to a green, reviewed PR. |
 | D. Richard Hipp | Writes all tests, for Ken. |
 | Michael Stonebraker | Does all database work for Ken. A fresh Stonebraker reviews database diffs. |
@@ -24,7 +24,7 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | `lanes/<lane>/report.md` | Ken | Progress, attempts, decisions, proof, handover |
 | `lanes/<lane>/findings.md` | Ken | The findings ledger: a verdict for each reviewer, and a disposition for each finding (template below) |
 | `dijkstra/<id>/lanes` | Linus | The lanes of one Dijkstra, one per line |
-| `dijkstra/<id>/notes.md` | Dijkstra | The progress quantity of each lane, for each pass |
+| `dijkstra/<id>/notes.md` | Dijkstra | The progress quantity of each lane, with the time |
 | `PIPELINE.md` | Linus | One row for each work item: stage, next action, owner, `depends-on` |
 | `DIRECTIVES.md` | Linus | Each order of the user, verbatim, with its date |
 | `DECISIONS.md` | Linus | Each decision of the user, with its date |
@@ -51,7 +51,7 @@ A lane has one line in `lanes/<lane>/status`. Ken writes it again at each change
 | `parked: <reason>` | The lane stopped at a clean state. Linus restarts it or closes it. |
 | `done: <PR URL> merged` | The PR merged. |
 
-Progress is a named quantity that decreases: open tasks, failing tests, or open findings. A lane whose quantity does not decrease for 3 passes is stalled. The wait states are not stalls.
+Progress is a named quantity that decreases: open tasks, failing tests, or open findings. A lane whose quantity does not decrease for 15 minutes is stalled. The wait states are not stalls.
 
 ## The brief
 

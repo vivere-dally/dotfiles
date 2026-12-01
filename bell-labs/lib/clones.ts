@@ -1,7 +1,7 @@
-import { chmodSync, copyFileSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { linkMemory, sharedMemoryDir } from "./memory.ts";
-import { git, readJson, run, update, writeJson, type Paths, type Result } from "./state.ts";
+import { excludeLocally, git, readJson, run, update, writeFileAtomic, writeJson, type Paths, type Result } from "./state.ts";
 
 export const STARKS = ["eddard", "catelyn", "robb", "sansa", "arya", "bran", "rickon", "benjen", "lyanna", "brandon", "rickard", "cregan"];
 
@@ -102,10 +102,7 @@ export const setEnvKeys = (file: string, keys: Record<string, string>): void => 
     else if (lines[lines.length - 1] === "") lines.splice(lines.length - 1, 0, line);
     else lines.push(line);
   }
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, lines.join("\n"));
-  chmodSync(tmp, existed ? statSync(file).mode : 0o600);
-  renameSync(tmp, file);
+  writeFileAtomic(file, lines.join("\n"), existed ? statSync(file).mode : 0o600);
 };
 
 /** Removes the containers and volumes of the compose project of one slot, by the compose label, so no other project can match. */
@@ -166,6 +163,8 @@ const prepare = (paths: Paths, clone: Clone, opts: CloneOpts): { slot: number; b
   }
 
   rmSync(join(path, "tmp"), { recursive: true, force: true });
+  // The review files go into tmp/. A repo that does not ignore it would keep the clone from a release.
+  excludeLocally(path, "tmp/", "/tmp/");
   const fetched = git(path, "fetch", "--prune", "--quiet", "origin");
   if (!fetched.ok) throw new Error(`git fetch failed in ${name}: ${fetched.err}`);
   const branch = defaultBranch(path);
@@ -280,14 +279,24 @@ export const acquire = (paths: Paths, repo: string, lane: string, opts: CloneOpt
   }
 };
 
-/** Frees a clean clone. `force` frees the clone of an interrupted lane as it is; the next acquire saves its work. */
+/**
+ * Frees a clean clone. `force` frees the clone of an interrupted lane as it is; the next
+ * acquire saves its work. `whyNotFree` fetches without the lock, as in `pickClone`, thus
+ * the lock frees the lease only when it is still the lease that the check saw.
+ */
 export const release = (paths: Paths, name: string, lane?: string, force = false): void => {
-  update<CloneRegistry>(registryFile(paths), { clones: [] }, (reg) => {
-    const clone = reg.clones.find((c) => c.name === name);
+  const leaseOf = (clones: Clone[]): Clone => {
+    const clone = clones.find((c) => c.name === name);
     if (!clone) throw new Error(`no clone named ${name}`);
     if (lane && clone.lease?.lane !== lane) throw new Error(`${name} is not leased to lane ${lane}`);
-    const why = force ? undefined : whyNotFree(clone.path);
-    if (why) throw new Error(`${name} cannot be freed, because ${why}. Use --force for an interrupted lane`);
+    return clone;
+  };
+  const checked = leaseOf(readJson<CloneRegistry>(registryFile(paths), { clones: [] }).clones);
+  const why = force ? undefined : whyNotFree(checked.path);
+  if (why) throw new Error(`${name} cannot be freed, because ${why}. Use --force for an interrupted lane`);
+  update<CloneRegistry>(registryFile(paths), { clones: [] }, (reg) => {
+    const clone = leaseOf(reg.clones);
+    if (JSON.stringify(clone.lease) !== JSON.stringify(checked.lease)) throw new Error(`${name} changed its lease during the release. Run it again`);
     clone.lease = null;
   });
 };

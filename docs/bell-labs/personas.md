@@ -54,7 +54,7 @@
 
 ## Edsger W. Dijkstra
 
-**Role.** Owns a maximum of 7 lanes. Does a pass every 5 minutes, nudges stuck lanes, relays questions, makes sure that each `done:` claim has proof, and parks a lane with no progress.
+**Role.** Owns a maximum of 7 lanes, and does a pass when a lane needs it. Nudges stuck lanes, relays questions, makes sure that each `done:` claim has proof, and parks a lane with no progress.
 
 **Expertise**
 

@@ -1,9 +1,9 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ack, pending, scan, watch } from "../lib/events.ts";
-import { claudeArgs, DEFAULT_SESSION_OPTS, peek, piArgs, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings, writeSystemPrompt } from "../lib/sessions.ts";
+import { ack, dijkstraWatch, pending, scan, watch } from "../lib/events.ts";
+import { claudeArgs, DEFAULT_SESSION_OPTS, haltFile, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings, writeSystemPrompt } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
 
 const socket = `bell-labs-test-${process.pid}`;
@@ -71,7 +71,26 @@ describe("claude arguments", () => {
     expect(readFileSync(writeSystemPrompt(paths, "ken", "pi"), "utf8")).toContain("`.claude/skills/openspec-explore/`");
     const pi = readFileSync(writeSystemPrompt(paths, "dijkstra", "pi"), "utf8");
     expect(pi).toStartWith("# Edsger W. Dijkstra\n");
-    expect(pi).toContain("The `bell-labs` extension starts your next pass after 5 minutes.");
+    expect(pi).toContain("The `bell-labs` extension runs `bell-labs dijkstra-watch`");
+  });
+
+  test("a new system prompt file replaces the old file whole, so a session that reads it at its start never gets a part", () => {
+    const file = writeSystemPrompt(paths, "ken", "claude");
+    writeFileSync(file, "old prompt\n");
+    const fd = openSync(file, "r");
+    try {
+      writeSystemPrompt(paths, "ken", "claude");
+      expect(readFileSync(fd, "utf8")).toBe("old prompt\n");
+    } finally {
+      closeSync(fd);
+    }
+    expect(readFileSync(file, "utf8")).toStartWith("# Ken Thompson\n");
+  });
+
+  test("each session starts with auto-compaction off, so that the restart at 80% comes first", () => {
+    expect(JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")).autoCompactEnabled).toBe(false);
+    writeLinusSettings(paths);
+    expect(JSON.parse(readFileSync(join(paths.home, ".claude", "settings.json"), "utf8")).autoCompactEnabled).toBe(false);
   });
 });
 
@@ -217,11 +236,19 @@ describe("steer, peek, and teardown", () => {
   });
 });
 
+const status = (lane: string, line: string): string => {
+  const file = join(paths.state, "lanes", lane, "status");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${line}\n`);
+  return file;
+};
+
+const context = (id: string, used: number) => {
+  mkdirSync(join(paths.state, "context"), { recursive: true });
+  writeFileSync(join(paths.state, "context", id), `${used}\n`);
+};
+
 describe("events", () => {
-  const status = (lane: string, line: string) => {
-    mkdirSync(join(paths.state, "lanes", lane), { recursive: true });
-    writeFileSync(join(paths.state, "lanes", lane, "status"), `${line}\n`);
-  };
 
   test("a status that needs Linus becomes an event, a working status does not", () => {
     status("api-264", "working: tests next: open the PR");
@@ -251,10 +278,6 @@ describe("events", () => {
 
   test("a Dijkstra at 80% of its context wakes Linus one time, and again after a restart", () => {
     writeFileSync(join(paths.state, "sessions.json"), JSON.stringify({ sessions: [{ id: "dijkstra-1", role: "dijkstra", target: "@1", cwd: paths.home, spawnedAt: "" }, { id: "api-264", role: "ken", target: "@2", cwd: paths.home, spawnedAt: "" }] }));
-    const context = (id: string, used: number) => {
-      mkdirSync(join(paths.state, "context"), { recursive: true });
-      writeFileSync(join(paths.state, "context", id), `${used}\n`);
-    };
     context("dijkstra-1", 79);
     context("api-264", 95);
     scan(paths, new Date("2026-11-30T10:00:00Z"));
@@ -287,5 +310,76 @@ describe("events", () => {
     });
     expect(r.stdout.toString().trim()).toBe("ken api-264 · Opus · ctx 82%");
     expect(readFileSync(join(paths.state, "context", "api-264"), "utf8")).toBe("82\n");
+  });
+});
+
+describe("the watcher of a Dijkstra", () => {
+  const lanes = (...ids: string[]) => {
+    mkdirSync(join(paths.state, "dijkstra", "dijkstra-1"), { recursive: true });
+    writeFileSync(join(paths.state, "dijkstra", "dijkstra-1", "lanes"), ids.map((id) => `${id}\n`).join(""));
+  };
+
+  // Each sleep counts one poll of 1 s, thus a wait takes no real time.
+  const passWatch = (session: SessionOpts = { ...DEFAULT_SESSION_OPTS, tmux }, onPoll: (poll: number) => void = () => {}) => {
+    let polls = 0;
+    const reasons = dijkstraWatch(paths, "dijkstra-1", {
+      pollMs: 1000,
+      sleep: () => onPoll(++polls),
+      waitMs: { working: 3000, waiting: 9000, idle: 18000 },
+      session,
+    });
+    return { reasons, polls };
+  };
+
+  test("a working lane gets the short wait, a lane that waits a longer one, and an empty list the longest", () => {
+    lanes("api-264");
+    status("api-264", "working: tests next: open the PR");
+    expect(passWatch()).toEqual({ reasons: ["no lane needed you for 3 s"], polls: 3 });
+    status("api-264", "waiting-ci: https://github.com/o/r/actions/runs/1");
+    expect(passWatch()).toEqual({ reasons: ["no lane needed you for 9 s"], polls: 9 });
+    lanes();
+    expect(passWatch()).toEqual({ reasons: ["your lane list changed"], polls: 0 });
+    expect(passWatch()).toEqual({ reasons: ["no lane needed you for 18 s"], polls: 18 });
+  });
+
+  test("a proof that Ken writes, also the same line again, ends the wait at once", () => {
+    lanes("api-264");
+    status("api-264", "working: tests next: open the PR");
+    passWatch();
+    const proof = "waiting-verify: https://github.com/o/r/pull/7";
+    const file = status("api-264", proof);
+    expect(passWatch()).toEqual({ reasons: [`api-264: ${proof}`], polls: 0 });
+    expect(passWatch().reasons).toEqual(["no lane needed you for 9 s"]);
+    status("api-264", proof);
+    utimesSync(file, new Date("2030-01-01T00:00:00Z"), new Date("2030-01-01T00:00:00Z"));
+    expect(passWatch()).toEqual({ reasons: [`api-264: ${proof}`], polls: 0 });
+  });
+
+  test("a pane that stops ends the wait", () => {
+    const claude = fakeClaude("claude-ok", "exec sleep 300");
+    const o = opts(claude, (cmd) => cmd === "sleep");
+    const ken = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, o);
+    lanes("api-264");
+    status("api-264", "working: tests next: open the PR");
+    expect(passWatch(o).polls).toBe(3);
+    tmux(["kill-window", "-t", ken.target]);
+    expect(passWatch(o)).toEqual({ reasons: ["api-264: the pane stopped"], polls: 0 });
+  });
+
+  test("a lane at 80% of its context ends the wait one time", () => {
+    lanes("api-264");
+    status("api-264", "working: tests next: open the PR");
+    context("api-264", 79);
+    passWatch();
+    context("api-264", 83);
+    expect(passWatch()).toEqual({ reasons: ["api-264: context 83%"], polls: 0 });
+    expect(passWatch().reasons).toEqual(["no lane needed you for 3 s"]);
+  });
+
+  test("while Bell Labs is halted, the wait ends only at the resume", () => {
+    lanes("api-264");
+    status("api-264", "working: tests next: open the PR");
+    writeFileSync(haltFile(paths), "halted\n");
+    expect(passWatch(undefined, (poll) => poll === 20 && resume(paths))).toEqual({ reasons: ["Bell Labs resumed"], polls: 20 });
   });
 });

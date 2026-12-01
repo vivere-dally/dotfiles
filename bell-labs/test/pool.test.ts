@@ -60,6 +60,25 @@ beforeEach(() => {
 
 const envOf = (path: string) => readFileSync(join(path, ".env"), "utf8");
 
+/** Runs `script` each time a git command in `clone` updates a ref, for example in the fetch of whyNotFree. */
+const onRefUpdate = (clone: string, script: string) => {
+  const hook = join(clone, ".git", "hooks", "reference-transaction");
+  writeFileSync(hook, `#!/bin/sh\n${script}\n`);
+  chmodSync(hook, 0o755);
+};
+
+const pushNextCommit = () => {
+  writeFileSync(join(fx.seed, "README.md"), "next\n");
+  sh(fx.seed, "commit", "--quiet", "-am", "Next");
+  sh(fx.seed, "push", "--quiet", "origin", "main");
+};
+
+const lockSeenBy = (clone: string): string => {
+  const seen = join(fx.root, "lock-seen");
+  onRefUpdate(clone, `test ! -d "${join(fx.paths.state, "clones.json.lock")}" || echo locked >> "${seen}"`);
+  return seen;
+};
+
 describe("clone acquire", () => {
   test("makes a new clone with its slot keys, its memory link, and a reset slot", () => {
     const got = acquire(fx.paths, "api", "api-264", fx.opts);
@@ -92,15 +111,10 @@ describe("clone acquire", () => {
   test("the fetch of a pick runs without the registry lock", () => {
     const first = acquire(fx.paths, "api", "api-264", fx.opts);
     release(fx.paths, first.clone, "api-264");
-    // A hook that fails while the lock exists: git runs it in the fetch of whyNotFree.
-    const hook = join(first.path, ".git", "hooks", "reference-transaction");
-    writeFileSync(hook, `#!/bin/sh\ntest ! -d "${join(fx.paths.state, "clones.json.lock")}" || { echo locked >> "${join(first.path, "..", "lock-seen")}"; }\n`);
-    chmodSync(hook, 0o755);
-    writeFileSync(join(fx.seed, "README.md"), "next\n");
-    sh(fx.seed, "commit", "--quiet", "-am", "Next");
-    sh(fx.seed, "push", "--quiet", "origin", "main");
+    const seen = lockSeenBy(first.path);
+    pushNextCommit();
     acquire(fx.paths, "api", "api-301", fx.opts);
-    expect(existsSync(join(first.path, "..", "lock-seen"))).toBe(false);
+    expect(existsSync(seen)).toBe(false);
   });
 
   test("a clone that another lane leased after the pick is not leased again, and the next pick takes a new clone", () => {
@@ -212,6 +226,39 @@ describe("clone release", () => {
   test("a lane can free only its own clone", () => {
     const got = acquire(fx.paths, "api", "api-264", fx.opts);
     expect(() => release(fx.paths, got.clone, "api-301")).toThrow("is not leased to lane api-301");
+  });
+
+  test("the fetch of a release runs without the registry lock", () => {
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    const seen = lockSeenBy(got.path);
+    pushNextCommit();
+    release(fx.paths, got.clone, "api-264");
+    expect(existsSync(seen)).toBe(false);
+    expect(list(fx.paths)[0].lease).toBeNull();
+  });
+
+  test("a lease that changes while the release fetches stays", () => {
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    const registry = join(fx.paths.state, "clones.json");
+    const changed = JSON.parse(readFileSync(registry, "utf8"));
+    changed.clones[0].lease = { lane: "api-301", since: "2030-01-01T00:00:00.000Z" };
+    const other = join(fx.root, "other-lease.json");
+    writeFileSync(other, JSON.stringify(changed));
+    onRefUpdate(got.path, `cp "${other}" "${registry}"`);
+    pushNextCommit();
+    expect(() => release(fx.paths, got.clone)).toThrow("api-eddard-stark changed its lease during the release");
+    expect(list(fx.paths)[0].lease?.lane).toBe("api-301");
+  });
+
+  test("the review files in tmp/ do not block the release, also in a repo that does not ignore tmp/", () => {
+    writeFileSync(join(fx.seed, ".gitignore"), ".env\n");
+    sh(fx.seed, "commit", "--quiet", "-am", "Stop ignoring tmp");
+    sh(fx.seed, "push", "--quiet", "origin", "main");
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    mkdirSync(join(got.path, "tmp"));
+    writeFileSync(join(got.path, "tmp", "review.diff"), "diff\n");
+    release(fx.paths, got.clone, "api-264");
+    expect(list(fx.paths)[0].lease).toBeNull();
   });
 });
 

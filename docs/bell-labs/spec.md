@@ -15,7 +15,7 @@ The persona names honor great engineers. Each agent works in the spirit of its n
 | Name | Job | Runtime | Started by |
 | --- | --- | --- | --- |
 | Linus Torvalds | The partner of the user for ideas, system design, and new work. Opens all GitHub issues. Starts lanes. Manages clones, slots, and memory. Owns the landing queue and merges. Writes no product code. | Long-lived Claude Code session in tmux | The user |
-| Edsger W. Dijkstra | Owns a maximum of 7 lanes. Does a pass every 5 minutes. Nudges stuck lanes, makes sure that each proof holds, parks a lane with no progress. | Long-lived Claude Code session in tmux | Linus |
+| Edsger W. Dijkstra | Owns a maximum of 7 lanes. Does a pass when a lane needs it, and at least every 5 minutes while a lane works. Nudges stuck lanes, makes sure that each proof holds, parks a lane with no progress. | Long-lived Claude Code session in tmux | Linus |
 | Ken Thompson | Owns one issue from the start to a green, reviewed PR. Writes the OpenSpec artifacts and the product code. | One Claude Code session in tmux for each issue, in its own clone | Linus |
 | D. Richard Hipp | The only agent that writes tests. | Subagent of Ken | Ken |
 | Michael Stonebraker | Does all database work (queries, migrations, schema). A fresh Stonebraker reviews each DB diff. | Subagent of Ken | Ken |
@@ -32,7 +32,7 @@ Rules:
 
 Dijkstra lifecycle:
 
-- Linus starts the first Dijkstra with the first lane, also for one lane. This keeps the 5-minute passes out of the context of Linus.
+- Linus starts the first Dijkstra with the first lane, also for one lane. This keeps the passes out of the context of Linus.
 - When all Dijkstras hold 7 lanes, Linus starts one more.
 - A Dijkstra with no lanes for 30 minutes stops.
 - Linus gives each new lane to the Dijkstra with the fewest lanes.
@@ -85,7 +85,7 @@ The status file holds one line:
 | `parked: <reason>` | Dijkstra or Linus stopped the lane. | Linus restarts it or tears it down |
 | `done: <proof>` | The PR merged. | Teardown |
 
-Dijkstra parks only a `working:` lane that makes no progress for 3 passes. Progress is a named quantity that must decrease, for example the failing tests, the open tasks, or the open findings. The wait states are not stuck. When a lane parks, its slot stack stops and the lane writes a handover in its report. The morning digest lists the parked lanes, and Linus restarts or tears down each one.
+Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Progress is a named quantity that must decrease, for example the failing tests, the open tasks, or the open findings. The wait states are not stuck. When a lane parks, its slot stack stops and the lane writes a handover in its report. The morning digest lists the parked lanes, and Linus restarts or tears down each one.
 
 ## 5. The flow of one issue
 
@@ -165,7 +165,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 3 passes. Progr
 - Only a lease blocks a clone. A clone that no lane holds can take a new lane, also when an interrupted lane left work in it. A clean clone comes first. Leftover uncommitted work goes into a stash, and Linus tells the user about it.
 - `bell-labs clone release` frees only a clean clone. A commit that a rebase merge wrote again on the default branch counts as saved (`git cherry`). `--force` frees the clone of an interrupted lane as it is.
 - When a clone takes a new lane, the old lane branches that are on the default branch are deleted.
-- Each time Linus starts a Ken in a clone, Linus deletes the `tmp/` folder of that clone.
+- Each time Linus starts a Ken in a clone, Linus deletes the `tmp/` folder of that clone. The review files go into `tmp/`, thus `bell-labs clone acquire` adds it to `.git/info/exclude` of a clone whose repo does not ignore it.
 - The user trusts the parent folder in Claude Code, thus a new clone shows no trust prompt.
 
 ### Slots
@@ -269,6 +269,8 @@ Other rules:
 ## 12. Supervision and restarts
 
 - The watcher (`bell-labs watch`) runs as a background task in the Linus session. It wakes only on `needs-decision:`, `waiting-user:`, `waiting-merge:`, `parked:`, and `done:`, and when a Dijkstra uses 80% of its context. The task stops at the first event, and its end starts a turn of Linus. Linus handles the events, acknowledges them, and starts the watcher again. Dijkstra can also send a message to Linus with `SendMessage`, which starts a turn of an idle session. The watcher writes each event to `events/` until Linus acknowledges it. No script types into the pane of Linus.
+- Dijkstra runs `bell-labs dijkstra-watch` as a background task in the same way, and its end starts the next pass. It stops at once when a lane needs Dijkstra: a new proof, a pane that stopped, a context at 80%, or a change of the lane list.
+- Else the Dijkstra watcher stops after the longest wait: 5 minutes while a lane works, 15 minutes while the lanes wait, and 30 minutes with no lane that works or waits. While Bell Labs is halted, it waits for the resume.
 - Scripts can type into the panes of Dijkstra and Ken (`bell-labs steer`, a bracketed paste and then Enter). tmux targets each window by its id (`@N`), because a window name is not unique.
 - The user starts Linus with plain `claude` in the home folder, best inside tmux, so that Linus keeps running when the terminal closes. `bell-labs init` writes `<home>/.claude/settings.json` one time: the Bell Labs environment, the status line, the deny rules, and a SessionStart hook. The hook runs `bell-labs start`: the state folder, the weekly cleanup of `tmp/`, and a text that Claude Code adds to the context of Linus (the prompt of Linus, the protocol, the handover, the open cards, the pending events, and the sessions). A plain `pi` in the home folder also starts Linus: the `bell-labs` Pi extension sees `.bell-labs/` and gives Linus the same start text in its system prompt. No role runs as a Claude Code agent (`--agent` or the `agent` setting), because an agent prompt replaces the system prompt of Claude Code. `spawn` writes the role prompt and the protocol into one file, and Claude Code adds it to its system prompt (`--append-system-prompt-file`). `spawn --harness pi` starts `pi` with the same file (`--append-system-prompt`) and `PI_GATE_MODE=unattended`, because nobody answers a confirmation in a Bell Labs pane. `PI_GATE_WRITE_ROOTS` gives the gate the state folder, because a Ken writes its status outside its clone. The brief names the harness of each lane. Each other key of that file stays. A session that starts in a clone reads the settings of that clone, thus it is not Linus. Dijkstra and the Kens run in the tmux session `bell-labs-<folder>`.
 - A launchd supervisor, outside the models:
@@ -276,7 +278,7 @@ Other rules:
   - resumes the panes after a usage-limit reset
   - restarts a dead Dijkstra or Ken from its files
   - holds `caffeinate` while lanes run
-- Compaction stays off for all roles (`autoCompactEnabled: false`).
+- Compaction stays off for all roles: `autoCompactEnabled: false` in `session.json` and in the settings of Linus, and the `bell-labs` Pi extension cancels each automatic compaction.
   - Ken starts again at about 80% of the context: Dijkstra steers the handover, then tears the Ken down and spawns it again from its files. This works the same in each harness. At 80%, the watcher wakes Linus for a Dijkstra, and Linus tears it down and spawns it again from its files.
   - Linus starts again only at a pause in the conversation, after it writes the open discussion (topic, positions, open questions) into `handover.md`.
   - A status line script writes `context_window.used_percentage` of each session to its state file. The supervisor reads it.
@@ -307,7 +309,7 @@ Run `scripts/llm-capabilities.sh` after each change to a template.
 
 | Path | Content |
 | --- | --- |
-| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `start`, `clone`, `slot reset`, `memory`, `tmp weekly`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `events ack`, `panel`, `pi-agents`, `review theo`, `findings check`, `land`, `revert`, `halt`, `kill`, `resume`, `help`. Later: `permit`. |
+| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `start`, `clone`, `slot reset`, `memory`, `tmp weekly`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `dijkstra-watch`, `events ack`, `panel`, `pi-agents`, `review theo`, `findings check`, `land`, `revert`, `halt`, `kill`, `resume`, `help`. Later: `permit`. |
 | `bell-labs/lib/review.ts` | The finding format, `review theo`, and the findings check. A verdict holds for a new head when the commit, the tree, or the own change (by patch, against the default branch) is the same. |
 | `bell-labs/lib/landing.ts` | `land`, `land --pr`, and `revert`: the mechanical checks of `landing.md` on the head SHA, then a merge of that SHA only. |
 | `bell-labs/bin/statusline.ts` | The status line of Bell Labs sessions. It writes the context use to `context/<id>`. |
@@ -316,7 +318,7 @@ Run `scripts/llm-capabilities.sh` after each change to a template.
 | `bell-labs/launchd/` | The supervisor and its launchd plist |
 | `bell-labs/docs/protocol.md` | The shared protocol of Linus, Dijkstra, and Ken: the state files, the status line, the brief, the report, the cards, and restarts. `bell-labs start` gives it to Linus, and `spawn` adds it to the system prompt of Dijkstra and Ken. |
 | `bell-labs/prompts/` | `linus-torvalds.md`, `edsger-dijkstra.md`, `ken-thompson.md`: the prompts of the roles that run as sessions. A `{{key}}` names a line that differs between Claude Code and Pi. `sessions.ts` (`HARNESS_TEXT`) gives the line for each harness. |
-| `bell-labs/pi/bell-labs.ts` | The Pi extension, linked by `scripts/llm-capabilities.sh`. It gives a Pi session what the hook, the status line, the deny rules, and the background tasks give Claude Code: the start text and the watcher of Linus, the 5-minute pass of Dijkstra, the context file, and the deny rules of `settings/session.json`. |
+| `bell-labs/pi/bell-labs.ts` | The Pi extension, linked by `scripts/llm-capabilities.sh`. It gives a Pi session what the hook, the status line, the deny rules, and the background tasks give Claude Code: the start text and the watcher of Linus, the watcher of Dijkstra, the cancel of automatic compaction, the context file, and the deny rules of `settings/session.json`. |
 | `llm-capabilities/pi/agents/` | The Pi files of the subagents of Ken. `bell-labs pi-agents` writes them from the Claude Code files: the same prompt, with pi-subagents front matter and `systemPromptMode: append`. A test fails when they differ. |
 | `.local/bin/bell-labs` | The command on `PATH`. It runs the CLI of the live dotfiles. |
 | `bell-labs/docs/landing.md` | The landing procedure. Linus reads it when a lane writes `waiting-merge:`. |

@@ -1,0 +1,96 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import registerPermissionGate, { type PermissionGateEventName, type PermissionGateHandler } from "../../llm-capabilities/adapters/pi/permission-gate.ts";
+import { deniedBy, denyMatchers } from "../pi/bell-labs.ts";
+import { SESSION_SETTINGS, writeLinusSettings } from "../lib/sessions.ts";
+import { init, pathsFor } from "../lib/state.ts";
+
+const ROOT = join(import.meta.dir, "..");
+const SUBCOMMANDS = new Set(["acquire", "release", "ack", "check", "theo"]);
+
+/** Each `bell-labs <command>` that a role prompt, a protocol document, or a harness line of a prompt tells a role to run. */
+const protocolCommands = (): string[] => {
+  const files = [...readdirSync(join(ROOT, "prompts")).map((f) => join(ROOT, "prompts", f)), ...readdirSync(join(ROOT, "docs")).map((f) => join(ROOT, "docs", f)), join(ROOT, "lib", "sessions.ts")];
+  const commands = new Set<string>();
+  for (const file of files) {
+    for (const [, command, sub] of readFileSync(file, "utf8").matchAll(/`bell-labs ([a-z][a-z-]*)(?: ([a-z]+))?/g)) {
+      commands.add(sub && SUBCOMMANDS.has(sub) ? `${command} ${sub}` : command);
+    }
+  }
+  return [...commands].sort();
+};
+
+/** The command line that a role runs, with the arguments of a real call. */
+const example = (command: string): string => `bell-labs ${command} api-264 --lines 40`;
+
+/** Claude Code matches `Bash(<prefix> *)` on a word boundary, and `Bash(<command>)` on the full command. */
+const allowedBy = (rules: string[], line: string): boolean =>
+  rules.some((rule) => {
+    const body = rule.match(/^Bash\((.*)\)$/)?.[1];
+    if (!body) return false;
+    return body.endsWith(" *") ? line === body.slice(0, -2) || line.startsWith(body.slice(0, -1)) : line === body;
+  });
+
+const allowRules = (): string[] => (JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions: { allow?: string[] } }).permissions.allow ?? [];
+
+describe("the protocol commands in Claude Code", () => {
+  test("the documents name the commands that each role runs", () => {
+    expect(protocolCommands()).toEqual(expect.arrayContaining(["watch", "dijkstra-watch", "review theo", "verify", "land", "revert", "spawn", "findings check", "clone acquire"]));
+  });
+
+  test("an allow rule of the session settings covers each command, with and without arguments, so auto mode does not ask its classifier", () => {
+    const rules = allowRules();
+    for (const command of protocolCommands()) {
+      expect({ command, bare: allowedBy(rules, `bell-labs ${command}`), withArgs: allowedBy(rules, example(command)) }).toEqual({ command, bare: true, withArgs: true });
+    }
+  });
+
+  test("no allow rule covers every bell-labs command, because auto mode drops a broad rule", () => {
+    expect(allowRules().some((rule) => /^Bash\(bell-labs \*?\)$/.test(rule))).toBe(false);
+    expect(allowedBy(allowRules(), "bell-labs init")).toBe(false);
+  });
+
+  test("Linus gets the same allow rules, next to the rules of the user", () => {
+    const root = mkdtempSync(join(tmpdir(), "bell-labs-permissions-"));
+    mkdirSync(join(root, "work"));
+    const paths = pathsFor(join(root, "work"), join(root, "machine"));
+    init(paths);
+    const settings = JSON.parse(readFileSync(writeLinusSettings(paths), "utf8"));
+    expect(settings.permissions.allow).toEqual(allowRules());
+    writeLinusSettings(paths);
+    expect(JSON.parse(readFileSync(join(paths.home, ".claude", "settings.json"), "utf8")).permissions.allow).toEqual(allowRules());
+  });
+});
+
+describe("the protocol commands in Pi", () => {
+  const gate = (): PermissionGateHandler => {
+    const handlers = new Map<PermissionGateEventName, PermissionGateHandler>();
+    registerPermissionGate({ on: (event, handler) => handlers.set(event, handler), registerCommand: () => {} });
+    const handler = handlers.get("tool_call");
+    if (!handler) throw new Error("the permission gate registered no tool_call handler");
+    return handler;
+  };
+  // No UI: a command that the gate wants to confirm is blocked, as in a Bell Labs pane.
+  const ctx = { cwd: tmpdir(), hasUI: false, ui: { confirm: async () => false } };
+
+  for (const mode of ["strict", "unattended"]) {
+    test(`the permission gate lets each command run in ${mode} mode`, async () => {
+      process.env.PI_GATE_MODE = mode;
+      try {
+        const toolCall = gate();
+        for (const command of protocolCommands()) {
+          expect({ command, decision: await toolCall({ toolName: "bash", input: { command: example(command) } }, ctx) }).toEqual({ command, decision: undefined });
+        }
+      } finally {
+        delete process.env.PI_GATE_MODE;
+      }
+    });
+  }
+
+  test("the deny rules of the Bell Labs extension block no command", () => {
+    const matchers = denyMatchers((JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions: { deny: string[] } }).permissions.deny);
+    for (const command of protocolCommands()) expect({ command, denied: deniedBy(example(command), matchers) }).toEqual({ command, denied: undefined });
+  });
+});

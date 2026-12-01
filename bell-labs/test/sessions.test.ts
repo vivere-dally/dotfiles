@@ -50,12 +50,13 @@ describe("claude arguments", () => {
     expect(args).toContain("auto");
     expect(args[args.indexOf("--append-system-prompt-file") + 1]).toBe("/state/prompts/ken.md");
     expect(args).not.toContain("--disallowedTools");
-    expect(args.slice(-6)).toEqual(["--model", "opus", "--effort", "high", "--", "Read your brief"]);
+    expect(args.slice(-6)).toEqual(["--model", "opus", "--effort", "high", "--", "/color green"]);
+    expect(args).not.toContain("Read your brief");
   });
 
   test("a Dijkstra gets no Agent tool, and the tool list does not take the prompt", () => {
     const args = claudeArgs({ role: "dijkstra", id: "dijkstra-1", harness: "claude", prompt: "Start your pass" }, "/state/prompts/dijkstra.md");
-    expect(args.slice(args.indexOf("--disallowedTools"))).toEqual(["--disallowedTools", "Agent", "--", "Start your pass"]);
+    expect(args.slice(args.indexOf("--disallowedTools"))).toEqual(["--disallowedTools", "Agent", "--", "/color purple"]);
   });
 
   test("a Pi Ken gets its prompt added to the prompt of Pi, its thinking level, and the prompt after --", () => {
@@ -136,7 +137,8 @@ describe("Linus settings", () => {
     expect(readFileSync(settingsFile(), "utf8")).toBe(once);
     const settings = JSON.parse(once);
     expect(settings.model).toBe("opus");
-    expect(settings.permissions.allow).toEqual(["Bash(ls *)"]);
+    expect(settings.permissions.allow[0]).toBe("Bash(ls *)");
+    expect(settings.permissions.allow).toContain("Bash(bell-labs watch *)");
     expect(settings.permissions.deny[0]).toBe("Read(./.env)");
     expect(settings.hooks.Stop).toHaveLength(1);
     expect(settings.hooks.SessionStart).toHaveLength(1);
@@ -170,6 +172,26 @@ describe("spawn", () => {
     const out = peek(paths, "api-503", 20, o);
     expect(out).toContain(`--append-system-prompt ${join(paths.state, "prompts", "ken-pi.md")}`);
     expect(out).toContain(`GATE=unattended ROOTS=${paths.state}`);
+  });
+
+  test("a Claude Code pane gets the color of its role first, then its prompt as the first message", () => {
+    // Claude Code prints this line when it runs the /color command of its launch input.
+    const claude = fakeClaude("claude-color", 'for last; do :; done; echo "Session color set to: ${last#/color }"; exec cat');
+    const o = opts(claude, (cmd) => cmd === "cat");
+    expect(spawn(paths, { role: "ken", id: "api-504", harness: "claude", cwd: bin, prompt: "Read your brief" }, o)).toMatchObject({ running: true, warnings: [] });
+    Bun.sleepSync(300);
+    const out = peek(paths, "api-504", 20, o);
+    expect(out).toContain("Session color set to: green");
+    expect(out.indexOf("Read your brief")).toBeGreaterThan(out.indexOf("Session color set to"));
+  });
+
+  test("a prompt still goes in when the color line does not come, with a warning", () => {
+    const claude = fakeClaude("claude-nocolor", "exec cat");
+    const o = { ...opts(claude, (cmd) => cmd === "cat"), spawnTimeoutMs: 500 };
+    const got = spawn(paths, { role: "dijkstra", id: "dijkstra-9", harness: "claude", cwd: bin, prompt: "Start your pass" }, o);
+    expect(got.warnings).toContain("dijkstra-9 did not confirm its color within 500 ms, thus the prompt went in without it");
+    Bun.sleepSync(300);
+    expect(peek(paths, "dijkstra-9", 20, o)).toContain("Start your pass");
   });
 
   test("a session counts only when its pane runs the expected program", () => {

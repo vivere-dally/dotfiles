@@ -127,14 +127,14 @@ type ClaudeSettings = {
   statusLine?: unknown;
   autoCompactEnabled?: boolean;
   claudeMdExcludes?: string[];
-  permissions?: { deny?: string[]; [key: string]: unknown };
+  permissions?: { allow?: string[]; deny?: string[]; [key: string]: unknown };
   hooks?: Record<string, { matcher?: string; hooks: { type: string; command: string }[] }[]>;
   [key: string]: unknown;
 };
 
 /**
  * Makes plain `claude` in the home folder start Linus: writes the Bell Labs environment,
- * the status line, the deny rules, and a SessionStart hook into
+ * the status line, the allow and deny rules, and a SessionStart hook into
  * `<home>/.claude/settings.json`. Each other key of that file stays. Running it again
  * changes nothing. The hook gives Linus its prompt (see `bell-labs start`).
  */
@@ -149,6 +149,7 @@ export const writeLinusSettings = (paths: Paths): string => {
   settings.claudeMdExcludes = [...new Set([...(settings.claudeMdExcludes ?? []), ...ruleExcludes("linus")])];
   settings.permissions = {
     ...settings.permissions,
+    allow: [...new Set([...(settings.permissions?.allow ?? []), ...(session.permissions?.allow ?? [])])],
     deny: [...new Set([...(settings.permissions?.deny ?? []), ...(session.permissions?.deny ?? [])])],
   };
   const command = `"$HOME/.local/bin/bun" "${LIVE_BELL_LABS}/bin/bell-labs.ts" start --home "${paths.home}"`;
@@ -180,7 +181,17 @@ export const sessionEnv = (paths: Paths, role: Role, id: string): Record<string,
 
 export type AgentArgs = { role: Role; id: string; harness: Harness; model?: string; effort?: string; prompt?: string };
 
-/** `--disallowedTools` takes each later word as a tool name, thus the prompt comes after `--`. */
+/** The color of the prompt bar of each spawned role in Claude Code. Linus keeps the color of Claude. */
+export const ROLE_COLORS: Record<SpawnedRole, string> = { dijkstra: "purple", ken: "green" };
+
+/** The line that Claude Code prints when it runs the `/color` command of its launch input. */
+const COLOR_SET = "Session color set to";
+
+/**
+ * Claude Code has no setting for the color of a session, only the `/color` command. Thus the
+ * launch input is `/color`, and `spawn` types the prompt in after it. `--disallowedTools` takes
+ * each later word as a tool name, thus the launch input comes after `--`.
+ */
 export const claudeArgs = (a: AgentArgs, systemPrompt: string): string[] => [
   "--settings", SESSION_SETTINGS,
   "--permission-mode", "auto",
@@ -189,7 +200,7 @@ export const claudeArgs = (a: AgentArgs, systemPrompt: string): string[] => [
   ...(a.role === "dijkstra" ? ["--disallowedTools", "Agent"] : []),
   ...(a.model ? ["--model", a.model] : []),
   ...(a.effort ? ["--effort", a.effort] : []),
-  ...(a.prompt ? ["--", a.prompt] : []),
+  ...(a.role === "linus" ? [] : ["--", `/color ${ROLE_COLORS[a.role]}`]),
 ];
 
 /** The `bell-labs` Pi extension gives the deny rules and the status line that `--settings` gives Claude Code. */
@@ -258,6 +269,11 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
       update<SessionRegistry>(registryFile(paths), { sessions: [] }, (reg) => {
         reg.sessions = [...reg.sessions.filter((s) => s.id !== a.id), record];
       });
+      if (a.harness === "claude" && a.prompt) {
+        if (!waitForColor(mux, target, opts)) warnings.push(`${a.id} did not confirm its color within ${opts.spawnTimeoutMs} ms, thus the prompt went in without it`);
+        const typed = mux.paste(target, a.prompt, opts.sleep);
+        if (!typed.ok) warnings.push(`${kind} could not type the prompt into ${a.id}: ${typed.err}`);
+      }
       return { ...record, running: true, detail: `runs ${pane.command}`, warnings };
     }
     if (!pane.exists || pane.dead) break;
@@ -266,6 +282,15 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   const output = mux.capture(target, 30).out;
   mux.close(target);
   return { ...record, running: false, detail: output || `the pane did not start ${a.harness}`, warnings };
+};
+
+/** Claude Code takes input only after it ran its launch input, thus a prompt typed earlier can be lost. */
+const waitForColor = (mux: Mux, target: string, opts: SessionOpts): boolean => {
+  for (let waited = 0; waited <= opts.spawnTimeoutMs; waited += 250) {
+    if (mux.capture(target, 50).out.includes(COLOR_SET)) return true;
+    opts.sleep(250);
+  }
+  return false;
 };
 
 const find = (paths: Paths, id: string): SessionRecord => {

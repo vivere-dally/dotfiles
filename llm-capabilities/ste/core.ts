@@ -595,7 +595,7 @@ export function evaluate(event: GateEvent, ctx: GateContext): Verdict {
   if (event.kind === "prompt") {
     // The contract beside the prompt is the near instruction, and the model obeys
     // the near instruction before the far rule at the top of the context.
-    const path = `${ctx.rules.dir}/communication.md`;
+    const path = `${ctx.rules.dir}/conversation-communication.md`;
     const text = ctx.read(path);
     if (text === null) throw new Error(`cannot read ${path}`);
     return { action: "context", text: markdownSection(text, "The shape of a reply", path) };
@@ -608,14 +608,14 @@ export function evaluate(event: GateEvent, ctx: GateContext): Verdict {
       "the reply",
       blocks,
       MAX_WORDS_REPLY,
-      `Write a maximum of ${MAX_WORDS_REPLY} words (rules/communication.md, "The shape of a reply")`,
+      `Write a maximum of ${MAX_WORDS_REPLY} words (rules/conversation-communication.md, "The shape of a reply")`,
     );
     if (budget) findings.push(budget);
     const hard = findings.filter((f) => f.severity === "hard");
     if (hard.length === 0) return { action: "none" };
     return {
       action: "block-reply",
-      reason: `${report(hard, "the reply")}\n\nWrite the reply again. Obey "The shape of a reply" in rules/communication.md.`,
+      reason: `${report(hard, "the reply")}\n\nWrite the reply again. Obey "The shape of a reply" in rules/conversation-communication.md.`,
     };
   }
 

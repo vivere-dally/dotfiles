@@ -110,7 +110,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 11. Codex audits the artifacts one time. Ken fixes the critical findings that it accepts. No second audit.
 12. Ken gives the database tasks to Stonebraker and does the other tasks.
 13. Tests: for a bug, Hipp writes the failing regression test before the fix, and the report shows the failure output. For a feature, Hipp writes the tests after the implementation, from the spec scenarios.
-14. Ken fixes each finding that it meets during the work, in the same PR, after the primary task. If the fix touches files outside the predicted set of the lane, Ken asks Linus first. A finding with no relation to the work goes to Linus. Only Linus opens issues, after a duplicate search.
+14. Ken fixes each finding that it meets during the work, in the same PR, after the primary task. A flaky test or a stale reference outside the issue is also a finding of the lane. If the fix touches files outside the predicted set of the lane, Ken asks Linus first. Only a large change of the architecture, or a glaring hole that is tangential to the work, goes to Linus as an issue. Only Linus opens issues, after a duplicate search.
 15. Ken commits, pushes its branch at a milestone, and opens a draft PR with `Closes #N`. CI cancels the runs that a newer push replaced.
 
 ### Review
@@ -203,11 +203,11 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 
 ### Rights
 
-The rules in `llm-capabilities/rules/git.template.md` change for these roles. The rights hold by agreement, through the rules and the persona prompts. No script parses commands to enforce them, because a parser cannot see each form of a command (`sh -c`, git aliases, scripts).
+A Bell Labs session does not get the consent rules of the user (section 14). The consent section of `bell-labs/docs/protocol.md` gives these rights in advance. The rights hold by agreement, through the protocol and the persona prompts. No script parses commands to enforce them, because a parser cannot see each form of a command (`sh -c`, git aliases, scripts).
 
 | Role | Rights |
 | --- | --- |
-| Ken | Make its branch, commit, rebase, push its branch, `git push --force-with-lease` on its branch, open and edit its PR |
+| Ken | Make its branch, commit, rebase, push its branch, `git push --force-with-lease` on its branch, open and edit its PR, drop a leftover stash in its clone |
 | Linus | Clone, fetch, reset and clean free clones, push lane branches for the landing queue and for stacks, merge with a rebase, revert, open and edit issues, manage stacks with `gh stack` |
 | All others | No git mutations |
 
@@ -295,9 +295,21 @@ Other rules:
 
 | Where | Change |
 | --- | --- |
-| `llm-capabilities/rules/git.template.md` | The role rights of section 10 |
-| `llm-capabilities/rules/engineering.template.md` | No user confirmation before a test-first fix (the report shows the failure). No local full suite. The deferred-findings flow (`tmp/claude/SESSION.md`) changes to section 5 step 14. |
-| `llm-capabilities/rules/working-style.template.md` | Lanes can start the dev stack of their slot and can write to the database of their slot. |
+| `llm-capabilities/rules/` | The rules hold three layers. A file name with the prefix `conversation-` or `consent-` names its layer. Each other file is craft. The rules do not name Bell Labs. |
+| `llm-capabilities/render.ts` | Claude Code gets the flat rule files. The other harnesses get one `AGENTS.md`, with a marker before each layer. |
+| `llm-capabilities/rules/engineering.template.md` | For each session: fix each finding of the work now, a flaky test included. Only a large change of the architecture, or a glaring hole that is tangential to the work, becomes an issue. |
+
+The layers:
+
+- Craft goes to each agent: how to do the work. For a lane, the issue and the brief carry the words of the user, and Linus answers for the user.
+- Conversation goes to a session that talks with a person: the plain sessions and Linus.
+- Consent goes to a session whose actions wait for the go of a person: the plain sessions only. The protocol gives the rights of each Bell Labs role in its place.
+
+A session skips a layer by delivery, not by text that asks the model which session it is:
+
+- Claude Code: `claudeMdExcludes` in `session.json` (Ken and Dijkstra) and in the settings of Linus. A subagent loads the rule files of its session.
+- Pi: the `bell-labs` extension keeps the layers of the role in the joined rules file, also in a subagent and in `pi -p`.
+- A plain session gets each layer. It does not depend on the extension.
 | Each repo | Linus finds what the repo needs for Bell Labs and talks to the user about it: parallel dev stacks, an ignore rule for `.env`, and old rules that forbid slot migrations or point to the OpenSpec archive. |
 | Each repo with OpenSpec | Ignore `openspec/changes/archive/`. |
 
@@ -352,6 +364,7 @@ Proposed language for the CLI and the permit server: TypeScript on Bun, because 
 | Landing | A rebase that changes the tree triggers a review. A red `main` after a merge leads to a revert. |
 | Supervisor | After a usage-limit stop, the panes resume. A dead Ken starts again from its files. |
 | Restarts | A Ken at 80% context starts again and continues from `next:`. |
+| Rule layers | A Ken, its subagents, and `pi -p` get the craft layer only. Linus also gets the conversation layer. A plain session gets each layer. (`claudeMdExcludes` from `--settings`, through the symlinks of `~/.claude/rules`: done on 2026-12-01 with `claude -p` and an `InstructionsLoaded` hook. The Pi filter: `bell-labs/test/layers.test.ts`.) |
 
 ## 16. Open points
 

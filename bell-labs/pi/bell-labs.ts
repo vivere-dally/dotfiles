@@ -6,6 +6,7 @@
  *   system prompt, and the watcher, whose events arrive as a message.
  * - Dijkstra: the watcher of its lanes, whose end starts the next pass as a message.
  * - Each session: the context use in `context/<id>`, and the deny rules.
+ * - Each session, its subagents and `pi -p` included: only the rule layers of its role.
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -24,7 +25,7 @@ type Context = {
   getContextUsage(): { percent: number | null } | undefined;
   ui: { setStatus(key: string, text: string | undefined): void; notify(message: string, level?: string): void };
 };
-type BeforeAgentStart = { systemPromptOptions?: { sections?: Record<string, string> } };
+type BeforeAgentStart = { systemPromptOptions?: { sections?: Record<string, string>; contextFiles?: { path: string; content: string }[] } };
 type ToolCall = { toolName: string; input?: Record<string, unknown> };
 type Handler = (event: never, ctx: Context) => unknown;
 export type Pi = {
@@ -109,6 +110,22 @@ export const deniedBy = (command: string, matchers: { rule: string; re: RegExp }
 };
 
 export const passMessage = (reasons: string[]): string => ["Start your next pass. The watcher says:", ...reasons.map((r) => `- ${r}`)].join("\n");
+
+/** The layers of the rules of the user that each role gets: the same as `RULE_LAYERS` of `lib/sessions.ts`. */
+export const PI_RULE_LAYERS: Record<Role, string[]> = { linus: ["craft", "conversation"], dijkstra: ["craft"], ken: ["craft"] };
+
+/**
+ * Keeps the given layers of a context file. `llm-capabilities/render.ts` writes a marker
+ * before each layer of the joined rules file. A file with no marker stays as it is.
+ */
+export const keepLayers = (content: string, layers: string[]): string =>
+  content
+    .split(/^(?=<!-- rule layer: [a-z]+ -->$)/m)
+    .filter((part) => {
+      const layer = /^<!-- rule layer: ([a-z]+) -->/.exec(part)?.[1];
+      return layer === undefined || layers.includes(layer);
+    })
+    .join("");
 
 export const eventsMessage = (events: LaneEvent[]): string =>
   [
@@ -197,6 +214,8 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
 
   pi.on("before_agent_start", (event: never) => {
     const options = (event as BeforeAgentStart).systemPromptOptions;
+    // A subagent and `pi -p` inherit the role of their session, thus they get its layers too.
+    if (session) for (const file of options?.contextFiles ?? []) file.content = keepLayers(file.content, PI_RULE_LAYERS[session.role]);
     // The same text at each run keeps the prompt cache.
     if (interactive && session?.role === "linus" && startText && options?.sections) options.sections["bell-labs"] = startText;
   });

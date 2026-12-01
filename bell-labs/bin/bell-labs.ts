@@ -27,7 +27,7 @@ const USAGE = `Usage: bell-labs <command>
   memory reindex <repo>                  Make MEMORY.md of <repo> again from its files
   tmp weekly                             Delete tmp/ of this Linus when the last deletion is 7 days old
   spawn <ken|dijkstra> <id> --cwd <path> [--harness <claude|pi>] [--model <m>] [--effort <e>] [--prompt <text>]
-                                         Start a session in tmux, and count it only when it runs the agent
+                                         Start a session in Rex (from a Rex terminal) or tmux, and count it only when it runs the agent
   steer <id> <message>                   Type a message into the pane of a Dijkstra or a Ken
   peek <id> [--lines <n>]                Show the last lines of the pane
   teardown <id>                          Close the window of a session

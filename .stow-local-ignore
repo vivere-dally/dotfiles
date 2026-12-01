@@ -14,6 +14,7 @@ _darcs
 \.git
 \.gitignore
 \.gitmodules
+\.gitattributes
 
 .+~          # emacs backup files
 \#.*\#       # emacs autosave files
@@ -28,12 +29,15 @@ scripts
 # Separate stow package for ~/.claude, linked by scripts/stow.sh
 ^/claude
 
-# Notes about the repository itself, not files for $HOME
+# Notes, tests, and scratch files of the repository itself, not files for $HOME
 ^/docs
+^/tests
+^/tmp
 
 # Local services run from this repository and do not belong in $HOME
 ^/compose\.yaml
 ^/containers
+^/\.env
 
 # Agent capabilities, linked by scripts/llm-capabilities.sh
 ^/llm-capabilities

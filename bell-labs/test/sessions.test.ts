@@ -319,6 +319,16 @@ describe("the watcher of a Dijkstra", () => {
     writeFileSync(join(paths.state, "dijkstra", "dijkstra-1", "lanes"), ids.map((id) => `${id}\n`).join(""));
   };
 
+  // The clock of verify moves only when a test moves it.
+  let clock: number;
+  let verifications: string[];
+  let proofGaps: string[] | Error;
+  beforeEach(() => {
+    clock = 0;
+    verifications = [];
+    proofGaps = [];
+  });
+
   // Each sleep counts one poll of 1 s, thus a wait takes no real time.
   const passWatch = (session: SessionOpts = { ...DEFAULT_SESSION_OPTS, tmux }, onPoll: (poll: number) => void = () => {}) => {
     let polls = 0;
@@ -327,6 +337,12 @@ describe("the watcher of a Dijkstra", () => {
       sleep: () => onPoll(++polls),
       waitMs: { working: 3000, waiting: 9000, idle: 18000 },
       session,
+      verify: (_paths, lane) => {
+        verifications.push(lane);
+        if (proofGaps instanceof Error) throw proofGaps;
+        return { gaps: proofGaps };
+      },
+      now: () => clock,
     });
     return { reasons, polls };
   };
@@ -342,17 +358,53 @@ describe("the watcher of a Dijkstra", () => {
     expect(passWatch()).toEqual({ reasons: ["no lane needed you for 18 s"], polls: 18 });
   });
 
-  test("a proof that Ken writes, also the same line again, ends the wait at once", () => {
+  test("a proof that holds goes to Linus with no pass of Dijkstra", () => {
+    lanes("api-264");
+    status("api-264", "working: tests next: open the PR");
+    passWatch();
+    const proof = "waiting-verify: https://github.com/o/r/pull/7";
+    status("api-264", proof);
+    // The real verify writes waiting-merge when the proof holds.
+    const holds = () => status("api-264", "waiting-merge: https://github.com/o/r/pull/7");
+    const r = passWatch(undefined, (poll) => poll === 1 && holds());
+    expect(verifications).toEqual(["api-264"]);
+    expect(r.reasons).toEqual(["no lane needed you for 9 s"]);
+  });
+
+  test("a gap of the proof wakes Dijkstra one time, until the Ken writes the proof again", () => {
     lanes("api-264");
     status("api-264", "working: tests next: open the PR");
     passWatch();
     const proof = "waiting-verify: https://github.com/o/r/pull/7";
     const file = status("api-264", proof);
-    expect(passWatch()).toEqual({ reasons: [`api-264: ${proof}`], polls: 0 });
+    proofGaps = ["the check test is fail"];
+    expect(passWatch()).toEqual({ reasons: ["api-264: the proof has gaps: the check test is fail"], polls: 0 });
     expect(passWatch().reasons).toEqual(["no lane needed you for 9 s"]);
+    expect(verifications).toEqual(["api-264"]);
     status("api-264", proof);
     utimesSync(file, new Date("2030-01-01T00:00:00Z"), new Date("2030-01-01T00:00:00Z"));
-    expect(passWatch()).toEqual({ reasons: [`api-264: ${proof}`], polls: 0 });
+    expect(passWatch().polls).toBe(0);
+    expect(verifications).toEqual(["api-264", "api-264"]);
+  });
+
+  test("a proof that waits for an approval is verified again after the wait of a waiting lane, with no pass in between", () => {
+    lanes("api-264");
+    status("api-264", "waiting-verify: https://github.com/o/r/pull/7");
+    passWatch();
+    expect(verifications).toEqual(["api-264"]);
+    clock = 8999;
+    passWatch();
+    expect(verifications).toEqual(["api-264"]);
+    clock = 9000;
+    passWatch();
+    expect(verifications).toEqual(["api-264", "api-264"]);
+  });
+
+  test("a verify that fails wakes Dijkstra with the error", () => {
+    lanes("api-264");
+    status("api-264", "waiting-verify: https://github.com/o/r/pull/7");
+    proofGaps = new Error("gh pr view: HTTP 502");
+    expect(passWatch().reasons).toEqual(["api-264: bell-labs verify failed: gh pr view: HTTP 502"]);
   });
 
   test("a pane that stops ends the wait", () => {

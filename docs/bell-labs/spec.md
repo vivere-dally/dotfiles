@@ -15,7 +15,7 @@ The persona names honor great engineers. Each agent works in the spirit of its n
 | Name | Job | Runtime | Started by |
 | --- | --- | --- | --- |
 | Linus Torvalds | The partner of the user for ideas, system design, and new work. Opens all GitHub issues. Starts lanes. Manages clones, slots, and memory. Owns the landing queue and merges. Writes no product code. | Long-lived Claude Code session in tmux | The user |
-| Edsger W. Dijkstra | Owns a maximum of 7 lanes. Does a pass when a lane needs it, and at least every 5 minutes while a lane works. Nudges stuck lanes, makes sure that each proof holds, parks a lane with no progress. | Long-lived Claude Code session in tmux | Linus |
+| Edsger W. Dijkstra | Owns a maximum of 7 lanes. Does a pass when a lane needs it, and at least every 5 minutes while a lane works. Nudges stuck lanes, steers the gaps of each proof, parks a lane with no progress. | Long-lived Claude Code session in tmux | Linus |
 | Ken Thompson | Owns one issue from the start to a green, reviewed PR. Writes the OpenSpec artifacts and the product code. | One Claude Code session in tmux for each issue, in its own clone | Linus |
 | D. Richard Hipp | The only agent that writes tests. | Subagent of Ken | Ken |
 | Michael Stonebraker | Does all database work (queries, migrations, schema). A fresh Stonebraker reviews each DB diff. | Subagent of Ken | Ken |
@@ -55,7 +55,7 @@ Each Linus keeps one folder in the folder where it starts (for example `~/repos/
 | `cards.md` | The open cards |
 | `REPOS.md` | Each repo: what it owns, how it starts, its merge policy, its slot keys. Linus builds it from its conversations with the user. |
 | `clones.json` | The clone registry: clone, repo, path, lease (lane and start time). Only `bell-labs clone` writes it. Agents read it through `bell-labs clone list`, which prints a Markdown table. |
-| `repos.json` | For each repo: the slot keys of `.env`, the path of the base `.env`, and the setup command. Linus keeps it current. |
+| `repos.json` | For each repo: the slot keys of `.env`, the path of the base `.env`, the setup command, and the merge policy (`mergePolicy`). Linus keeps it current. |
 | `events/` | Events from the watcher, kept until Linus acknowledges them (`bell-labs events ack`) |
 | `watch.json` | The last status line that the watcher saw for each lane |
 | `sessions.json` | Each session in tmux: id, role, tmux window id, folder, start time. Only `bell-labs spawn` and `teardown` write it. |
@@ -79,8 +79,8 @@ The status file holds one line:
 | `working: <what> next: <step>` | The lane works. | Any other state |
 | `waiting-ci: <run URL>` | The lane waits for CI. | CI ends |
 | `waiting-user: <card id>` | The lane waits for a card. | The user answers |
-| `waiting-verify: <PR URL>` | The proof is in the report and waits for Dijkstra, and for the approval of a person where the repo needs one. | Dijkstra writes `waiting-merge:`, or steers the gap |
-| `waiting-merge: <PR URL>` | Dijkstra checked the proof. The PR waits in the landing queue or for human approvals. | Merge, or a change request |
+| `waiting-verify: <PR URL>` | The proof is in the report and waits for `bell-labs verify`, and for the approval of a person where the repo needs one. | `verify` writes `waiting-merge:`, or Dijkstra steers the gap |
+| `waiting-merge: <PR URL>` | `bell-labs verify` checked the proof. The PR waits in the landing queue. | Merge, or a change request |
 | `needs-decision: <question>` | The lane needs an answer. | Linus or a card answers |
 | `parked: <reason>` | Dijkstra or Linus stopped the lane. | Linus restarts it or tears it down |
 | `done: <proof>` | The PR merged. | Teardown |
@@ -126,7 +126,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 19. Ken folds the review fixes into the commits that they fix (`git commit --fixup`, `git rebase --autosquash`), because merges are rebases and each commit lands on `main`. After the autosquash, the tree must be the same as the reviewed tree. If it is not, the difference gets a review.
 20. Ken does `opsx sync` and `opsx archive` as the last commit. Each repo ignores `openspec/changes/archive/`.
 21. CI is green again. Ken marks the PR ready, records the accepted findings of each reviewer in its report, and writes `waiting-verify:`.
-22. Dijkstra makes sure that the proof is true: the CI run, the reviewed SHA, the verdicts, the PR state. Then Dijkstra writes the `Verified by` line and moves the status to `waiting-merge:`, which wakes Linus.
+22. The watcher of Dijkstra runs `bell-labs verify`: the PR state, the checks, the verdicts on the head SHA, and the approval where the merge policy needs one. When the proof holds, `verify` moves the status to `waiting-merge:`, which wakes Linus. Dijkstra steers each gap to the Ken.
 
 ### Landing
 
@@ -234,10 +234,10 @@ The landing queue enforces "up to date before a merge". The repos do not have a 
 
 ### Merge policy
 
-`REPOS.md` gives each repo one of these policies:
+`mergePolicy` in `repos.json` gives each repo one of these policies. `REPOS.md` keeps the reasons.
 
-- Self: Linus merges by itself, unless a trigger applies.
-- Human approval: other human reviewers must approve. Linus cannot merge without the approvals.
+- `self`: Linus merges by itself, unless a trigger applies.
+- `approval`: other human reviewers must approve. `bell-labs verify` and `bell-labs land` wait for the approval. A repo with no policy waits for an approval too, thus no PR merges by an omission.
 
 Before a merge, Linus reads the review dispositions, the test output, and the diff of each file that a trigger names. Linus does not merge a change that it cannot explain.
 
@@ -271,7 +271,8 @@ Other rules:
 ## 12. Supervision and restarts
 
 - The watcher (`bell-labs watch`) runs as a background task in the Linus session. It wakes only on `needs-decision:`, `waiting-user:`, `waiting-merge:`, `parked:`, and `done:`, and when a Dijkstra uses 80% of its context. The task stops at the first event, and its end starts a turn of Linus. Linus handles the events, acknowledges them, and starts the watcher again. Dijkstra can also send a message to Linus with `SendMessage`, which starts a turn of an idle session. The watcher writes each event to `events/` until Linus acknowledges it. No script types into the pane of Linus.
-- Dijkstra runs `bell-labs dijkstra-watch` as a background task in the same way, and its end starts the next pass. It stops at once when a lane needs Dijkstra: a new proof, a pane that stopped, a context at 80%, or a change of the lane list.
+- Dijkstra runs `bell-labs dijkstra-watch` as a background task in the same way, and its end starts the next pass. It stops at once when a lane needs Dijkstra: a gap of a proof, a pane that stopped, a context at 80%, or a change of the lane list.
+- The Dijkstra watcher runs `bell-labs verify` for each proof that a Ken writes. It runs it again after 15 minutes while a proof waits for an approval or a running check. A proof that holds goes to Linus with no pass of Dijkstra.
 - Else the Dijkstra watcher stops after the longest wait: 5 minutes while a lane works, 15 minutes while the lanes wait, and 30 minutes with no lane that works or waits. While Bell Labs is halted, it waits for the resume.
 - Scripts can type into the panes of Dijkstra and Ken (`bell-labs steer`, a bracketed paste and then Enter). tmux targets each window by its id (`@N`), because a window name is not unique.
 - The user starts Linus with plain `claude` in the home folder, best inside tmux, so that Linus keeps running when the terminal closes. `bell-labs init` writes `<home>/.claude/settings.json` one time: the Bell Labs environment, the status line, the deny rules, and a SessionStart hook. The hook runs `bell-labs start`: the state folder, the weekly cleanup of `tmp/`, and a text that Claude Code adds to the context of Linus (the prompt of Linus, the protocol, the handover, the open cards, the pending events, and the sessions). A plain `pi` in the home folder also starts Linus: the `bell-labs` Pi extension sees `.bell-labs/` and gives Linus the same start text in its system prompt. No role runs as a Claude Code agent (`--agent` or the `agent` setting), because an agent prompt replaces the system prompt of Claude Code. `spawn` writes the role prompt and the protocol into one file, and Claude Code adds it to its system prompt (`--append-system-prompt-file`). `spawn --harness pi` starts `pi` with the same file (`--append-system-prompt`) and `PI_GATE_MODE=unattended`, because nobody answers a confirmation in a Bell Labs pane. `PI_GATE_WRITE_ROOTS` gives the gate the state folder, because a Ken writes its status outside its clone. The brief names the harness of each lane. Each other key of that file stays. A session that starts in a clone reads the settings of that clone, thus it is not Linus. Dijkstra and the Kens run in the tmux session `bell-labs-<folder>`.
@@ -323,9 +324,9 @@ Run `scripts/llm-capabilities.sh` after each change to a template.
 
 | Path | Content |
 | --- | --- |
-| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `start`, `clone`, `slot reset`, `memory`, `tmp weekly`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `dijkstra-watch`, `events ack`, `panel`, `pi-agents`, `review theo`, `findings check`, `land`, `revert`, `halt`, `kill`, `resume`, `help`. Later: `permit`. |
+| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `start`, `clone`, `slot reset`, `memory`, `tmp weekly`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `dijkstra-watch`, `verify`, `events ack`, `panel`, `pi-agents`, `review theo`, `findings check`, `land`, `revert`, `halt`, `kill`, `resume`, `help`. Later: `permit`. |
 | `bell-labs/lib/review.ts` | The finding format, `review theo`, and the findings check. A verdict holds for a new head when the commit, the tree, or the own change (by patch, against the default branch) is the same. |
-| `bell-labs/lib/landing.ts` | `land`, `land --pr`, and `revert`: the mechanical checks of `landing.md` on the head SHA, then a merge of that SHA only. |
+| `bell-labs/lib/landing.ts` | `verify`, `land`, `land --pr`, and `revert`: the mechanical checks of `landing.md` on the head SHA. `verify` moves a lane to `waiting-merge:`, and `land` merges that SHA only. |
 | `bell-labs/bin/statusline.ts` | The status line of Bell Labs sessions. It writes the context use to `context/<id>`. |
 | `bell-labs/lib/`, `bell-labs/test/` | The code of the CLI and its tests, which use real git repos in a temporary folder |
 | `bell-labs/settings/session.json` | The Claude Code settings that each Bell Labs session starts with: the deny rules |

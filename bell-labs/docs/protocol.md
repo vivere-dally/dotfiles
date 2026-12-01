@@ -45,8 +45,8 @@ A lane has one line in `lanes/<lane>/status`. Ken writes it again at each change
 | `working: <what> next: <step>` | Ken works. `next:` is the step that a restart continues from. |
 | `waiting-ci: <run URL>` | Ken waits for CI. |
 | `waiting-user: <card id>` | Ken waits for an answer of the user. |
-| `waiting-verify: <PR URL>` | The proof is in the report. Dijkstra checks it, and the approval of a person where the repo needs one. |
-| `waiting-merge: <PR URL>` | Dijkstra checked the proof. The PR is ready for the landing queue. |
+| `waiting-verify: <PR URL>` | The proof is in the report. `bell-labs verify` checks it, and the approval of a person where the repo needs one. |
+| `waiting-merge: <PR URL>` | `bell-labs verify` checked the proof. The PR is ready for the landing queue. |
 | `needs-decision: <question>` | Ken cannot continue without an answer. |
 | `parked: <reason>` | The lane stopped at a clean state. Linus restarts it or closes it. |
 | `done: <PR URL> merged` | The PR merged. |
@@ -122,7 +122,7 @@ The general rules name the user. For a lane, the issue and the brief carry the w
 | --- | --- |
 | Ken | Make the branch of the brief, commit, rebase, and push that branch, also with `git push --force-with-lease`. Open and edit its PR, mark it ready, and reply to the review comments on it. Drop a leftover stash in its clone. Start the dev stack of its slot, and write to the database of its slot, migrations and seeds included. |
 | Linus | Clone, fetch, reset, and clean the free clones. Push lane branches. Land and revert PRs with `bell-labs`, open and edit issues, and manage stacks with `gh stack`. |
-| Dijkstra | Write the `Verified by` line, and the status of a lane whose proof it checked or that it parks. No git mutation and no GitHub write. |
+| Dijkstra | Write the status of a lane that it parks. No git mutation and no GitHub write. |
 | A subagent | Its agent file gives its limits. |
 
 - Each action outside the clone, the slot, and the PR of the lane goes to Linus as `needs-decision:`. Examples are a shared or staging database, a deploy, a third-party service with side effects, and a message to a person. Linus approves only what `DECISIONS.md` covers, else Linus makes a card.

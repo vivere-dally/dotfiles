@@ -3,10 +3,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { list } from "../lib/clones.ts";
-import { land, landPr, type LandOpts, revert } from "../lib/landing.ts";
+import { land, landPr, type LandOpts, revert, verify } from "../lib/landing.ts";
 import { checkFindings, parseLedger, reviewTheo, sameChange } from "../lib/review.ts";
 import { DEFAULT_SESSION_OPTS, halt, isHalted, kill, peek, registeredSessions, resume, type SessionOpts, spawn } from "../lib/sessions.ts";
-import { init, pathsFor, type Paths, type Result, run } from "../lib/state.ts";
+import { init, pathsFor, type Paths, type Result, run, writeJson } from "../lib/state.ts";
 
 const git = (cwd: string, ...args: string[]): string => {
   const r = run("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], cwd);
@@ -242,14 +242,14 @@ describe("landing", () => {
     head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
     git(clone, "push", "-q", "origin", "feat/264");
     gh = {
-      view: { url: PR, state: "OPEN", isDraft: false, headRefOid: head, baseRefName: "main", mergeStateStatus: "CLEAN" },
+      view: { url: PR, state: "OPEN", isDraft: false, headRefOid: head, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: "" },
       checks: [{ name: "test", bucket: "pass" }],
       merged: false,
       calls: [],
     };
     const lane = join(paths.state, "lanes", "api-264");
     writeFileSync(join(lane, "status"), `waiting-merge: ${PR}\n`);
-    writeFileSync(join(lane, "report.md"), `## Proof\n\nVerified by dijkstra-1: https://ci/1, ${head.slice(0, 12)}, ok ok\n`);
+    writeJson(join(paths.state, "repos.json"), { api: { mergePolicy: "self" } });
     ledger({ verdicts: [["ken-thompson-review", "ok", head], ["theo-de-raadt", "ok", head]] });
   });
 
@@ -269,16 +269,54 @@ describe("landing", () => {
   test("names each gap of the PR and of the proof, and merges nothing", () => {
     gh.view = { ...gh.view, baseRefName: "feat/263", mergeStateStatus: "BEHIND" };
     gh.checks = [{ name: "test", bucket: "pending" }];
-    writeFileSync(join(paths.state, "lanes", "api-264", "report.md"), "## Proof\n\nVerified by dijkstra-1: https://ci/1, 0000000, ok\n");
     const r = land(paths, "api-264", opts());
     expect(r.merged).toBe(false);
     expect(r.gaps).toEqual([
       "the base is feat/263, not main: land the PR below it first",
       "the branch is behind its base: steer the Ken to rebase on a fresh default branch, push with a lease, and give you the new head SHA",
       "the check test is pending",
-      `the report has no Verified by line for ${head}: steer the Ken to write waiting-verify: again`,
     ]);
     expect(gh.merged).toBe(false);
+  });
+
+  const status = () => readFileSync(join(paths.state, "lanes", "api-264", "status"), "utf8");
+  const waitForVerify = () => writeFileSync(join(paths.state, "lanes", "api-264", "status"), `waiting-verify: ${PR}\n`);
+
+  test("a proof that holds moves the lane to waiting-merge, which wakes Linus", () => {
+    waitForVerify();
+    expect(verify(paths, "api-264", opts())).toEqual({ pr: PR, head, verified: true, gaps: [], waits: [], notes: [] });
+    expect(status()).toBe(`waiting-merge: ${PR}\n`);
+  });
+
+  test("a gap of the proof goes back to the Ken, and the lane stays", () => {
+    waitForVerify();
+    gh.checks = [{ name: "test", bucket: "fail" }];
+    ledger({ verdicts: [["ken-thompson-review", "ok", head]] });
+    const r = verify(paths, "api-264", opts());
+    expect(r).toMatchObject({ verified: false, gaps: ["the check test is fail", "theo-de-raadt has no verdict"], waits: [] });
+    expect(status()).toBe(`waiting-verify: ${PR}\n`);
+  });
+
+  test("a repo that needs an approval waits for it without a gap, and the approval moves the lane", () => {
+    waitForVerify();
+    writeJson(join(paths.state, "repos.json"), { api: { mergePolicy: "approval" } });
+    gh.view = { ...gh.view, reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED" };
+    expect(verify(paths, "api-264", opts())).toMatchObject({ verified: false, gaps: [], waits: ["the PR waits for the approval of a person"] });
+    expect(status()).toBe(`waiting-verify: ${PR}\n`);
+    writeFileSync(join(paths.state, "lanes", "api-264", "status"), `waiting-merge: ${PR}\n`);
+    expect(land(paths, "api-264", opts()).gaps).toEqual(["the PR waits for the approval of a person"]);
+    waitForVerify();
+    gh.view = { ...gh.view, reviewDecision: "APPROVED", mergeStateStatus: "CLEAN" };
+    expect(verify(paths, "api-264", opts()).verified).toBe(true);
+  });
+
+  test("a repo with no merge policy waits for an approval, so that no PR merges by an omission", () => {
+    waitForVerify();
+    writeJson(join(paths.state, "repos.json"), {});
+    expect(verify(paths, "api-264", opts()).waits).toEqual([
+      "the PR waits for the approval of a person",
+      "repos.json gives no mergePolicy for api: Linus must set it, and until then the PR waits for an approval",
+    ]);
   });
 
   test("a merge state that GitHub does not give is a gap", () => {

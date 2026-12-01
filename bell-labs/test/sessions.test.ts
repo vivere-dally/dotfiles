@@ -26,6 +26,7 @@ const fakeClaude = (name: string, body: string): string => {
 const opts = (program: string, isAgent: (cmd: string) => boolean): SessionOpts => ({
   ...DEFAULT_SESSION_OPTS,
   tmux,
+  current: () => "tmux",
   programs: { claude: program, pi: program },
   isAgent: (_harness, cmd) => isAgent(cmd),
   spawnTimeoutMs: 3000,
@@ -277,7 +278,7 @@ describe("events", () => {
   });
 
   test("a Dijkstra at 80% of its context wakes Linus one time, and again after a restart", () => {
-    writeFileSync(join(paths.state, "sessions.json"), JSON.stringify({ sessions: [{ id: "dijkstra-1", role: "dijkstra", target: "@1", cwd: paths.home, spawnedAt: "" }, { id: "api-264", role: "ken", target: "@2", cwd: paths.home, spawnedAt: "" }] }));
+    writeFileSync(join(paths.state, "sessions.json"), JSON.stringify({ sessions: [{ id: "dijkstra-1", role: "dijkstra", mux: "tmux", target: "@1", cwd: paths.home, spawnedAt: "" }, { id: "api-264", role: "ken", mux: "tmux", target: "@2", cwd: paths.home, spawnedAt: "" }] }));
     context("dijkstra-1", 79);
     context("api-264", 95);
     scan(paths, new Date("2026-11-30T10:00:00Z"));
@@ -330,7 +331,7 @@ describe("the watcher of a Dijkstra", () => {
   });
 
   // Each sleep counts one poll of 1 s, thus a wait takes no real time.
-  const passWatch = (session: SessionOpts = { ...DEFAULT_SESSION_OPTS, tmux }, onPoll: (poll: number) => void = () => {}) => {
+  const passWatch = (session: SessionOpts = { ...DEFAULT_SESSION_OPTS, tmux, current: () => "tmux" }, onPoll: (poll: number) => void = () => {}) => {
     let polls = 0;
     const reasons = dijkstraWatch(paths, "dijkstra-1", {
       pollMs: 1000,

@@ -1,20 +1,24 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { detectMux, type Mux, type MuxKind, type PaneLook, type Runner, rexMux, tmuxMux } from "./mux.ts";
 import { FINDING_FORMAT } from "./review.ts";
-import { readJson, run, update, writeFileAtomic, writeJson, type Paths, type Result } from "./state.ts";
+import { readJson, run, update, writeFileAtomic, writeJson, type Paths } from "./state.ts";
 
 export type Role = "linus" | "dijkstra" | "ken";
 export type Harness = "claude" | "pi";
 export const HARNESSES: Harness[] = ["claude", "pi"];
 
-/** Linus runs in the terminal of the user, thus only these roles run in tmux. */
+/** Linus runs in the terminal of the user, thus only these roles run in tmux or Rex. */
 export type SpawnedRole = Exclude<Role, "linus">;
-export type SessionRecord = { id: string; role: SpawnedRole; harness: Harness; target: string; cwd: string; spawnedAt: string };
+export type SessionRecord = { id: string; role: SpawnedRole; harness: Harness; mux: MuxKind; target: string; cwd: string; spawnedAt: string };
 type SessionRegistry = { sessions: SessionRecord[] };
 
 export type SessionOpts = {
-  tmux: (args: string[], input?: string) => Result;
+  tmux: Runner;
+  rex: Runner;
+  /** The multiplexer that gets a new session. Each later call uses the multiplexer of the record. */
+  current: () => MuxKind;
   programs: Record<Harness, string>;
   isAgent: (harness: Harness, paneCommand: string) => boolean;
   sleep: (ms: number) => void;
@@ -23,9 +27,12 @@ export type SessionOpts = {
 
 export const DEFAULT_SESSION_OPTS: SessionOpts = {
   tmux: (args, input) => run("tmux", args, undefined, input),
+  rex: (args, input) => run("rex", args, undefined, input),
+  current: () => detectMux(process.env),
   programs: { claude: "claude", pi: "pi" },
   // Claude Code sets the title of its process to its version, thus tmux shows `2.1.330`.
-  // Pi runs through Node, thus tmux shows `node`.
+  // Rex shows the name of the executable, which is also a version for the native install.
+  // Pi runs through Node, thus both show `node`.
   isAgent: (harness, cmd) => (harness === "claude" ? cmd === "claude" || /^\d+\.\d+\.\d+$/.test(cmd) : cmd === "node" || cmd === "pi"),
   sleep: (ms) => Bun.sleepSync(ms),
   spawnTimeoutMs: 20_000,
@@ -163,7 +170,7 @@ export const statusLineWarnings = (home = homedir()): string[] => {
     .map((file) => `${file} is missing: the status line cannot record the context use, thus no restart at 80% comes`);
 };
 
-export const tmuxSession = (paths: Paths): string => `bell-labs-${basename(paths.home).replace(/[^A-Za-z0-9_-]/g, "-")}`;
+export const muxSession = (paths: Paths): string => `bell-labs-${basename(paths.home).replace(/[^A-Za-z0-9_-]/g, "-")}`;
 
 export const sessionEnv = (paths: Paths, role: Role, id: string): Record<string, string> => ({
   BELL_LABS_ROLE: role,
@@ -202,55 +209,51 @@ export const piArgs = (a: AgentArgs, systemPrompt: string): string[] => [
 const harnessEnv = (paths: Paths, harness: Harness): Record<string, string> =>
   harness === "pi" ? { PI_GATE_MODE: "unattended", PI_GATE_WRITE_ROOTS: paths.state } : {};
 
-/** The state of each pane of the tmux server, by window id, in one tmux call. No server gives no panes. */
-export const paneStates = (opts: SessionOpts): Map<string, { dead: boolean }> => {
-  const r = opts.tmux(["list-panes", "-a", "-F", "#{window_id} #{pane_dead}"]);
+export const muxOf = (kind: MuxKind, opts: SessionOpts): Mux => (kind === "rex" ? rexMux(opts.rex) : tmuxMux(opts.tmux));
+
+/** The state of the pane of each record, by target. A pane that is gone is missing from the map. */
+export const paneStates = (records: SessionRecord[], opts: SessionOpts): Map<string, { dead: boolean }> => {
   const panes = new Map<string, { dead: boolean }>();
-  if (r.ok) for (const [target, dead] of r.out.split("\n").map((line) => line.split(" "))) if (target) panes.set(target, { dead: dead === "1" });
+  for (const kind of ["tmux", "rex"] as const) {
+    const targets = records.filter((r) => r.mux === kind).map((r) => r.target);
+    if (targets.length > 0) for (const [target, pane] of muxOf(kind, opts).looks(targets)) panes.set(target, pane);
+  }
   return panes;
 };
 
-export const paneState = (target: string, opts: SessionOpts): { exists: boolean; dead: boolean; command: string } => {
-  const r = opts.tmux(["display-message", "-p", "-t", target, "#{pane_dead} #{pane_current_command}"]);
-  if (!r.ok) return { exists: false, dead: true, command: "" };
-  const [dead, ...command] = r.out.split(" ");
-  return { exists: true, dead: dead === "1", command: command.join(" ") };
-};
+export const paneState = (record: Pick<SessionRecord, "mux" | "target">, opts: SessionOpts): PaneLook => muxOf(record.mux, opts).look(record.target);
 
 export type Spawned = SessionRecord & { running: boolean; detail: string; warnings: string[] };
 
 /**
- * Starts a Claude Code or a Pi session in a tmux window, and counts it only when the
+ * Starts a Claude Code or a Pi session in a window of tmux or Rex, and counts it only when the
  * pane runs the agent. A window whose agent does not start is removed, and its last
  * output comes back in `detail`.
  */
 export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: SessionOpts = DEFAULT_SESSION_OPTS): Spawned => {
   if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude or pi in the home folder");
   if (isHalted(paths)) throw new Error("Bell Labs is halted. Run bell-labs resume first");
-  const session = tmuxSession(paths);
+  const session = muxSession(paths);
+  const kind = opts.current();
+  const mux = muxOf(kind, opts);
   const known = registeredSessions(paths).find((s) => s.id === a.id);
-  if (known && paneState(known.target, opts).exists) throw new Error(`${a.id} already runs in window ${known.target}`);
-  const hasSession = opts.tmux(["has-session", "-t", `=${session}`]).ok;
-  const names = hasSession ? opts.tmux(["list-windows", "-t", `=${session}`, "-F", "#{window_name}"]).out.split("\n") : [];
-  if (names.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
+  if (known && paneState(known, opts).exists) throw new Error(`${a.id} already runs in window ${known.target}`);
+  const names = mux.windowNames(session);
+  if (names?.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
 
-  const env = Object.entries({ ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, a.harness) }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+  const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, a.harness) };
   const systemPrompt = writeSystemPrompt(paths, a.role, a.harness);
   const command = [opts.programs[a.harness], ...(a.harness === "pi" ? piArgs(a, systemPrompt) : claudeArgs(a, systemPrompt))];
-  // A window id (@N) is unique in the tmux server. A window name is not, thus the id is the target.
-  const made = hasSession
-    ? opts.tmux(["new-window", "-d", "-P", "-F", "#{window_id}", "-t", `=${session}:`, "-n", a.id, "-c", a.cwd, ...env, "--", ...command])
-    : opts.tmux(["new-session", "-d", "-P", "-F", "#{window_id}", "-s", session, "-n", a.id, "-c", a.cwd, ...env, "--", ...command]);
-  if (!made.ok) throw new Error(`tmux could not start ${a.id}: ${made.err}`);
+  const made = mux.open(session, names !== undefined, { name: a.id, cwd: a.cwd, env, command });
+  if (!made.ok) throw new Error(`${kind} could not start ${a.id}: ${made.err}`);
   const target = made.out;
-  opts.tmux(["set-option", "-w", "-t", target, "remain-on-exit", "on"]);
 
   const role: SpawnedRole = a.role;
-  const record: SessionRecord = { id: a.id, role, harness: a.harness, target, cwd: a.cwd, spawnedAt: new Date().toISOString() };
+  const record: SessionRecord = { id: a.id, role, harness: a.harness, mux: kind, target, cwd: a.cwd, spawnedAt: new Date().toISOString() };
   // The Pi extension records the context use itself.
   const warnings = a.harness === "claude" ? statusLineWarnings() : [];
   for (let waited = 0; waited <= opts.spawnTimeoutMs; waited += 250) {
-    const pane = paneState(target, opts);
+    const pane = mux.look(target);
     if (pane.exists && !pane.dead && opts.isAgent(a.harness, pane.command)) {
       update<SessionRegistry>(registryFile(paths), { sessions: [] }, (reg) => {
         reg.sessions = [...reg.sessions.filter((s) => s.id !== a.id), record];
@@ -260,8 +263,8 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
     if (!pane.exists || pane.dead) break;
     opts.sleep(250);
   }
-  const output = opts.tmux(["capture-pane", "-p", "-J", "-t", target, "-S", "-30"]).out;
-  opts.tmux(["kill-window", "-t", target]);
+  const output = mux.capture(target, 30).out;
+  mux.close(target);
   return { ...record, running: false, detail: output || `the pane did not start ${a.harness}`, warnings };
 };
 
@@ -274,25 +277,22 @@ const find = (paths: Paths, id: string): SessionRecord => {
 /** Types a message into the pane of a Dijkstra or a Ken, as a bracketed paste, then presses Enter. */
 export const steer = (paths: Paths, id: string, message: string, opts: SessionOpts = DEFAULT_SESSION_OPTS): void => {
   const record = find(paths, id);
-  const pane = paneState(record.target, opts);
+  const pane = paneState(record, opts);
   if (!pane.exists || pane.dead) throw new Error(`${id} does not run. Spawn it again from its files`);
-  const buffer = `bell-labs-${id}`;
-  const loaded = opts.tmux(["load-buffer", "-b", buffer, "-"], message);
-  if (!loaded.ok) throw new Error(`tmux load-buffer failed: ${loaded.err}`);
-  opts.tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", record.target]);
-  opts.sleep(300);
-  opts.tmux(["send-keys", "-t", record.target, "Enter"]);
+  const pasted = muxOf(record.mux, opts).paste(record.target, message, opts.sleep);
+  if (!pasted.ok) throw new Error(`${record.mux} could not type into ${id}: ${pasted.err}`);
 };
 
 export const peek = (paths: Paths, id: string, lines = 80, opts: SessionOpts = DEFAULT_SESSION_OPTS): string => {
-  const r = opts.tmux(["capture-pane", "-p", "-J", "-t", find(paths, id).target, "-S", `-${lines}`]);
-  if (!r.ok) throw new Error(`tmux capture-pane failed: ${r.err}`);
+  const record = find(paths, id);
+  const r = muxOf(record.mux, opts).capture(record.target, lines);
+  if (!r.ok) throw new Error(`${record.mux} could not capture ${id}: ${r.err}`);
   return r.out;
 };
 
 export const teardown = (paths: Paths, id: string, opts: SessionOpts = DEFAULT_SESSION_OPTS): void => {
   const record = find(paths, id);
-  opts.tmux(["kill-window", "-t", record.target]);
+  muxOf(record.mux, opts).close(record.target);
   update<SessionRegistry>(registryFile(paths), { sessions: [] }, (reg) => {
     reg.sessions = reg.sessions.filter((s) => s.id !== id);
   });
@@ -300,7 +300,7 @@ export const teardown = (paths: Paths, id: string, opts: SessionOpts = DEFAULT_S
 
 export const sessionsMarkdown = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): string => {
   const rows = registeredSessions(paths).map((s) => {
-    const pane = paneState(s.target, opts);
+    const pane = paneState(s, opts);
     const state = !pane.exists ? "gone" : pane.dead ? "dead" : opts.isAgent(s.harness, pane.command) ? "runs" : `runs ${pane.command}, not ${s.harness}`;
     return `| ${s.id} | ${s.role} | ${s.harness} | ${state} | ${s.cwd} | ${s.spawnedAt} |`;
   });
@@ -336,7 +336,7 @@ export const halt = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): { 
 export const kill = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): { killed: string[] } => {
   writeFileSync(haltFile(paths), `killed at ${new Date().toISOString()}\n`);
   const killed = registeredSessions(paths).map((s) => {
-    opts.tmux(["kill-window", "-t", s.target]);
+    muxOf(s.mux, opts).close(s.target);
     return s.id;
   });
   writeJson(registryFile(paths), { sessions: [] });

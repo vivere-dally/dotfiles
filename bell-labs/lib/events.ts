@@ -136,8 +136,8 @@ const lookAt = (paths: Paths, id: string, opts: SessionOpts): DijkstraLook => {
   const list = join(paths.state, "dijkstra", id, "lanes");
   const lanes = existsSync(list) ? readFileSync(list, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
   const sessions = new Map(registeredSessions(paths).map((s) => [s.id, s]));
-  // A poll every 2 seconds, for each lane, would start a tmux process for each pane.
-  const panes = lanes.some((lane) => sessions.has(lane)) ? paneStates(opts) : new Map<string, { dead: boolean }>();
+  const watched = lanes.flatMap((lane) => sessions.get(lane) ?? []);
+  const panes = watched.length > 0 ? paneStates(watched, opts) : new Map<string, { dead: boolean }>();
   const look: Record<string, LaneLook> = {};
   for (const lane of lanes) {
     const file = statusFile(paths, lane);

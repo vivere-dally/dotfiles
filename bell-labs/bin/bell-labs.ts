@@ -7,7 +7,7 @@ import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib
 import { halt, type Harness, HARNESSES, kill, PROTOCOL, peek, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
 import { writePiAgents } from "../lib/pi-agents.ts";
 import { checkFindings, reviewTheo } from "../lib/review.ts";
-import { DEFAULT_LAND_OPTS, land, landPr, revert } from "../lib/landing.ts";
+import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
@@ -40,6 +40,7 @@ const USAGE = `Usage: bell-labs <command>
   review theo --issue <issue> [--base <branch>]
                                          Run Theo on GLM through Pi for the branch in the current folder
   findings check <lane> [--head <sha>]   Check the findings ledger of a lane against the panel and the head
+  verify <lane>                          Check the proof of a lane at waiting-verify:, and write waiting-merge: when it holds
   land <lane> [--dry-run]                Merge the PR of a lane when each landing check holds on its head
   land --pr <url> [--dry-run]            Merge a PR of no lane (a revert) when its state and checks hold
   revert <pr>                            Open the revert PR of a merged PR
@@ -64,7 +65,7 @@ const main = (argv: string[]): unknown => {
     if (!value) throw new Error(`missing ${what}\n\n${USAGE}`);
     return value;
   };
-  const command = ["start", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "land", "revert", "halt", "kill", "resume"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  const command = ["start", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "verify", "land", "revert", "halt", "kill", "resume"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
   const harness = (flag(argv, "--harness") ?? "claude") as Harness;
   if (!HARNESSES.includes(harness)) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harness}`);
   switch (command) {
@@ -87,6 +88,11 @@ const main = (argv: string[]): unknown => {
       const opts = { ...DEFAULT_LAND_OPTS, dryRun: argv.includes("--dry-run") };
       const pr = flag(argv, "--pr");
       const r = pr ? landPr(pr, opts) : land(paths, need(action, "<lane>"), opts);
+      if (r.gaps.length) process.exitCode = 1;
+      return r;
+    }
+    case "verify": {
+      const r = verify(paths, need(action, "<lane>"));
       if (r.gaps.length) process.exitCode = 1;
       return r;
     }

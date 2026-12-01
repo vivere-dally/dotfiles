@@ -5,9 +5,9 @@ Linus reads this file when a lane writes `waiting-merge:`. Linus owns one landin
 ## Before the merge
 
 1. Run `bell-labs land <lane> --dry-run`. It names each gap of the mechanical checks (see "The merge"). Act on each gap before you continue.
-2. Read the merge policy of the repo in `REPOS.md`:
-   - Self: Linus merges, unless a trigger applies.
-   - Human approval: Dijkstra writes `waiting-merge:` only after the approval. Run `gh pr view <pr> --json reviewDecision` again. If it is not `APPROVED` (for example, a new push dismissed the approval), steer the Ken to write `waiting-verify: <PR URL>` again, and acknowledge the event.
+2. The merge policy of the repo is `mergePolicy` in `repos.json`:
+   - `self`: Linus merges, unless a trigger applies.
+   - `approval`: a person must approve the PR. `bell-labs land` names a missing approval as a gap. If a new push dismissed the approval, steer the Ken to write `waiting-verify: <PR URL>` again, and acknowledge the event.
 3. Make a card, and wait for the answer, when one of these triggers applies:
    - a migration that changes or deletes data
    - auth and permission code
@@ -27,7 +27,7 @@ Run `bell-labs land <lane>`. It merges only when each check holds on the head SH
 - The PR is open, it is not a draft, and its base is the default branch.
 - GitHub gives a clean merge state. When the branch is behind, steer the Ken: "Rebase on a fresh origin/<default>, push with a lease, and give me the new head SHA."
 - Each check on the head passed.
-- The report has a `Verified by` line for the head.
+- Where the merge policy is `approval`, a person approved the PR. A repo with no merge policy needs an approval too.
 - `bell-labs findings check` passes on the head. A rebase that changed the change itself needs a review of the difference first.
 
 Then it runs `gh pr merge --rebase --delete-branch --match-head-commit <head>`, reads the state back, writes `done: <PR URL> merged`, tears the session down, and frees the clone. Move the item in `PIPELINE.md`.

@@ -20,6 +20,8 @@ export type RepoConfig = {
   setup?: string;
   /** Claude Code deny rules for this repo, for example a reset recipe that reaches outside the slot. */
   deny?: string[];
+  /** `approval`: a person must approve each PR before Bell Labs merges it. With no value, a PR waits for an approval. */
+  mergePolicy?: "self" | "approval";
 };
 
 export type CloneOpts = { docker: (args: string[]) => Result; gh: (args: string[]) => Result };

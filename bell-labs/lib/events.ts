@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { verify } from "./landing.ts";
 import { DEFAULT_SESSION_OPTS, isHalted, paneStates, registeredSessions, type SessionOpts } from "./sessions.ts";
 import { readJson, withLock, writeJson, type Paths } from "./state.ts";
 
@@ -110,14 +111,25 @@ type WaitTier = keyof typeof DIJKSTRA_WAIT_S;
 const WAIT_KINDS = new Set(["waiting-ci", "waiting-user", "waiting-verify", "waiting-merge", "needs-decision"]);
 
 type LaneLook = { status: string; written: number; pane: "runs" | "down" | "none"; context: number };
-type DijkstraLook = { lanes: string[]; look: Record<string, LaneLook> };
+/** The last `verify` of each lane: the time of the status file that it saw, and its own time. */
+type Verifications = Record<string, { written: number; at: number }>;
+type DijkstraLook = { lanes: string[]; look: Record<string, LaneLook>; verified?: Verifications };
 
-export type DijkstraWatchOpts = { pollMs: number; sleep: (ms: number) => void; waitMs: Record<WaitTier, number>; session: SessionOpts };
+export type DijkstraWatchOpts = {
+  pollMs: number;
+  sleep: (ms: number) => void;
+  waitMs: Record<WaitTier, number>;
+  session: SessionOpts;
+  verify: (paths: Paths, lane: string) => { gaps: string[] };
+  now: () => number;
+};
 export const DEFAULT_DIJKSTRA_WATCH_OPTS: DijkstraWatchOpts = {
   pollMs: 2000,
   sleep: Bun.sleepSync,
   waitMs: { working: DIJKSTRA_WAIT_S.working * 1000, waiting: DIJKSTRA_WAIT_S.waiting * 1000, idle: DIJKSTRA_WAIT_S.idle * 1000 },
   session: DEFAULT_SESSION_OPTS,
+  verify: (paths, lane) => verify(paths, lane),
+  now: Date.now,
 };
 
 const lookAt = (paths: Paths, id: string, opts: SessionOpts): DijkstraLook => {
@@ -147,15 +159,38 @@ const tierOf = (now: DijkstraLook): WaitTier => {
   return kinds.some((k) => WAIT_KINDS.has(k)) ? "waiting" : "idle";
 };
 
-/** What needs the Dijkstra now: a proof that Ken wrote again, a pane that stopped, a context that reached 80%. */
+/** What needs the Dijkstra now: a pane that stopped, a context that reached 80%, a change of its lanes. */
 const needs = (before: DijkstraLook, now: DijkstraLook): string[] => {
   const reasons = before.lanes.join("\n") === now.lanes.join("\n") ? [] : ["your lane list changed"];
   for (const lane of now.lanes) {
     const was = before.look[lane];
     const is = now.look[lane];
-    if (is.status.startsWith("waiting-verify:") && (was?.status !== is.status || was?.written !== is.written)) reasons.push(`${lane}: ${is.status}`);
     if (was?.pane === "runs" && is.pane === "down") reasons.push(`${lane}: the pane stopped`);
     if ((was?.context ?? 0) < RESTART_PERCENT && is.context >= RESTART_PERCENT) reasons.push(`${lane}: context ${is.context}%`);
+  }
+  return reasons;
+};
+
+/**
+ * Runs `verify` for each proof that the Ken wrote or wrote again, and again after the wait of a
+ * waiting lane, because an approval or a running check closes without the Ken. `verify` calls
+ * GitHub, thus it does not run at each poll. A proof that holds goes to Linus with no pass of
+ * the Dijkstra. A gap, or a `verify` that fails, needs the Dijkstra.
+ */
+const verifyProofs = (paths: Paths, now: DijkstraLook, verified: Verifications, opts: DijkstraWatchOpts): string[] => {
+  const reasons: string[] = [];
+  for (const lane of now.lanes) {
+    const { status, written } = now.look[lane];
+    const last = verified[lane];
+    if (!status.startsWith("waiting-verify:")) continue;
+    if (last && last.written === written && opts.now() - last.at < opts.waitMs.waiting) continue;
+    verified[lane] = { written, at: opts.now() };
+    try {
+      const { gaps } = opts.verify(paths, lane);
+      if (gaps.length) reasons.push(`${lane}: the proof has gaps: ${gaps.join("; ")}`);
+    } catch (error) {
+      reasons.push(`${lane}: bell-labs verify failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   return reasons;
 };
@@ -168,16 +203,17 @@ const needs = (before: DijkstraLook, now: DijkstraLook): string[] => {
 export const dijkstraWatch = (paths: Paths, id: string, opts: DijkstraWatchOpts = DEFAULT_DIJKSTRA_WATCH_OPTS): string[] => {
   const seenFile = join(paths.state, "dijkstra", id, "watch.json");
   const before = readJson<DijkstraLook | null>(seenFile, null) ?? lookAt(paths, id, opts.session);
+  const verified: Verifications = { ...before.verified };
   let halted = false;
   for (let waited = 0; ; waited += opts.pollMs) {
     if (isHalted(paths)) halted = true;
     else {
       const now = lookAt(paths, id, opts.session);
-      const reasons = halted ? ["Bell Labs resumed"] : needs(before, now);
+      const reasons = halted ? ["Bell Labs resumed"] : [...needs(before, now), ...verifyProofs(paths, now, verified, opts)];
       const limit = opts.waitMs[tierOf(now)];
       if (reasons.length === 0 && waited >= limit) reasons.push(`no lane needed you for ${Math.round(limit / 1000)} s`);
       if (reasons.length) {
-        writeJson(seenFile, now);
+        writeJson(seenFile, { ...now, verified: Object.fromEntries(Object.entries(verified).filter(([lane]) => now.lanes.includes(lane))) });
         return reasons;
       }
     }

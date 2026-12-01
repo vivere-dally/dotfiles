@@ -101,7 +101,10 @@ if command -v fzf >/dev/null 2>&1; then
     source <(fzf --zsh)
 fi
 
-[[ -r $HOME/.local/bin/env ]] && . "$HOME/.local/bin/env"
+case ":$PATH:" in
+    *:"$HOME/.local/bin":*) ;;
+    *) export PATH="$HOME/.local/bin:$PATH" ;;
+esac
 export PATH=$PATH:$HOME/.local/bin
 
 my-oc() {

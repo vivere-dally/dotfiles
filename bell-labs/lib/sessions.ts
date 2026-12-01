@@ -8,7 +8,9 @@ export type Role = "linus" | "dijkstra" | "ken";
 export type Harness = "claude" | "pi";
 export const HARNESSES: Harness[] = ["claude", "pi"];
 
-export type SessionRecord = { id: string; role: Role; harness: Harness; target: string; cwd: string; spawnedAt: string };
+/** Linus runs in the terminal of the user, thus only these roles run in tmux. */
+export type SpawnedRole = Exclude<Role, "linus">;
+export type SessionRecord = { id: string; role: SpawnedRole; harness: Harness; target: string; cwd: string; spawnedAt: string };
 type SessionRegistry = { sessions: SessionRecord[] };
 
 export type SessionOpts = {
@@ -243,7 +245,8 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   const target = made.out;
   opts.tmux(["set-option", "-w", "-t", target, "remain-on-exit", "on"]);
 
-  const record: SessionRecord = { id: a.id, role: a.role, harness: a.harness, target, cwd: a.cwd, spawnedAt: new Date().toISOString() };
+  const role: SpawnedRole = a.role;
+  const record: SessionRecord = { id: a.id, role, harness: a.harness, target, cwd: a.cwd, spawnedAt: new Date().toISOString() };
   // The Pi extension records the context use itself.
   const warnings = a.harness === "claude" ? statusLineWarnings() : [];
   for (let waited = 0; waited <= opts.spawnTimeoutMs; waited += 250) {
@@ -308,8 +311,7 @@ export const sessionsMarkdown = (paths: Paths, opts: SessionOpts = DEFAULT_SESSI
 export const haltFile = (paths: Paths): string => join(paths.state, "halt");
 export const isHalted = (paths: Paths): boolean => existsSync(haltFile(paths));
 
-const HALT_MESSAGE: Record<Role, string> = {
-  linus: "",
+const HALT_MESSAGE: Record<SpawnedRole, string> = {
   ken: "Bell Labs halts. Finish the step that runs now, write your handover into the report, set the status to `parked: halted by the user`, and stop.",
   dijkstra: "Bell Labs halts. Take no action on your lanes. The watcher starts your next pass when Bell Labs resumes.",
 };

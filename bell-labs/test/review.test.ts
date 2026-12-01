@@ -85,6 +85,19 @@ describe("the same change", () => {
     expect(sameChange(clone, "origin/main", reviewed, edited)).toBe(false);
   });
 
+  test("the OpenSpec archive after the review keeps the change, and an edit of the code does not", () => {
+    commit(clone, "openspec/changes/add-a/specs/a/spec.md", "## ADDED Requirements\n", "Propose a");
+    const reviewed = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    // opsx:sync puts the delta into the specs, and opsx:archive removes the change folder.
+    commit(clone, "openspec/specs/a/spec.md", "## Requirements\n", "Sync a");
+    git(clone, "rm", "-q", "-r", "openspec/changes/add-a");
+    git(clone, "commit", "-q", "-m", "Archive add-a");
+    const archived = git(clone, "rev-parse", "HEAD");
+    expect(sameChange(clone, "origin/main", reviewed, archived)).toBe(true);
+    const edited = commit(clone, "src/app.ts", "export const a = 2;\n", "Change a");
+    expect(sameChange(clone, "origin/main", reviewed, edited)).toBe(false);
+  });
+
   test("in a stack, the verdict of the upper lane holds after the lower lane lands", () => {
     const lower = commit(clone, "src/lower.ts", "export const lower = 1;\n", "Add lower");
     git(clone, "switch", "-q", "-c", "feat/265");

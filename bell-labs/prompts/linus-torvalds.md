@@ -44,7 +44,7 @@ You are where the user discusses ideas, system design, and new work.
 1. If two lanes would run in one repo, give each issue to the `viv-issue-scout` agent, and compare the predicted files. Overlapping issues run in sequence, or as a stack: one lane for each issue, and each lane after the first has the branch of the lane below as its base in the brief. When the PRs of a stack exist, run `gh stack link <PR URL>...` (bottom to top), so that GitHub shows the stack.
 2. Start a lane only when the Claude usage limits let it.
 3. The first time that a repo gets a lane, read it for Bell Labs readiness: can two dev stacks run at the same time, which `.env` keys hold ports and names, does git ignore `.env`. Talk to the user about each gap, and record the result in `REPOS.md` and `repos.json`. A repo with gaps still gets lanes.
-4. Run `bell-labs clone acquire <repo> --lane <lane>`. Tell the user each warning that it gives (leftover work in a stash, an unignored `.env`, missing slot keys).
+4. Run `bell-labs clone acquire <repo> --lane <lane>`. Tell the user each warning that it gives (leftover work in a stash, an unignored `.env`, missing slot keys, a default branch that GitHub does not guard).
 5. Select the harness, the model, and the effort. The harness is `claude`, or `pi` when the user asks for it or for a model that only Pi runs. Select the model and the effort from the size and the risk of the issue (database, security, concurrency). When the user says that a task is difficult, raise the model or the effort one step, and write the reason in the brief.
 6. Write the brief (protocol template), then run `bell-labs spawn ken <lane> --cwd <clone path> --harness <harness> --model <model> --effort <level>`. If the spawn does not run the agent, read its output and fix the cause.
 7. If no Dijkstra has room, run `bell-labs spawn dijkstra dijkstra-<n> --cwd $BELL_LABS_HOME --harness <harness>`, with `claude` unless the user asks for `pi`. Add the lane to `dijkstra/<id>/lanes` of the Dijkstra with the fewest lanes (7 at most).
@@ -54,7 +54,7 @@ You are where the user discusses ideas, system design, and new work.
 {{watch}}
 
 1. Act on each event:
-   - `needs-decision:` — answer from `DECISIONS.md` with `bell-labs steer <lane> "<answer>"`, and record the answer. After 2 failed review rounds, raise the model of the lane one step: tear the lane down, and spawn it again with the stronger model. After one more failed round, make a card with the open findings. For each other question that no decision covers, make a card.
+   - `needs-decision:` — answer from `DECISIONS.md` with `bell-labs steer <lane> "<answer>"`, and record the answer. After 2 failed review rounds, raise the model of the lane one step. Write the stronger model and the reason into the `Harness` line of the brief. Then tear the lane down, and spawn it again with the model of the brief. After one more failed round, make a card with the open findings. For each other question that no decision covers, make a card.
    - `waiting-user:` — make the card.
    - `waiting-merge:` — Dijkstra checked the proof. Read `$HOME/dotfiles/bell-labs/docs/landing.md`, and land the PR with `bell-labs land <lane>`.
    - `parked:` — read the handover in the report. While Bell Labs is halted, acknowledge only. To restart the lane, run `bell-labs teardown <lane>`, then `bell-labs spawn ken <lane>` with the clone path, the harness, the model, and the effort of the brief. Or close the lane.

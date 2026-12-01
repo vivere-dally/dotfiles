@@ -218,6 +218,8 @@ Each Bell Labs session starts with `--settings bell-labs/settings/session.json`.
 
 Each repo can add deny rules in `repos.json` (`deny`), for example a reset recipe that reaches outside the slot. `bell-labs clone acquire` writes them into the `.claude/settings.local.json` of the clone. `REPOS.md` records the server rules of each repo, for example its rulesets and push protection.
 
+The deny rules see only the plain forms of a command, for example not `git -C <path> push origin main`. The guarantee is a server rule: a ruleset that requires a pull request, with no bypass for the user. `bell-labs clone acquire` warns when GitHub does not stop a direct push to the default branch, and Linus tells the user.
+
 ### The landing queue
 
 Linus owns one landing queue for each repo. For each PR, in order:
@@ -363,7 +365,7 @@ Proposed language for the CLI and the permit server: TypeScript on Bun, because 
 | Watcher | A status change wakes an idle Linus, and no event is lost across a Linus restart. |
 | Landing | A rebase that changes the tree triggers a review. A red `main` after a merge leads to a revert. |
 | Supervisor | After a usage-limit stop, the panes resume. A dead Ken starts again from its files. |
-| Restarts | A Ken at 80% context starts again and continues from `next:`. |
+| Restarts | A Ken at 80% context starts again and continues from `next:`. Before the first live lane, one Ken runs until its context is full: the restart must come at 80%, before an overflow. |
 | Rule layers | A Ken, its subagents, and `pi -p` get the craft layer only. Linus also gets the conversation layer. A plain session gets each layer. (Done on 2026-12-01 with `claude -p`, an `InstructionsLoaded` hook, and a custom subagent: `claudeMdExcludes` from `--settings` reaches the subagent, and a glob on the real path matches through the symlinks of `~/.claude/rules`. The Pi filter: `bell-labs/test/layers.test.ts`.) |
 
 ## 16. Open points

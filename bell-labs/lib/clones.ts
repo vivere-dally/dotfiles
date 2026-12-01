@@ -22,8 +22,8 @@ export type RepoConfig = {
   deny?: string[];
 };
 
-export type CloneOpts = { docker: (args: string[]) => Result };
-export const DEFAULT_CLONE_OPTS: CloneOpts = { docker: (args) => run("docker", args) };
+export type CloneOpts = { docker: (args: string[]) => Result; gh: (args: string[]) => Result };
+export const DEFAULT_CLONE_OPTS: CloneOpts = { docker: (args) => run("docker", args), gh: (args) => run("gh", args) };
 
 const registryFile = (paths: Paths) => join(paths.state, "clones.json");
 const slotsFile = (paths: Paths) => join(paths.machine, "slots.json");
@@ -106,7 +106,7 @@ export const setEnvKeys = (file: string, keys: Record<string, string>): void => 
 };
 
 /** Removes the containers and volumes of the compose project of one slot, by the compose label, so no other project can match. */
-export const resetSlot = (project: string, opts: CloneOpts = DEFAULT_CLONE_OPTS): string[] => {
+export const resetSlot = (project: string, opts: Pick<CloneOpts, "docker"> = DEFAULT_CLONE_OPTS): string[] => {
   const label = `label=com.docker.compose.project=${project}`;
   const containers = opts.docker(["ps", "-aq", "--filter", label]);
   if (!containers.ok) return [`docker is not available, the slot of ${project} was not reset: ${containers.err}`];
@@ -122,6 +122,29 @@ export const resetSlot = (project: string, opts: CloneOpts = DEFAULT_CLONE_OPTS)
     if (!removed.ok) warnings.push(`docker volume rm failed: ${removed.err}`);
   }
   return warnings;
+};
+
+type BranchRule = { type: string; ruleset_id: number; ruleset_source: string; ruleset_source_type: string };
+
+/**
+ * Why GitHub does not stop a direct push of this user to `branch`, or `undefined` when it does.
+ * The deny rules of `session.json` see only the plain forms of a command, thus the guarantee
+ * is a server rule: a ruleset that requires a pull request (or blocks each update) with no
+ * bypass for the user, or a classic protection that requires reviews and holds for admins.
+ */
+export const openPushReason = (origin: string, branch: string, gh: CloneOpts["gh"]): string | undefined => {
+  const slug = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(origin)?.[1];
+  if (!slug) return `${origin} is not on GitHub: no server rule stops a push to ${branch}`;
+  const rules = gh(["api", `repos/${slug}/rules/branches/${branch}`]);
+  // gh is the only writer of this JSON, the rules of the branch that GitHub documents.
+  const blocking = rules.ok ? (JSON.parse(rules.out || "[]") as BranchRule[]).filter((r) => r.type === "pull_request" || r.type === "update") : [];
+  for (const r of new Map(blocking.map((r) => [r.ruleset_id, r])).values()) {
+    const path = r.ruleset_source_type === "Organization" ? `orgs/${r.ruleset_source}/rulesets/${r.ruleset_id}` : `repos/${slug}/rulesets/${r.ruleset_id}`;
+    if (gh(["api", path, "--jq", ".current_user_can_bypass"]).out === "never") return undefined;
+  }
+  const classic = gh(["api", `repos/${slug}/branches/${branch}/protection`, "--jq", "(.required_pull_request_reviews != null) and .enforce_admins.enabled"]);
+  if (classic.out === "true") return undefined;
+  return `GitHub does not stop a direct push to ${branch} of ${slug}: only the deny rules of session.json do. Ask the user for a ruleset that requires a pull request, with no bypass`;
 };
 
 /** Adds deny rules to the local Claude Code settings of a clone. Rules that are there stay. */
@@ -267,7 +290,8 @@ export const acquire = (paths: Paths, repo: string, lane: string, opts: CloneOpt
     }
     const leftovers = dirty ? saveLeftovers(clone) : [];
     const { slot, branch, warnings } = prepare(paths, clone, opts);
-    return { clone: clone.name, path: clone.path, slot, branch, created, skipped, warnings: [...leftovers, ...warnings] };
+    const open = openPushReason(origin.out, branch, opts.gh);
+    return { clone: clone.name, path: clone.path, slot, branch, created, skipped, warnings: [...leftovers, ...warnings, ...(open ? [open] : [])] };
   } catch (error) {
     update<CloneRegistry>(registryFile(paths), { clones: [] }, (reg) => {
       const entry = reg.clones.find((c) => c.name === clone.name);

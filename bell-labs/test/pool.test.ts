@@ -3,10 +3,10 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquire, type CloneOpts, leaseClone, list, pickClone, release, resetSlot, setEnvKeys } from "../lib/clones.ts";
+import { acquire, type CloneOpts, leaseClone, list, openPushReason, pickClone, release, resetSlot, setEnvKeys } from "../lib/clones.ts";
 import { gatherMemory, projectFolderName, sharedMemoryDir } from "../lib/memory.ts";
 import { panel } from "../lib/panel.ts";
-import { init, pathsFor, type Paths, weeklyTmpClean, writeJson } from "../lib/state.ts";
+import { init, pathsFor, type Paths, type Result, weeklyTmpClean, writeJson } from "../lib/state.ts";
 
 Object.assign(process.env, {
   GIT_CONFIG_GLOBAL: "/dev/null",
@@ -54,7 +54,7 @@ beforeEach(() => {
     api: { slotEnv: { COMPOSE_PROJECT_NAME: "{clone}", APP_PORT: "{port:8090}", DB_PG_PORT: "{port:5432}", API_URL: "http://localhost:{port:8090}" } },
   });
   const calls: string[][] = [];
-  const opts: CloneOpts = { docker: (args) => (calls.push(args), { ok: true, out: "", err: "" }) };
+  const opts: CloneOpts = { docker: (args) => (calls.push(args), { ok: true, out: "", err: "" }), gh: () => ({ ok: true, out: "[]", err: "" }) };
   fx = { root, seed, paths, calls, opts };
 });
 
@@ -145,6 +145,10 @@ describe("clone acquire", () => {
     expect(again).toMatchObject({ clone: "api-eddard-stark", slot: 1, created: false });
     expect(existsSync(join(again.path, "tmp"))).toBe(false);
     expect(sh(again.path, "rev-parse", "HEAD")).toBe(sh(fx.seed, "rev-parse", "HEAD"));
+  });
+
+  test("a clone of a repo that is not on GitHub gets a warning: no server rule stops a push to its default branch", () => {
+    expect(acquire(fx.paths, "api", "api-264", fx.opts).warnings.join("\n")).toContain("is not on GitHub: no server rule stops a push to main");
   });
 
   test("a repo with no slot keys and no ignore of .env still gets a lane, with warnings for Linus", () => {
@@ -353,5 +357,36 @@ describe("tmp weekly", () => {
     expect(existsSync(tmp)).toBe(true);
     expect(weeklyTmpClean(fx.paths, new Date("2026-12-07T09:00:00Z"))).toBe(true);
     expect(existsSync(tmp)).toBe(false);
+  });
+});
+
+describe("the push guard of the default branch", () => {
+  const ORIGIN = "git@github.com:owner/api.git";
+  /** A gh that answers each `gh api <path>` from a table. A path that the table does not hold gives a 404. */
+  const gh = (answers: Record<string, string>) => (args: string[]): Result =>
+    args[1] in answers ? { ok: true, out: answers[args[1]], err: "" } : { ok: false, out: "", err: "gh: Not Found (HTTP 404)" };
+  const rule = (type: string, id: number, source = "owner/api", sourceType = "Repository") =>
+    ({ type, ruleset_id: id, ruleset_source: source, ruleset_source_type: sourceType });
+
+  test("a ruleset that requires a pull request, with no bypass for the user, stops the push", () => {
+    const answers = { "repos/owner/api/rules/branches/main": JSON.stringify([rule("deletion", 7), rule("pull_request", 7)]), "repos/owner/api/rulesets/7": "never" };
+    expect(openPushReason(ORIGIN, "main", gh(answers))).toBeUndefined();
+  });
+
+  test("a ruleset of the organization counts too", () => {
+    const answers = { "repos/owner/api/rules/branches/main": JSON.stringify([rule("update", 9, "owner", "Organization")]), "orgs/owner/rulesets/9": "never" };
+    expect(openPushReason("https://github.com/owner/api.git", "main", gh(answers))).toBeUndefined();
+  });
+
+  test("a ruleset that the user can bypass, or one without a pull request rule, does not stop the push", () => {
+    const bypass = { "repos/owner/api/rules/branches/main": JSON.stringify([rule("pull_request", 7)]), "repos/owner/api/rulesets/7": "always" };
+    expect(openPushReason(ORIGIN, "main", gh(bypass))).toContain("GitHub does not stop a direct push to main of owner/api");
+    const noPr = { "repos/owner/api/rules/branches/main": JSON.stringify([rule("deletion", 7), rule("non_fast_forward", 7)]) };
+    expect(openPushReason(ORIGIN, "main", gh(noPr))).toContain("GitHub does not stop a direct push to main of owner/api");
+  });
+
+  test("a classic protection that requires reviews and holds for admins stops the push", () => {
+    const answers = { "repos/owner/api/rules/branches/main": "[]", "repos/owner/api/branches/main/protection": "true" };
+    expect(openPushReason(ORIGIN, "main", gh(answers))).toBeUndefined();
   });
 });

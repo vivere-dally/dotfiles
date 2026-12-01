@@ -90,6 +90,10 @@ export const parseLedger = (text: string): { verdicts: Verdict[]; findings: Find
 /**
  * The patch id of the own change of `commit`: its commits that `base` does not hold yet,
  * by patch. In a stack, the commits of the lane below count as held after that lane lands.
+ *
+ * The change leaves out `openspec/`. Ken archives the OpenSpec change after the last review
+ * (ken-thompson.md), which moves the reviewed spec deltas into `openspec/specs/`. The cost:
+ * an edit of a spec after the review lands without a review. A change of code never does.
  */
 const ownChange = (clone: string, base: string, commit: string): string => {
   const own = git(clone, "cherry", base, commit)
@@ -97,7 +101,7 @@ const ownChange = (clone: string, base: string, commit: string): string => {
     .filter((line) => line.startsWith("+ "))
     .map((line) => line.slice(2));
   if (own.length === 0) return "";
-  const diff = git(clone, "diff", `${own[0]}^`, commit).out;
+  const diff = git(clone, "diff", `${own[0]}^`, commit, "--", ".", ":(exclude)openspec/").out;
   return diff ? run("git", ["patch-id", "--stable"], clone, `${diff}\n`).out.split(" ")[0] : "";
 };
 

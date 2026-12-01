@@ -45,13 +45,22 @@ describe("the rule layers", () => {
   });
 
   test("a Ken and a Dijkstra skip each conversation and consent rule file of Claude Code, and Linus only the consent files", () => {
-    const skipped = (globs: string[]) =>
-      claudeRules.filter((f) => globs.some((g) => new Bun.Glob(g).match(`/Users/someone/.claude/rules/${f}`))).sort();
+    // Claude Code matches the real path of a rule file: a rendered file in the build, or a linked file in the dotfiles.
+    const realPath = (f: string) =>
+      f.endsWith(".md") && lstatSync(join(out, "claude", "rules", f)).isSymbolicLink()
+        ? `/Users/someone/dotfiles/llm-capabilities/rules/${f}`
+        : `/Users/someone/.local/share/llm-capabilities/claude/rules/${f}`;
+    const skipped = (globs: string[]) => claudeRules.filter((f) => globs.some((g) => new Bun.Glob(g).match(realPath(f)))).sort();
     const session = JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { claudeMdExcludes: string[] };
     expect(session.claudeMdExcludes).toEqual(ruleExcludes("ken"));
     expect(ruleExcludes("dijkstra")).toEqual(ruleExcludes("ken"));
     expect(skipped(session.claudeMdExcludes)).toEqual(claudeRules.filter((f) => /^(conversation|consent)-/.test(f)).sort());
     expect(skipped(ruleExcludes("linus"))).toEqual(claudeRules.filter((f) => f.startsWith("consent-")).sort());
+  });
+
+  test("the rules of a repo stay, also when their names have the prefix of a layer", () => {
+    const repoRule = "/Users/someone/repos/api/.claude/rules/consent-migrations.md";
+    expect(ruleExcludes("ken").some((g) => new Bun.Glob(g).match(repoRule))).toBe(false);
   });
 
   test("the Linus settings add the consent excludes, and keep those of the user", () => {
@@ -78,7 +87,10 @@ describe("the rules in the prompt of a Pi session", () => {
     watch: () => () => {},
     setTimer: () => () => {},
     denyRules: () => [],
+    agentDir: () => "/Users/someone/.pi/agent",
   };
+  // A repo file that holds a line like a layer marker is not a rules file of the user.
+  const REPO_RULES = "# The rules of the repo\n<!-- rule layer: consent -->\nAsk the team before a migration.\n";
 
   /** The context files of one run of a Pi that starts in `cwd`, after the extension changed them. */
   const contextFor = (cwd: string, hasUI = true) => {
@@ -89,7 +101,7 @@ describe("the rules in the prompt of a Pi session", () => {
     for (const h of handlers.session_start ?? []) h({}, ctx);
     const contextFiles = [
       { path: "/Users/someone/.pi/agent/AGENTS.md", content: piRules },
-      { path: join(cwd, "AGENTS.md"), content: "# The rules of the repo\n" },
+      { path: join(cwd, "AGENTS.md"), content: REPO_RULES },
     ];
     for (const h of handlers.before_agent_start ?? []) h({ systemPromptOptions: { sections: {}, contextFiles } }, ctx);
     return { rules: contextFiles[0].content, repo: contextFiles[1].content };
@@ -117,7 +129,7 @@ describe("the rules in the prompt of a Pi session", () => {
     for (const { rules, repo } of runs) {
       expect(rules).toContain(CRAFT);
       for (const text of [CONVERSATION, CONSENT, PI_CONSENT]) expect(rules).not.toContain(text);
-      expect(repo).toBe("# The rules of the repo\n");
+      expect(repo).toBe(REPO_RULES);
     }
   });
 

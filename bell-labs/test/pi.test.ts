@@ -97,6 +97,7 @@ describe("the bell-labs Pi extension", () => {
       return () => void (timer.cancelled = true);
     },
     denyRules: () => RULES,
+    agentDir: () => join(home, "agent"),
   };
   const ctx = (cwd: string, hasUI = true) => ({
     cwd,
@@ -199,7 +200,21 @@ describe("the bell-labs Pi extension", () => {
     expect(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } })?.[0]).toMatchObject({ block: true });
   });
 
-  test("a session cancels automatic compaction, and keeps /compact", () => {
+  test("a watcher that ends while a run is busy still starts the next pass, after that run", () => {
+    Object.assign(process.env, { BELL_LABS_ROLE: "dijkstra", BELL_LABS_HOME: home, BELL_LABS_ID: "dijkstra-1" });
+    const { pi, sent, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    emit("session_start", {}, ctx(home));
+    emit("agent_start");
+    emit("agent_settled", {}, ctx(home));
+    emit("agent_start");
+    // The watcher stopped on its own a moment before the run started, thus its result still comes.
+    const reasons = ["api-264: the pane stopped"];
+    watches[0].done(reasons);
+    expect(sent).toEqual([{ text: passMessage(reasons), options: { deliverAs: "followUp" } }]);
+  });
+
+    test("a session cancels automatic compaction, and keeps /compact", () => {
     Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264" });
     const { pi, emit } = fakePi();
     registerBellLabs(pi, opts);

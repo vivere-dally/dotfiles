@@ -12,7 +12,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 type Role = "linus" | "dijkstra" | "ken";
@@ -40,6 +40,8 @@ export type BellLabsOpts = {
   watch: <T>(args: string[], done: (result: T) => void, failed: (error: Error) => void) => () => void;
   setTimer: (fn: () => void, ms: number) => () => void;
   denyRules: () => string[];
+  /** The agent folder of Pi, which holds the joined rules of the user (`AGENTS.md`). */
+  agentDir: () => string;
 };
 
 /** A watcher that returns the same unacknowledged events waits this long before it runs again. */
@@ -78,6 +80,7 @@ export const DEFAULT_BELL_LABS_OPTS: BellLabsOpts = {
     return () => clearTimeout(timer);
   },
   denyRules: () => (JSON.parse(readFileSync(join(BELL_LABS(), "settings", "session.json"), "utf8")) as { permissions?: { deny?: string[] } }).permissions?.deny ?? [],
+  agentDir: () => resolve(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent")),
 };
 
 /** A spawned session has the environment of `bell-labs spawn`. A Pi that starts in a Bell Labs home is Linus. */
@@ -177,7 +180,8 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
     if (!session) return;
     stopWatch = opts.watch<string[]>(["dijkstra-watch", session.id, "--home", session.home], (reasons) => {
       stopWatch = undefined;
-      if (!busy) send(passMessage(reasons));
+      // The watcher kept its look, thus these reasons do not come again: a busy run gets them as a follow-up.
+      send(passMessage(reasons));
     }, failed(`dijkstra-watch ${session.id}`));
   };
 
@@ -215,7 +219,9 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
   pi.on("before_agent_start", (event: never) => {
     const options = (event as BeforeAgentStart).systemPromptOptions;
     // A subagent and `pi -p` inherit the role of their session, thus they get its layers too.
-    if (session) for (const file of options?.contextFiles ?? []) file.content = keepLayers(file.content, PI_RULE_LAYERS[session.role]);
+    // Only the rules of the user have layers. A file of a repo stays as it is.
+    const userRules = (file: { path: string }) => resolve(dirname(file.path)) === opts.agentDir();
+    if (session) for (const file of (options?.contextFiles ?? []).filter(userRules)) file.content = keepLayers(file.content, PI_RULE_LAYERS[session.role]);
     // The same text at each run keeps the prompt cache.
     if (interactive && session?.role === "linus" && startText && options?.sections) options.sections["bell-labs"] = startText;
   });

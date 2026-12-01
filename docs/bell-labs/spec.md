@@ -298,6 +298,8 @@ Other rules:
 | `llm-capabilities/rules/` | The rules hold three layers. A file name with the prefix `conversation-` or `consent-` names its layer. Each other file is craft. The rules do not name Bell Labs. |
 | `llm-capabilities/render.ts` | Claude Code gets the flat rule files. The other harnesses get one `AGENTS.md`, with a marker before each layer. |
 | `llm-capabilities/rules/engineering.template.md` | For each session: fix each finding of the work now, a flaky test included. Only a large change of the architecture, or a glaring hole that is tangential to the work, becomes an issue. |
+| Each repo | Linus finds what the repo needs for Bell Labs and talks to the user about it: parallel dev stacks, an ignore rule for `.env`, and old rules that forbid slot migrations or point to the OpenSpec archive. |
+| Each repo with OpenSpec | Ignore `openspec/changes/archive/`. |
 
 The layers:
 
@@ -307,11 +309,9 @@ The layers:
 
 A session skips a layer by delivery, not by text that asks the model which session it is:
 
-- Claude Code: `claudeMdExcludes` in `session.json` (Ken and Dijkstra) and in the settings of Linus. A subagent loads the rule files of its session.
+- Claude Code: `claudeMdExcludes` in `session.json` (Ken and Dijkstra) and in the settings of Linus. A subagent loads the rule files of its session. The globs match the real path of a rule file, under `llm-capabilities/`, thus a rule file of a repo with the same prefix stays.
 - Pi: the `bell-labs` extension keeps the layers of the role in the joined rules file, also in a subagent and in `pi -p`.
 - A plain session gets each layer. It does not depend on the extension.
-| Each repo | Linus finds what the repo needs for Bell Labs and talks to the user about it: parallel dev stacks, an ignore rule for `.env`, and old rules that forbid slot migrations or point to the OpenSpec archive. |
-| Each repo with OpenSpec | Ignore `openspec/changes/archive/`. |
 
 Run `scripts/llm-capabilities.sh` after each change to a template.
 
@@ -364,7 +364,7 @@ Proposed language for the CLI and the permit server: TypeScript on Bun, because 
 | Landing | A rebase that changes the tree triggers a review. A red `main` after a merge leads to a revert. |
 | Supervisor | After a usage-limit stop, the panes resume. A dead Ken starts again from its files. |
 | Restarts | A Ken at 80% context starts again and continues from `next:`. |
-| Rule layers | A Ken, its subagents, and `pi -p` get the craft layer only. Linus also gets the conversation layer. A plain session gets each layer. (`claudeMdExcludes` from `--settings`, through the symlinks of `~/.claude/rules`: done on 2026-12-01 with `claude -p` and an `InstructionsLoaded` hook. The Pi filter: `bell-labs/test/layers.test.ts`.) |
+| Rule layers | A Ken, its subagents, and `pi -p` get the craft layer only. Linus also gets the conversation layer. A plain session gets each layer. (Done on 2026-12-01 with `claude -p`, an `InstructionsLoaded` hook, and a custom subagent: `claudeMdExcludes` from `--settings` reaches the subagent, and a glob on the real path matches through the symlinks of `~/.claude/rules`. The Pi filter: `bell-labs/test/layers.test.ts`.) |
 
 ## 16. Open points
 

@@ -104,9 +104,14 @@ const LIVE_BELL_LABS = "$HOME/dotfiles/bell-labs";
  */
 export const RULE_LAYERS: Record<Role, string[]> = { linus: ["craft", "conversation"], dijkstra: ["craft"], ken: ["craft"] };
 
-/** The `claudeMdExcludes` globs that skip the rule files of each layer that `role` does not get. */
+/**
+ * The `claudeMdExcludes` globs that skip the rule files of each layer that `role` does not
+ * get. Claude Code matches the real path of a rule file too: a rendered file in the build,
+ * or a linked file in the dotfiles. Both are under `llm-capabilities/`, thus a rule file of a
+ * repo never matches, also with the same prefix.
+ */
 export const ruleExcludes = (role: Role): string[] =>
-  ["conversation", "consent"].filter((layer) => !RULE_LAYERS[role].includes(layer)).map((layer) => `**/.claude/rules/${layer}-*`);
+  ["conversation", "consent"].filter((layer) => !RULE_LAYERS[role].includes(layer)).map((layer) => `**/llm-capabilities/**/rules/${layer}-*`);
 
 type ClaudeSettings = {
   env?: Record<string, string>;
@@ -194,6 +199,14 @@ export const piArgs = (a: AgentArgs, systemPrompt: string): string[] => [
  */
 const harnessEnv = (paths: Paths, harness: Harness): Record<string, string> =>
   harness === "pi" ? { PI_GATE_MODE: "unattended", PI_GATE_WRITE_ROOTS: paths.state } : {};
+
+/** The state of each pane of the tmux server, by window id, in one tmux call. No server gives no panes. */
+export const paneStates = (opts: SessionOpts): Map<string, { dead: boolean }> => {
+  const r = opts.tmux(["list-panes", "-a", "-F", "#{window_id} #{pane_dead}"]);
+  const panes = new Map<string, { dead: boolean }>();
+  if (r.ok) for (const [target, dead] of r.out.split("\n").map((line) => line.split(" "))) if (target) panes.set(target, { dead: dead === "1" });
+  return panes;
+};
 
 export const paneState = (target: string, opts: SessionOpts): { exists: boolean; dead: boolean; command: string } => {
   const r = opts.tmux(["display-message", "-p", "-t", target, "#{pane_dead} #{pane_current_command}"]);

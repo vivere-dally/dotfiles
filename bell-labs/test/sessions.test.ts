@@ -366,7 +366,19 @@ describe("the watcher of a Dijkstra", () => {
     expect(passWatch(o)).toEqual({ reasons: ["api-264: the pane stopped"], polls: 0 });
   });
 
-  test("a lane at 80% of its context ends the wait one time", () => {
+  test("a look at the panes is one tmux call, whatever the count of lanes", () => {
+    const claude = fakeClaude("claude-ok", "exec sleep 300");
+    const o = opts(claude, (cmd) => cmd === "sleep");
+    for (const id of ["api-264", "api-301", "web-12"]) spawn(paths, { role: "ken", id, harness: "claude", cwd: bin }, o);
+    lanes("api-264", "api-301", "web-12");
+    let calls = 0;
+    const counted: SessionOpts = { ...o, tmux: (args, input) => (calls++, o.tmux(args, input)) };
+    // One look before the first poll, and one look for each poll and the last: each look is one call.
+    const { polls } = passWatch(counted);
+    expect(calls).toBe(polls + 2);
+  });
+
+    test("a lane at 80% of its context ends the wait one time", () => {
     lanes("api-264");
     status("api-264", "working: tests next: open the PR");
     context("api-264", 79);

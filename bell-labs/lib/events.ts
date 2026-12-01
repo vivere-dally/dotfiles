@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_SESSION_OPTS, isHalted, paneState, registeredSessions, type SessionOpts } from "./sessions.ts";
+import { DEFAULT_SESSION_OPTS, isHalted, paneStates, registeredSessions, type SessionOpts } from "./sessions.ts";
 import { readJson, withLock, writeJson, type Paths } from "./state.ts";
 
 /** The status kinds that need Linus. `working:`, `waiting-ci:`, and `waiting-verify:` belong to Dijkstra. */
@@ -123,16 +123,18 @@ export const DEFAULT_DIJKSTRA_WATCH_OPTS: DijkstraWatchOpts = {
 const lookAt = (paths: Paths, id: string, opts: SessionOpts): DijkstraLook => {
   const list = join(paths.state, "dijkstra", id, "lanes");
   const lanes = existsSync(list) ? readFileSync(list, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
-  const sessions = registeredSessions(paths);
+  const sessions = new Map(registeredSessions(paths).map((s) => [s.id, s]));
+  // A poll every 2 seconds, for each lane, would start a tmux process for each pane.
+  const panes = lanes.some((lane) => sessions.has(lane)) ? paneStates(opts) : new Map<string, { dead: boolean }>();
   const look: Record<string, LaneLook> = {};
   for (const lane of lanes) {
     const file = statusFile(paths, lane);
-    const record = sessions.find((s) => s.id === lane);
-    const pane = record && paneState(record.target, opts);
+    const record = sessions.get(lane);
+    const pane = record && panes.get(record.target);
     look[lane] = {
       status: existsSync(file) ? readStatus(file) : "",
       written: existsSync(file) ? statSync(file).mtimeMs : 0,
-      pane: !pane ? "none" : pane.exists && !pane.dead ? "runs" : "down",
+      pane: !record ? "none" : pane && !pane.dead ? "runs" : "down",
       context: contextOf(paths, lane) ?? 0,
     };
   }

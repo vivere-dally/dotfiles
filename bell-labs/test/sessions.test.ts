@@ -68,22 +68,22 @@ describe("claude arguments", () => {
   });
 
   test("the system prompt file holds the role prompt, then the protocol", () => {
-    const text = readFileSync(writeSystemPrompt(paths, "ken", "claude"), "utf8");
+    const text = readFileSync(writeSystemPrompt(paths, "ken", "claude", "api-264"), "utf8");
     expect(text).toStartWith("# Ken Thompson\n");
     expect(text.indexOf("# Bell Labs protocol")).toBeGreaterThan(text.indexOf("## The lane"));
     expect(text).toContain("Run an agent with the Agent tool.");
-    expect(readFileSync(writeSystemPrompt(paths, "ken", "pi"), "utf8")).toContain("`.claude/skills/openspec-explore/`");
-    const pi = readFileSync(writeSystemPrompt(paths, "dijkstra", "pi"), "utf8");
+    expect(readFileSync(writeSystemPrompt(paths, "ken", "pi", "api-264"), "utf8")).toContain("`.claude/skills/openspec-explore/`");
+    const pi = readFileSync(writeSystemPrompt(paths, "dijkstra", "pi", "dijkstra-1"), "utf8");
     expect(pi).toStartWith("# Edsger W. Dijkstra\n");
     expect(pi).toContain("The `bell-labs` extension runs `bell-labs dijkstra-watch`");
   });
 
   test("a new system prompt file replaces the old file whole, so a session that reads it at its start never gets a part", () => {
-    const file = writeSystemPrompt(paths, "ken", "claude");
+    const file = writeSystemPrompt(paths, "ken", "claude", "api-264");
     writeFileSync(file, "old prompt\n");
     const fd = openSync(file, "r");
     try {
-      writeSystemPrompt(paths, "ken", "claude");
+      writeSystemPrompt(paths, "ken", "claude", "api-264");
       expect(readFileSync(fd, "utf8")).toBe("old prompt\n");
     } finally {
       closeSync(fd);
@@ -163,7 +163,7 @@ describe("spawn", () => {
     const claude = fakeClaude("claude-args", 'echo "ARGS $*"; exec sleep 300');
     const o = opts(claude, (cmd) => cmd === "sleep");
     spawn(paths, { role: "ken", id: "api-502", harness: "claude", difficulty: "medium", cwd: bin }, o);
-    expect(peek(paths, "api-502", 20, o)).toContain(`--append-system-prompt-file ${join(paths.state, "prompts", "ken-claude.md")}`);
+    expect(peek(paths, "api-502", 20, o)).toContain(`--append-system-prompt-file ${join(paths.state, "prompts", "api-502-claude.md")}`);
   });
 
   test("a Pi pane runs pi with the Pi prompt file, and the permission gate denies instead of asking, except in the state folder", () => {
@@ -172,7 +172,7 @@ describe("spawn", () => {
     const got = spawn(paths, { role: "ken", id: "api-503", harness: "pi", model: "zai/glm-5.3", effort: "high", cwd: bin }, o);
     expect(got).toMatchObject({ running: true, harness: "pi" });
     const out = peek(paths, "api-503", 20, o);
-    expect(out).toContain(`--append-system-prompt ${join(paths.state, "prompts", "ken-pi.md")}`);
+    expect(out).toContain(`--append-system-prompt ${join(paths.state, "prompts", "api-503-pi.md")}`);
     expect(out).toContain(`GATE=unattended ROOTS=${paths.state}`);
   });
 
@@ -269,17 +269,17 @@ describe("spawn with a difficulty", () => {
   const rungs: RungsOpts = { piModels: (_paths, provider) => ZAI.filter((m) => m.provider === provider) };
   const echo = (name: string): string => fakeClaude(name, 'echo "ARGS $*"; exec sleep 300');
   const withRungs = (program: string): SessionOpts => ({ ...opts(program, (cmd) => cmd === "sleep"), rungs });
-  const promptOf = (role: "ken" | "dijkstra"): string => readFileSync(join(paths.state, "prompts", `${role}-claude.md`), "utf8");
+  const promptOf = (id: string, harness = "claude"): string => readFileSync(join(paths.state, "prompts", `${id}-${harness}.md`), "utf8");
 
   test("a Ken starts on the rung of its difficulty, and its prompt names the model of its reviewers", () => {
     const o = withRungs(echo("claude-rung"));
     const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin, difficulty: "easy" }, o);
     expect(got).toMatchObject({ running: true, detail: "runs sleep on haiku:medium", difficulty: "easy", model: "haiku", effort: "medium", reviewer: "sonnet:medium" });
     expect(peek(paths, "api-264", 20, o)).toContain("--model haiku --effort medium");
-    expect(promptOf("ken")).toEndWith(
+    expect(promptOf("api-264")).toEndWith(
       "Pass that model and that effort to each of them. Hipp and Stonebraker run on your model.\n",
     );
-    expect(promptOf("ken")).toContain("Linus judged this lane `easy`. You run on `haiku` at `medium`. Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `sonnet` at `medium`");
+    expect(promptOf("api-264")).toContain("Linus judged this lane `easy`. You run on `haiku` at `medium`. Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `sonnet` at `medium`");
     expect(sessionsMarkdown(paths, o)).toContain("| api-264 | ken | claude | runs | haiku:medium |");
   });
 
@@ -287,7 +287,11 @@ describe("spawn with a difficulty", () => {
     const o = withRungs(echo("claude-raise"));
     const got = spawn(paths, { role: "ken", id: "api-301", harness: "claude", cwd: bin, difficulty: "hard", raise: 1 }, o);
     expect(got).toMatchObject({ model: "opus", effort: "high", raise: 1, reviewer: "fable:high" });
-    expect(promptOf("ken")).toContain("Linus judged this lane `hard`, and raised it 1 rung.");
+    expect(promptOf("api-301")).toContain("Linus judged this lane `hard`, and raised it 1 rung.");
+    // A second Ken has its own prompt file: the rung of one lane never reaches the prompt of another.
+    spawn(paths, { role: "ken", id: "api-302", harness: "claude", cwd: bin, difficulty: "easy" }, withRungs(echo("claude-second")));
+    expect(promptOf("api-302")).toContain("You run on `haiku` at `medium`");
+    expect(promptOf("api-301")).toContain("You run on `opus` at `high`");
   });
 
   test("a raise past the top rung makes a card, and no session", () => {
@@ -301,7 +305,7 @@ describe("spawn with a difficulty", () => {
   test("a Dijkstra starts at medium when Linus gives no difficulty", () => {
     const got = spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "claude", cwd: bin }, withRungs(echo("claude-dijkstra")));
     expect(got).toMatchObject({ difficulty: "medium", model: "sonnet", effort: "medium" });
-    expect(promptOf("dijkstra")).not.toContain("## Your rung");
+    expect(promptOf("dijkstra-1")).not.toContain("## Your rung");
   });
 
   test("a Ken needs a difficulty, or a model with an effort", () => {
@@ -310,7 +314,7 @@ describe("spawn with a difficulty", () => {
     const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin, model: "opus", effort: "low" }, o);
     expect(got).toMatchObject({ model: "opus", effort: "low", detail: "runs sleep on opus:low" });
     expect(got.difficulty).toBeUndefined();
-    expect(promptOf("ken")).not.toContain("## Your rung");
+    expect(promptOf("api-264")).not.toContain("## Your rung");
   });
 
   test("the harness defaults to the one that start recorded for Linus, and a Pi spawn takes its model from the provider", () => {
@@ -320,7 +324,65 @@ describe("spawn with a difficulty", () => {
     const got = spawn(paths, { role: "ken", id: "api-503", cwd: bin, difficulty: "extreme" }, o);
     expect(got).toMatchObject({ harness: "pi", model: "zai/glm-5.4", effort: "high", reviewer: "zai/glm-5.4:high" });
     expect(peek(paths, "api-503", 20, o)).toContain("--model zai/glm-5.4 --thinking high");
-    expect(readFileSync(join(paths.state, "prompts", "ken-pi.md"), "utf8")).toContain("## Your rung");
+    expect(promptOf("api-503", "pi")).toContain("## Your rung");
+  });
+
+  test("a Dijkstra with a model and an effort runs on them: no rung, no provider, no difficulty in the record", () => {
+    const saved = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = join(paths.home, "no-agent-dir");
+    try {
+      const pi = fakeClaude("pi-fixed", 'echo "ARGS $*"; exec sleep 300');
+      const o: SessionOpts = { ...opts(pi, (cmd) => cmd === "sleep"), programs: { claude: "false", pi } };
+      const got = spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "pi", cwd: bin, model: "zai/glm-5.3", effort: "high" }, o);
+      expect(got).toMatchObject({ model: "zai/glm-5.3", effort: "high", detail: "runs sleep on zai/glm-5.3:high" });
+      expect(got.difficulty).toBeUndefined();
+      expect(got.reviewer).toBeUndefined();
+    } finally {
+      if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = saved;
+    }
+  });
+
+  test("the status-line warnings come with the resolved harness, also when the spawn gives none", () => {
+    let asked = 0;
+    const claude = fakeClaude("claude-warnings", "exec sleep 300");
+    const o: SessionOpts = { ...withRungs(claude), statusLineWarnings: () => (asked++, ["a file of the status line is missing"]) };
+    const got = spawn(paths, { role: "ken", id: "api-264", difficulty: "medium", cwd: bin }, o);
+    expect(asked).toBe(1);
+    expect(got.warnings).toEqual(["a file of the status line is missing"]);
+    spawn(paths, { role: "ken", id: "api-503", harness: "pi", cwd: bin, model: "zai/glm-5.3", effort: "high" }, { ...o, programs: { claude: "false", pi: claude } });
+    expect(asked).toBe(1);
+  });
+
+  test("the sessions table has as many delimiter cells as headers", () => {
+    const text = sessionsMarkdown(paths);
+    const [header, delimiter] = text.split("\n");
+    const cells = (line: string) => line.split("|").filter((c) => c.trim() !== "").length;
+    expect(cells(delimiter)).toBe(cells(header));
+  });
+
+  test("the teardown of a Ken removes its prompt file and adds its outcome: the rung, the review rounds, and the last status", () => {
+    const o = withRungs(echo("claude-outcome"));
+    spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin, difficulty: "medium" }, o);
+    mkdirSync(join(paths.state, "lanes", "api-264"), { recursive: true });
+    writeFileSync(join(paths.state, "lanes", "api-264", "status"), "done: https://github.com/o/r/pull/7 merged\n");
+    writeFileSync(join(paths.state, "lanes", "api-264", "report.md"), "## Proof\n\nReview rounds: 2, failed: 1\n");
+    teardown(paths, "api-264", o);
+    expect(existsSync(join(paths.state, "prompts", "api-264-claude.md"))).toBe(false);
+    const outcomes = readFileSync(join(paths.state, "outcomes.md"), "utf8");
+    expect(outcomes).toStartWith("# Outcomes\n\n| Date | Lane | Harness | Difficulty | Raise | Rung | Reviewer | Review rounds | Status |\n");
+    expect(outcomes).toMatch(/\| \d{4}-\d{2}-\d{2}T[^|]+ \| api-264 \| claude \| medium \| 0 \| sonnet:medium \| opus:medium \| Review rounds: 2, failed: 1 \| done: https:\/\/github\.com\/o\/r\/pull\/7 merged \|\n$/);
+  });
+
+  test("the teardown of a Dijkstra adds no outcome, and a Ken with no status gets a dash", () => {
+    const o = withRungs(echo("claude-outcome-2"));
+    spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "claude", cwd: bin }, o);
+    teardown(paths, "dijkstra-1", o);
+    expect(existsSync(join(paths.state, "outcomes.md"))).toBe(false);
+    spawn(paths, { role: "ken", id: "api-301", harness: "claude", cwd: bin, difficulty: "hard", raise: 1 }, o);
+    teardown(paths, "api-301", o);
+    const outcomes = readFileSync(join(paths.state, "outcomes.md"), "utf8");
+    expect(outcomes).toContain(" | api-301 | claude | hard | 1 | opus:high | fable:high | - | - |\n");
   });
 
   test("bell-labs models shows the ladder, and bell-labs start records the harness and the provider", () => {
@@ -332,7 +394,7 @@ describe("spawn with a difficulty", () => {
     expect(readFileSync(join(paths.state, "provider"), "utf8")).toBe("zai\n");
     const table = Bun.spawnSync(["bun", script, "models", "--home", paths.home, "--harness", "claude"], { env });
     expect(table.exitCode).toBe(0);
-    expect(table.stdout.toString()).toContain("| 7 | opus | medium | hard | fable:medium |");
+    expect(table.stdout.toString()).toContain("| 7 | opus | medium | hard | fable:high |");
     const bad = Bun.spawnSync(["bun", script, "spawn", "ken", "api-264", "--cwd", bin, "--difficulty", "nope"], { env });
     expect(bad.exitCode).toBe(1);
     expect(bad.stderr.toString()).toContain("--difficulty takes easy, medium, hard, or extreme, not nope");

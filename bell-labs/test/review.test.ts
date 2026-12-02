@@ -359,7 +359,7 @@ describe("halt and kill", () => {
     run("tmux", ["-L", socket, "kill-server"]);
     const o = fake();
     spawn(paths, { role: "ken", id: "api-264", harness: "claude", difficulty: "medium", cwd: root }, o);
-    spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "pi", cwd: root }, o);
+    spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "pi", model: "zai/glm-5.3", effort: "high", cwd: root }, o);
     expect(halt(paths, o)).toEqual({ steered: ["api-264", "dijkstra-1"], failed: [] });
     Bun.sleepSync(300);
     expect(peek(paths, "api-264", 20, o)).toContain("parked: halted by the user");

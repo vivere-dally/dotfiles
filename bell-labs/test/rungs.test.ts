@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chooseRung, CLAUDE_SCALE, DIFFICULTIES, modelsMarkdown, parseListModelModels, piProvider, piScale, readPiModels, recordedHarness, recordLinus, rungName, rungsOf, scaleFor, type PiModel, type RungsOpts } from "../lib/rungs.ts";
@@ -95,8 +95,20 @@ describe("the rung of a difficulty", () => {
     expect(rungsOf(CLAUDE_SCALE)).toHaveLength(12);
   });
 
-  test("the reviewer runs one model above the author at the effort of the author, and the top model reviews itself one level up", () => {
-    expect(DIFFICULTIES.map((d) => rungName(chooseRung(CLAUDE_SCALE, d).reviewer))).toEqual(["sonnet:medium", "opus:medium", "fable:medium", "fable:xhigh"]);
+  test("the reviewer runs one model above the author at the effort of the author, and never below the level at which its model starts", () => {
+    expect(DIFFICULTIES.map((d) => rungName(chooseRung(CLAUDE_SCALE, d).reviewer))).toEqual(["sonnet:medium", "opus:medium", "fable:high", "fable:xhigh"]);
+  });
+
+  test("the Claude models of a provider: a date in an ID is not a minor version, so the newer model wins", () => {
+    const claude = (id: string): PiModel => ({ provider: "bedrock", id, reasoning: true });
+    const scale = piScale([claude("claude-sonnet-4-20250514"), claude("claude-sonnet-4-5-20250929"), claude("claude-opus-4-20250514"), claude("claude-opus-4-1-20250805")]);
+    expect(scale.entries.map((e) => e.model)).toEqual(["bedrock/claude-sonnet-4-5-20250929", "bedrock/claude-opus-4-1-20250805"]);
+    expect(scale.dropped.map((d) => d.model)).toEqual(["bedrock/claude-sonnet-4-20250514", "bedrock/claude-opus-4-20250514"]);
+  });
+
+  test("a date in the ID of another family is not a minor version either", () => {
+    const kimi = (id: string): PiModel => ({ provider: "moonshot", id, reasoning: true });
+    expect(piScale([kimi("kimi-k2-0905-preview"), kimi("kimi-k2.5")]).entries.map((e) => e.model)).toEqual(["moonshot/kimi-k2-0905-preview", "moonshot/kimi-k2.5"]);
   });
 
   test("a raise is the next rung, and a raise past the top rung makes a card", () => {
@@ -189,13 +201,14 @@ describe("the harness and the provider of Linus", () => {
     rmSync(paths.home, { recursive: true, force: true });
   });
 
-  test("start records the harness and the provider, and spawn reads them back", () => {
+  test("start records the harness and the provider, and spawn reads them back; a Linus without a Pi model removes a stale provider", () => {
     expect(recordedHarness(paths)).toBeUndefined();
     recordLinus(paths, "pi", ZAI);
     expect(readFileSync(join(paths.state, "harness"), "utf8")).toBe("pi\n");
+    expect(readFileSync(join(paths.state, "provider"), "utf8")).toBe("zai\n");
     recordLinus(paths, "claude", undefined);
     expect(recordedHarness(paths)).toBe("claude");
-    expect(readFileSync(join(paths.state, "provider"), "utf8")).toBe("zai\n");
+    expect(existsSync(join(paths.state, "provider"))).toBe(false);
   });
 
   test("the provider of a Pi spawn is the flag, else the recorded provider, else the default provider of Pi", () => {
@@ -223,7 +236,7 @@ describe("the table of the ladder", () => {
     expect(text).toStartWith("Harness `claude`: the aliases of Claude Code");
     expect(text).toContain("| 1 | haiku | medium | easy | sonnet:medium |");
     expect(text).toContain("| 4 | sonnet | medium | medium | opus:medium |");
-    expect(text).toContain("| 7 | opus | medium | hard | fable:medium |");
+    expect(text).toContain("| 7 | opus | medium | hard | fable:high |");
     expect(text).toContain("| 11 | fable | high | extreme | fable:xhigh |");
     expect(text).toContain("| 12 | fable | xhigh |  |  |");
     expect(text).not.toContain("Off the ladder");

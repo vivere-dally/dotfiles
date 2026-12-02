@@ -31,7 +31,7 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | `cards.md` | Linus | The open cards |
 | `REPOS.md`, `repos.json` | Linus | The facts of each repo, and its slot keys and deny rules |
 | `handover.md` | Linus | What the next Linus must know |
-| `clones.json`, `sessions.json`, `events/`, `halt`, `harness`, `provider`, `pi-models.json` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. `start` writes the harness and the provider of Linus, the Pi session of Linus writes the models of Pi. |
+| `clones.json`, `sessions.json`, `events/`, `halt`, `harness`, `provider`, `pi-models.json`, `outcomes.md` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. `start` writes the harness and the provider of Linus, the Pi session of Linus writes the models of Pi, and the teardown of a Ken adds a row to `outcomes.md`. |
 | `context/<id>` | The status line | The context use of each session, in percent. No command shows it, thus read the file. |
 
 `bell-labs help` lists the commands.
@@ -75,7 +75,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 
 ## The report
 
-Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue). The Proof gives the count of review rounds and of failed rounds.
+Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue). The Proof gives the count of review rounds on one line, because `bell-labs teardown` reads it for `outcomes.md`: `Review rounds: <n>, failed: <m>`.
 
 ## The rung
 
@@ -85,7 +85,7 @@ The difficulty of a lane selects its model and its effort when the lane starts. 
 
 The harness of a spawn is `--harness`, else the harness that `bell-labs start` recorded for Linus. The provider of a Pi spawn is `--provider`. Without the flag, it is the provider of the model that the Linus on Pi runs on. Without a Pi model, it is the `defaultProvider` of Pi.
 
-The reviewers of a Ken run one model above the Ken, at the effort of the Ken. `spawn` writes the rung of the Ken and the model of its reviewers into the section "Your rung" of the prompt of the Ken. `bell-labs sessions` shows the rung of each session.
+The reviewers of a Ken run one model above the Ken, at the effort of the Ken. They never run below the level at which the model of the reviewer starts. `spawn` writes the rung of the Ken and the model of its reviewers into the section "Your rung" of the prompt of the Ken. `bell-labs sessions` shows the rung of each session.
 
 ## The findings ledger
 

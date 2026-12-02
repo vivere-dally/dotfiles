@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Harness } from "./sessions.ts";
@@ -86,9 +86,13 @@ const NO_VERSION: Version = [0, 0];
 const compareVersion = (a: Version, b: Version): number => a[0] - b[0] || a[1] - b[1];
 const sameVersion = (a: Version, b: Version): boolean => compareVersion(a, b) === 0;
 
-/** The first version in an ID, for example `5.3` in `glm-5.3-flash` and `4.5` in `claude-opus-4-5-20251101`. */
+/**
+ * The first version in an ID, for example `5.3` in `glm-5.3-flash` and `4.5` in `claude-opus-4-5-20251101`.
+ * A minor has one or two digits: a longer number after the major is a date (`claude-sonnet-4-20250514`),
+ * and a date does not make a model newer than `4.5`.
+ */
 const versionOf = (id: string): Version => {
-  const m = /(\d+)(?:[.-](\d+))?/.exec(id);
+  const m = /(\d+)(?:[.-](\d{1,2}(?!\d)))?/.exec(id);
   return m ? [Number(m[1]), Number(m[2] ?? 0)] : NO_VERSION;
 };
 
@@ -136,24 +140,30 @@ const genericScale = (models: PiModel[]): Scale => {
 /** The scale of the Claude models of one provider, for example `cliproxy-anthropic`: the tiers of Claude, each with its newest model. */
 const claudeScale = (models: PiModel[]): Scale => {
   const dropped: Scale["dropped"] = [];
-  const newest = new Map<string, PiModel>();
+  const tierOf = (id: string): { tier: string; version: Version } => {
+    const parsed = claudeTierOf(id);
+    // `piScale` sends a list here only when each ID is a Claude ID, thus this cannot fail.
+    if (!parsed) throw new Error(`${id} is not a Claude model`);
+    return parsed;
+  };
+  const newest = new Map<string, { m: PiModel; version: Version }>();
   const thinking: PiModel[] = [];
   for (const m of models) {
     if (!m.reasoning) dropped.push({ model: name(m), reason: "it does not think" });
     else thinking.push(m);
   }
   for (const m of thinking) {
-    const tier = claudeTierOf(m.id)?.tier ?? "";
+    const { tier, version } = tierOf(m.id);
     const known = newest.get(tier);
-    if (!known || compareVersion(versionOf(m.id), versionOf(known.id)) > 0) newest.set(tier, m);
+    if (!known || compareVersion(version, known.version) > 0) newest.set(tier, { m, version });
   }
   const entries = CLAUDE_TIERS.flatMap((tier) => {
-    const m = newest.get(tier);
-    return m ? [entry(m)] : [];
+    const kept = newest.get(tier);
+    return kept ? [entry(kept.m)] : [];
   });
   for (const m of thinking) {
-    const kept = newest.get(claudeTierOf(m.id)?.tier ?? "");
-    if (kept && kept !== m) dropped.push({ model: name(m), reason: `an older version than ${name(kept)}` });
+    const kept = newest.get(tierOf(m.id).tier);
+    if (kept && kept.m !== m) dropped.push({ model: name(m), reason: `an older version than ${name(kept.m)}` });
   }
   return { entries, dropped };
 };
@@ -184,28 +194,38 @@ const positionOf = (difficulty: Difficulty, count: number): number => Math.round
 const ladderLevelsOf = (m: ScaleEntry): string[] => LADDER_LEVELS.filter((level) => m.levels.includes(level));
 
 /**
+ * The level at which a model starts: its lowest level on the ladder. The strongest model of a scale
+ * starts one level higher: a model at the top is bought for its headroom, and at its lowest level it
+ * stops early.
+ */
+const entryLevelOf = (scale: ScaleEntry[], model: ScaleEntry): string => {
+  const levels = ladderLevelsOf(model);
+  return levels[Math.min(scale.at(-1) === model ? 1 : 0, levels.length - 1)];
+};
+
+/**
  * The reviewer runs one model above the author, at the effort of the author: a reviewer below the author
  * catches little, and a reviewer far above it costs for nothing on a small diff. The top model reviews
- * itself one level up.
+ * itself one level up. A reviewer never runs below the level at which its model starts.
  */
 const reviewerOf = (scale: ScaleEntry[], author: Rung): Rung => {
   const at = scale.findIndex((m) => m.model === author.model);
   const target = scale[at + 1] ?? scale[at];
   const levels = ladderLevelsOf(target);
   const wanted = scale[at + 1] ? author.effort : (levels[levels.indexOf(author.effort) + 1] ?? author.effort);
-  return { model: target.model, effort: levels.find((level) => LEVELS.indexOf(level) >= LEVELS.indexOf(wanted)) ?? levels[levels.length - 1] ?? author.effort };
+  const floor = LEVELS.indexOf(entryLevelOf(scale, target));
+  return { model: target.model, effort: levels.find((level) => LEVELS.indexOf(level) >= Math.max(LEVELS.indexOf(wanted), floor)) ?? levels[levels.length - 1] ?? author.effort };
 };
 
 export type Choice = { difficulty: Difficulty; raise: number; rung: Rung; reviewer: Rung; top: boolean };
 
-/** The rung of a difficulty, `raise` rungs up. The strongest model starts one level above its lowest level: a model at the top is bought for its headroom. */
+/** The rung of a difficulty, `raise` rungs up. */
 export const chooseRung = (scale: Scale, difficulty: Difficulty, raise = 0): Choice => {
   const models = ladderable(scale);
   const ladder = rungsOf(scale);
   if (models.length === 0) throw new Error("no model of this provider accepts a level of the ladder (medium, high, xhigh)");
   const model = models[positionOf(difficulty, models.length)];
-  const levels = ladderLevelsOf(model);
-  const entryLevel = levels[Math.min(models.at(-1) === model ? 1 : 0, levels.length - 1)];
+  const entryLevel = entryLevelOf(models, model);
   const index = ladder.findIndex((r) => r.model === model.model && r.effort === entryLevel) + raise;
   const top = ladder[ladder.length - 1];
   if (index >= ladder.length) throw new Error(`${rungName(top)} is the top rung. Make a card with the open findings`);
@@ -215,10 +235,12 @@ export const chooseRung = (scale: Scale, difficulty: Difficulty, raise = 0): Cho
 
 const readLine = (file: string): string | undefined => (existsSync(file) ? readFileSync(file, "utf8").trim() || undefined : undefined);
 
-/** `bell-labs start` records the harness and the provider of Linus here, and `spawn` takes its defaults from them. */
+/** `bell-labs start` records the harness and the provider of Linus here, and `spawn` takes its defaults from them. A Linus without a Pi model removes the provider, so that a Pi spawn takes the `defaultProvider` of Pi. */
 export const recordLinus = (paths: Paths, harness: Harness, provider: string | undefined): void => {
   writeFileSync(join(paths.state, "harness"), `${harness}\n`);
-  if (provider) writeFileSync(join(paths.state, "provider"), `${provider}\n`);
+  const file = join(paths.state, "provider");
+  if (provider) writeFileSync(file, `${provider}\n`);
+  else rmSync(file, { force: true });
 };
 
 export const recordedHarness = (paths: Paths): Harness | undefined => {

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { detectMux, type Mux, type MuxKind, type PaneLook, type Runner, rexMux, tmuxMux } from "./mux.ts";
@@ -29,6 +29,8 @@ export type SessionOpts = {
   sleep: (ms: number) => void;
   spawnTimeoutMs: number;
   rungs: RungsOpts;
+  /** The warnings about the files of the status line. */
+  statusLineWarnings: () => string[];
 };
 
 export const DEFAULT_SESSION_OPTS: SessionOpts = {
@@ -44,6 +46,7 @@ export const DEFAULT_SESSION_OPTS: SessionOpts = {
   sleep: (ms) => Bun.sleepSync(ms),
   spawnTimeoutMs: 20_000,
   rungs: DEFAULT_RUNGS_OPTS,
+  statusLineWarnings: () => statusLineWarnings(),
 };
 
 export const SESSION_SETTINGS = join(dirname(import.meta.dir), "settings", "session.json");
@@ -105,11 +108,12 @@ const rungSection = (choice: Choice): string =>
   ].join("\n");
 
 /**
- * Writes the role prompt and the protocol into one file. Claude Code reads only the
- * last `--append-system-prompt-file` of a command line, thus the two cannot be two flags.
+ * Writes the role prompt, the protocol, and the rung of the session into one file for that session.
+ * Claude Code reads only the last `--append-system-prompt-file` of a command line, thus the parts
+ * cannot be separate flags. One file per session keeps the rung of a Ken out of the prompt of another Ken.
  */
-export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness, rung?: Choice): string => {
-  const file = join(paths.state, "prompts", `${role}-${harness}.md`);
+export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness, id: string, rung?: Choice): string => {
+  const file = join(paths.state, "prompts", `${id}-${harness}.md`);
   // Another spawn can write the file while a session of the same role reads it at its start.
   const text = [renderPrompt(readFileSync(ROLE_PROMPTS[role], "utf8").trim(), harness), readFileSync(PROTOCOL, "utf8").trim(), ...(rung ? [rungSection(rung)] : [])].join("\n\n");
   writeFileAtomic(file, `${text}\n`);
@@ -200,7 +204,7 @@ export const sessionEnv = (paths: Paths, role: Role, id: string): Record<string,
   BELL_LABS_ID: id,
 });
 
-/** A spawn takes a difficulty, and `bell-labs` resolves the rung. A spawn that gives a model and an effort skips the resolution. */
+/** A spawn takes a difficulty, and `bell-labs` resolves the rung. A spawn that gives a model and an effort runs on them, with no rung. */
 export type AgentArgs = { role: Role; id: string; harness?: Harness; model?: string; effort?: string; difficulty?: Difficulty; raise?: number; provider?: string; prompt?: string };
 
 /** The color of the prompt bar of each spawned role in Claude Code. Linus keeps the color of Claude. */
@@ -283,9 +287,10 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude or pi in the home folder");
   if (isHalted(paths)) throw new Error("Bell Labs is halted. Run bell-labs resume first");
   const harness = a.harness ?? recordedHarness(paths) ?? "claude";
+  const fixed = Boolean(a.model && a.effort);
   // Dijkstra supervises lanes: it reads reports and applies the protocol, and that work does not grow with the difficulty of its lanes.
-  const difficulty = a.difficulty ?? (a.role === "dijkstra" ? "medium" : undefined);
-  if (!difficulty && !(a.model && a.effort)) throw new Error(`spawn ${a.id} takes --difficulty <${DIFFICULTIES.join("|")}>, or --model <m> with --effort <e>`);
+  const difficulty = fixed ? undefined : (a.difficulty ?? (a.role === "dijkstra" ? "medium" : undefined));
+  if (!difficulty && !fixed) throw new Error(`spawn ${a.id} takes --difficulty <${DIFFICULTIES.join("|")}>, or --model <m> with --effort <e>`);
   const choice = difficulty ? chooseRung(scaleFor(harness, paths, a.provider, opts.rungs), difficulty, a.raise ?? 0) : undefined;
   const model = a.model ?? choice?.rung.model;
   const effort = a.effort ?? choice?.rung.effort;
@@ -298,7 +303,7 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   if (names?.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
 
   const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, harness) };
-  const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.role === "ken" ? choice : undefined);
+  const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.id, a.role === "ken" ? choice : undefined);
   if (harness === "claude") trustFolder(a.cwd, opts.claudeConfig);
   const command = [opts.programs[harness], ...(harness === "pi" ? piArgs({ ...a, model, effort }, systemPrompt) : claudeArgs({ ...a, model, effort }, systemPrompt))];
   const made = mux.open(session, names !== undefined, { name: a.id, cwd: a.cwd, env, command });
@@ -314,7 +319,7 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   };
   const on = model && effort ? ` on ${rungName({ model, effort })}` : "";
   // The Pi extension records the context use itself.
-  const warnings = a.harness === "claude" ? statusLineWarnings() : [];
+  const warnings = harness === "claude" ? opts.statusLineWarnings() : [];
   for (let waited = 0; waited <= opts.spawnTimeoutMs; waited += 250) {
     const pane = mux.look(target);
     if (pane.exists && !pane.dead && opts.isAgent(harness, pane.command)) {
@@ -373,6 +378,25 @@ export const teardown = (paths: Paths, id: string, opts: SessionOpts = DEFAULT_S
   update<SessionRegistry>(registryFile(paths), { sessions: [] }, (reg) => {
     reg.sessions = reg.sessions.filter((s) => s.id !== id);
   });
+  rmSync(join(paths.state, "prompts", `${id}-${record.harness}.md`), { force: true });
+  if (record.role === "ken" && record.model && record.effort) appendOutcome(paths, { ...record, model: record.model, effort: record.effort });
+};
+
+const OUTCOMES_HEADER = "| Date | Lane | Harness | Difficulty | Raise | Rung | Reviewer | Review rounds | Status |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n";
+
+/**
+ * Each Ken that stops adds a row to `outcomes.md`: the rung that it ran on, the rounds of its review,
+ * and its last status. The registry forgets the session at the teardown, and these rows are the data
+ * for a later calibration of the anchors of the ladder.
+ */
+const appendOutcome = (paths: Paths, record: SessionRecord & { model: string; effort: string }): void => {
+  const lane = join(paths.state, "lanes", record.id);
+  const text = (file: string): string => (existsSync(file) ? readFileSync(file, "utf8") : "");
+  const rounds = /Review rounds: (\d+), failed: (\d+)/.exec(text(join(lane, "report.md")))?.[0] ?? "-";
+  const row = `| ${new Date().toISOString()} | ${record.id} | ${record.harness} | ${record.difficulty ?? "-"} | ${record.raise ?? 0} | ${rungName({ model: record.model, effort: record.effort })} | ${record.reviewer ?? "-"} | ${rounds} | ${text(join(lane, "status")).trim() || "-"} |`;
+  const file = join(paths.state, "outcomes.md");
+  if (!existsSync(file)) writeFileSync(file, `# Outcomes\n\n${OUTCOMES_HEADER}`);
+  appendFileSync(file, `${row}\n`);
 };
 
 export const sessionsMarkdown = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): string => {
@@ -382,7 +406,7 @@ export const sessionsMarkdown = (paths: Paths, opts: SessionOpts = DEFAULT_SESSI
     const rung = s.model && s.effort ? `${s.model}:${s.effort}` : "-";
     return `| ${s.id} | ${s.role} | ${s.harness} | ${state} | ${rung} | ${s.cwd} | ${s.spawnedAt} |`;
   });
-  return ["| Session | Role | Harness | State | Rung | Folder | Started |", "| --- | --- | --- | --- | --- | --- | --- | --- |", ...rows].join("\n");
+  return ["| Session | Role | Harness | State | Rung | Folder | Started |", "| --- | --- | --- | --- | --- | --- | --- |", ...rows].join("\n");
 };
 
 /** While this file exists, `spawn` refuses, and Dijkstra takes no action. */

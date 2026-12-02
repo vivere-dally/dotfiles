@@ -86,7 +86,85 @@ local c_configurations = {
 
 dap.configurations.c = c_configurations
 dap.configurations.cpp = c_configurations
-dap.configurations.zig = c_configurations
+
+-- Zig has no adapter plugin like nvim-dap-go, so each configuration builds its binary first and
+-- gives the path to codelldb. A build error aborts the session and shows the compiler output.
+local function zig_build(args, cwd)
+  local out = vim.system(args, { cwd = cwd, text = true }):wait()
+  if out.code == 0 then return true end
+  vim.notify(table.concat(args, ' ') .. ' failed:\n' .. (out.stderr or ''), vim.log.levels.ERROR)
+  return false
+end
+
+local function zig_project_root()
+  local build = vim.fs.find('build.zig', { upward = true, path = vim.fs.dirname(vim.api.nvim_buf_get_name(0)) })[1]
+  return build and vim.fs.dirname(build) or vim.fn.getcwd()
+end
+
+local function zig_program()
+  local root = zig_project_root()
+  if not zig_build({ 'zig', 'build' }, root) then return dap.ABORT end
+  local bin = root .. '/zig-out/bin'
+  local programs = vim.fn.glob(bin .. '/*', false, true)
+  if #programs == 0 then
+    vim.notify('zig build installed no program in ' .. bin, vim.log.levels.ERROR)
+    return dap.ABORT
+  end
+  if #programs == 1 then return programs[1] end
+  return coroutine.create(function(dap_run_co)
+    vim.ui.select(programs, { prompt = 'Program: ', format_item = vim.fs.basename }, function(choice)
+      coroutine.resume(dap_run_co, choice or dap.ABORT)
+    end)
+  end)
+end
+
+-- `zig test` builds the tests of one file. A file that imports a module of build.zig fails to
+-- compile here, because only `zig build` gives the module.
+local function zig_test_binary(filter)
+  local file = vim.api.nvim_buf_get_name(0)
+  local dir = vim.fn.stdpath('cache') .. '/zig-test'
+  vim.fn.mkdir(dir, 'p')
+  local binary = dir .. '/' .. vim.fn.fnamemodify(file, ':t:r')
+  local args = { 'zig', 'test', file, '--test-no-exec', '-femit-bin=' .. binary }
+  if filter then vim.list_extend(args, { '--test-filter', filter }) end
+  return zig_build(args, vim.fs.dirname(file)) and binary or dap.ABORT
+end
+
+local function zig_test_at_cursor()
+  local line = vim.fn.search([[^\s*test\s\+"]], 'bcnW')
+  local name = line > 0 and vim.fn.getline(line):match('^%s*test%s+"(.-)"') or nil
+  if not name then
+    vim.notify('No test "..." block at or above the cursor', vim.log.levels.ERROR)
+    return dap.ABORT
+  end
+  return zig_test_binary(name)
+end
+
+dap.configurations.zig = vim.list_extend({
+  {
+    name = 'Zig: build and debug the program',
+    type = 'codelldb',
+    request = 'launch',
+    program = zig_program,
+    cwd = '${workspaceFolder}',
+  },
+  {
+    name = 'Zig: debug the tests of this file',
+    type = 'codelldb',
+    request = 'launch',
+    program = function()
+      return zig_test_binary(nil)
+    end,
+    cwd = '${workspaceFolder}',
+  },
+  {
+    name = 'Zig: debug the test at the cursor',
+    type = 'codelldb',
+    request = 'launch',
+    program = zig_test_at_cursor,
+    cwd = '${workspaceFolder}',
+  },
+}, vim.deepcopy(c_configurations))
 
 vim.keymap.set('n', '<leader>b', dap.toggle_breakpoint, { desc = 'dap breakpoint' })
 -- F6 sits with the other F-key debug maps; <leader>gb is the git branch picker.

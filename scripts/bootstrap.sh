@@ -63,6 +63,7 @@ formulae=(
     stow neovim tree-sitter-cli jq pyenv uv zsh fzf git
     ripgrep fd lazygit tmux open-code-review
     go gopls delve golangci-lint goimports templ
+    zig zls
 )
 [[ $PLATFORM == Linux ]] && formulae+=(rust)
 command -v tic >/dev/null 2>&1 || formulae+=(ncurses)

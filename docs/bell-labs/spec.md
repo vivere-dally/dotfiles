@@ -55,7 +55,7 @@ Each Linus keeps one folder in the folder where it starts (for example `~/repos/
 | `cards.md` | The open cards |
 | `REPOS.md` | Each repo: what it owns, how it starts, its merge policy, its slot keys. Linus builds it from its conversations with the user. |
 | `clones.json` | The clone registry: clone, repo, path, lease (lane and start time). Only `bell-labs clone` writes it. Agents read it through `bell-labs clone list`, which prints a Markdown table. |
-| `repos.json` | For each repo: the slot keys of `.env`, the path of the base `.env`, the setup command, and the merge policy (`mergePolicy`). Linus keeps it current. |
+| `repos.json` | For each repo: the env files (`envFiles`) with their slot keys and base files, the setup command, and the merge policy (`mergePolicy`). Linus keeps it current. |
 | `events/` | Events from the watcher, kept until Linus acknowledges them (`bell-labs events ack`) |
 | `watch.json` | The last status line that the watcher saw for each lane |
 | `sessions.json` | Each session in tmux: id, role, tmux window id, folder, start time. Only `bell-labs spawn` and `teardown` write it. |
@@ -171,9 +171,10 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 ### Slots
 
 - Each clone has a permanent slot number from `~/.bell-labs/slots.md`.
-- The user keeps a base `.env` for each repo, by default the `.env` of the base clone. `bell-labs clone acquire` copies it into a new clone. Then it changes only the slot keys, line by line, and keeps each other line as it was. No agent reads the file.
-- The slot keys come from `repos.json`. A value can hold `{port:N}` (N + 100 × slot), `{clone}`, and `{slot}`. For example: `COMPOSE_PROJECT_NAME={clone}` and `APP_PORT={port:8090}`.
-- If a repo does not ignore `.env` in git, Linus tells the user, and the user decides.
+- `envFiles` in `repos.json` gives the env files of a repo, by their path in the clone. The default is `.env` alone. A monorepo gives one file for each package, for example `cli/.env`.
+- The user keeps a base copy of each env file, by default the same path in the base clone. `bell-labs clone acquire` copies it into a new clone. Then it changes only the slot keys, line by line, and keeps each other line as it was. No agent reads the file.
+- The slot keys of each file come from its `slotEnv`. A value can hold `{port:N}` (N + 100 × slot), `{clone}`, `{slot}`, and `{path}` (the absolute path of the clone). For example: `COMPOSE_PROJECT_NAME={clone}` and `APP_PORT={port:8090}`.
+- If a repo does not ignore an env file in git, Linus tells the user, and the user decides.
 - Linus finds out if a repo is ready for Bell Labs by reading it: can two dev stacks run at the same time, which `.env` keys hold ports and names, and does git ignore `.env`. Linus talks to the user about each gap, and records the result in `repos.json` and `REPOS.md`. A repo with no slot keys still gets lanes.
 - A lane starts the dev stack of its slot only when it uses it. A compose profile turns off the services that lanes do not use (for example an admin UI).
 - `bell-labs slot reset` removes the containers and volumes that carry the compose label of the slot project. No other project can match that label. Then it removes each anonymous volume that no container uses. A test container that its reaper removed leaves such a volume, and the volume has no label of the slot. The deny rules of a repo block its commands that reach outside the slot (section 10).

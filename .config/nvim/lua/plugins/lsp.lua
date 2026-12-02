@@ -92,8 +92,6 @@ vim.diagnostic.config({
   },
 })
 
-vim.lsp.enable('zls')
-
 -- Linter
 local lint = require('lint')
 
@@ -183,6 +181,9 @@ local lsp_servers = {
   'gopls',
   'templ',
 
+  -- Zig
+  'zls',
+
   -- Python
   'basedpyright',
   'ruff',
@@ -195,11 +196,13 @@ local lsp_servers = {
   'kotlin_language_server',
 }
 
--- Homebrew keeps these in step with the Go toolchain. Mason currently installs
--- gopls v0.23.0 with the parent x/tools module tag, which has no gopls package.
+-- Homebrew keeps these in step with the Go and Zig toolchains. Mason currently
+-- installs gopls v0.23.0 with the parent x/tools module tag, which has no gopls
+-- package, and zls works only with the Zig release of its own minor version.
 local external_lsp_servers = {
   gopls = true,
   templ = true,
+  zls = true,
   -- The native TypeScript 7 compiler of the project, from node_modules/.bin.
   tsc = true,
 }

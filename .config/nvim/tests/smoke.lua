@@ -116,6 +116,10 @@ local function run()
   vim.lsp.enable = function(servers)
     enabled_lsp_servers = servers
   end
+  -- nvim-lspconfig gives these configs, and --clean leaves it off the runtimepath. lsp.lua wraps their root_dir.
+  for _, server in ipairs({ 'tsc', 'ts_ls' }) do
+    vim.lsp.config(server, { root_dir = function() end })
+  end
   vim.treesitter.start = function()
     return true
   end
@@ -134,6 +138,8 @@ local function run()
   assert(vim.list_contains(enabled_lsp_servers, 'gopls'), 'gopls must be enabled')
   assert(vim.list_contains(enabled_lsp_servers, 'templ'), 'templ must be enabled')
   assert(not vim.list_contains(mason_tool_options.ensure_installed, 'goimports'), 'Mason must not install goimports')
+  assert(not vim.list_contains(mason_lsp_options.ensure_installed, 'zls'), 'Mason must not install zls')
+  assert(vim.list_contains(enabled_lsp_servers, 'zls'), 'zls must be enabled')
   assert(textobject_options.select.lookahead, 'Tree-sitter text objects must search forward')
   assert(textobject_options.move.set_jumps, 'Tree-sitter motions must update the jump list')
   for _, lhs in ipairs({ 'af', 'if', 'ac', 'ic' }) do
@@ -182,6 +188,8 @@ local function run()
 
   local grammar_dir = vim.fn.tempname()
   vim.fn.mkdir(grammar_dir, 'p')
+  -- macOS links /var to /private/var, and the buffer name holds the resolved path.
+  grammar_dir = assert(vim.uv.fs_realpath(grammar_dir))
   vim.fn.writefile({}, grammar_dir .. '/ExprLexer.g4')
   vim.cmd.edit(grammar_dir .. '/ExprParser.g4')
   local antlr4 = lint.linters.antlr4()
@@ -229,6 +237,12 @@ local function run()
   dofile(root .. '/.config/nvim/lua/plugins/debug.lua')
 
   assert(overseer_options.dap, 'Overseer must connect project build tasks to nvim-dap')
+  local zig_configurations = vim.tbl_map(function(configuration)
+    return configuration.name
+  end, dap.configurations.zig)
+  for _, name in ipairs({ 'Zig: build and debug the program', 'Zig: debug the tests of this file', 'Zig: debug the test at the cursor' }) do
+    assert(vim.list_contains(zig_configurations, name), ('Zig debug configuration %q is missing'):format(name))
+  end
   assert(vim.fn.maparg('<leader>U', 'n') ~= '', 'DAP View mapping is missing')
   assert(vim.fn.maparg('<leader>u', 'n') == '', 'old DAP View mapping still exists')
 

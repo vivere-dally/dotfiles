@@ -1,5 +1,5 @@
-import { copyFileSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { linkMemory, sharedMemoryDir } from "./memory.ts";
 import { excludeLocally, git, readJson, run, update, writeFileAtomic, writeJson, type Paths, type Result } from "./state.ts";
 
@@ -11,11 +11,16 @@ type CloneRegistry = { clones: Clone[] };
 type SlotRegistry = { slots: Record<string, number> };
 
 /** What `repos.json` in the state folder says about one repo. Linus keeps it current. */
-export type RepoConfig = {
-  /** Values for `.env`. `{port:N}` becomes N + 100 × slot, `{clone}` the clone name, `{slot}` the slot number. */
+export type EnvFile = {
+  /** The file that the clone gets a copy of when it has none. Default: the same path in the base clone. */
+  base?: string;
+  /** Keys to set. `{port:N}` becomes N + 100 × slot, `{clone}` the clone name, `{slot}` the slot number, `{path}` the path of the clone. */
   slotEnv?: Record<string, string>;
-  /** The base `.env` that the user keeps. Default: `.env` of the base clone. */
-  baseEnv?: string;
+};
+
+export type RepoConfig = {
+  /** The env files of a clone, by their path in the clone. Default: `.env` alone. A monorepo gives one for each package. */
+  envFiles?: Record<string, EnvFile>;
   /** A command that installs the dependencies, run in the clone. */
   setup?: string;
   /** Claude Code deny rules for this repo, for example a reset recipe that reaches outside the slot. */
@@ -29,8 +34,18 @@ export const DEFAULT_CLONE_OPTS: CloneOpts = { docker: (args) => run("docker", a
 
 const registryFile = (paths: Paths) => join(paths.state, "clones.json");
 const slotsFile = (paths: Paths) => join(paths.machine, "slots.json");
-const repoConfig = (paths: Paths, repo: string): RepoConfig =>
-  readJson<Record<string, RepoConfig>>(join(paths.state, "repos.json"), {})[repo] ?? {};
+const repoConfig = (paths: Paths, repo: string): RepoConfig => {
+  const config = readJson<Record<string, RepoConfig & { slotEnv?: unknown; baseEnv?: unknown }>>(join(paths.state, "repos.json"), {})[repo] ?? {};
+  if ("slotEnv" in config || "baseEnv" in config) {
+    throw new Error(`repos.json gives slotEnv or baseEnv for ${repo}. Move them into envFiles: { ".env": { "slotEnv": ..., "base": ... } }`);
+  }
+  for (const file of Object.keys(config.envFiles ?? {})) {
+    if (isAbsolute(file) || normalize(file).split(sep)[0] === "..") {
+      throw new Error(`repos.json gives the env file ${file} for ${repo}, which is not a path inside the clone`);
+    }
+  }
+  return config;
+};
 
 const defaultBranch = (path: string): string =>
   git(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out.replace(/^origin\//, "") || "main";
@@ -82,14 +97,15 @@ export const slotOf = (paths: Paths, path: string): number =>
     reg.slots[path] = slot;
   }).slots[path];
 
-export const renderSlotEnv = (template: Record<string, string>, clone: string, slot: number): Record<string, string> =>
+export const renderSlotEnv = (template: Record<string, string>, clone: string, slot: number, path: string): Record<string, string> =>
   Object.fromEntries(
     Object.entries(template).map(([key, value]) => [
       key,
       value
         .replace(/\{port:(\d+)\}/g, (_, base: string) => String(Number(base) + 100 * slot))
         .replace(/\{clone\}/g, clone)
-        .replace(/\{slot\}/g, String(slot)),
+        .replace(/\{slot\}/g, String(slot))
+        .replace(/\{path\}/g, path),
     ]),
   );
 
@@ -181,14 +197,20 @@ const saveLeftovers = (clone: Clone): string[] => {
 const prepare = (paths: Paths, clone: Clone, opts: CloneOpts): { slot: number; branch: string; warnings: string[] } => {
   const { path, repo, name } = clone;
   const config = repoConfig(paths, repo);
-  const env = join(path, ".env");
-  const baseEnv = config.baseEnv ?? join(paths.home, repo, ".env");
+  const envFiles = Object.entries(config.envFiles ?? { ".env": {} }).map(([file, env]) => ({
+    file,
+    target: join(path, file),
+    base: env.base ?? join(paths.home, repo, file),
+    slotEnv: env.slotEnv ?? {},
+  }));
   const warnings: string[] = [];
-  if (!config.slotEnv) {
+  if (envFiles.every((env) => Object.keys(env.slotEnv).length === 0)) {
     warnings.push(`repos.json has no slot keys for ${repo}. Find out if two stacks of ${repo} can run at the same time, and talk to the user about the changes`);
   }
-  if (existsSync(baseEnv) && !git(path, "check-ignore", "-q", ".env").ok) {
-    warnings.push(`${repo} does not ignore .env in git, thus a broad git add can stage it. Tell the user`);
+  for (const env of envFiles) {
+    if (existsSync(env.base) && !git(path, "check-ignore", "-q", env.file).ok) {
+      warnings.push(`${repo} does not ignore ${env.file} in git, thus a broad git add can stage it. Tell the user`);
+    }
   }
 
   rmSync(join(path, "tmp"), { recursive: true, force: true });
@@ -209,9 +231,14 @@ const prepare = (paths: Paths, clone: Clone, opts: CloneOpts): { slot: number; b
     if (rebased.includes(local) || (onDefault && !onRemote)) git(path, "branch", "-D", local);
   }
 
-  if (!existsSync(env) && existsSync(baseEnv)) copyFileSync(baseEnv, env);
   const slot = slotOf(paths, path);
-  if (config.slotEnv) setEnvKeys(env, renderSlotEnv(config.slotEnv, name, slot));
+  for (const env of envFiles) {
+    const copy = !existsSync(env.target) && existsSync(env.base);
+    const keys = Object.keys(env.slotEnv).length > 0;
+    if (copy || keys) mkdirSync(dirname(env.target), { recursive: true });
+    if (copy) copyFileSync(env.base, env.target);
+    if (keys) setEnvKeys(env.target, renderSlotEnv(env.slotEnv, name, slot, path));
+  }
   linkMemory(path, sharedMemoryDir(paths, repo));
   if (config.deny?.length) addDenyRules(path, config.deny);
   warnings.push(...resetSlot(name, opts));

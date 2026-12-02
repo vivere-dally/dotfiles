@@ -51,7 +51,7 @@ beforeEach(() => {
   const paths = pathsFor(home, join(root, "machine"));
   init(paths);
   writeJson(join(paths.state, "repos.json"), {
-    api: { slotEnv: { COMPOSE_PROJECT_NAME: "{clone}", APP_PORT: "{port:8090}", DB_PG_PORT: "{port:5432}", API_URL: "http://localhost:{port:8090}" } },
+    api: { envFiles: { ".env": { slotEnv: { COMPOSE_PROJECT_NAME: "{clone}", APP_PORT: "{port:8090}", DB_PG_PORT: "{port:5432}", API_URL: "http://localhost:{port:8090}" } } } },
   });
   const calls: string[][] = [];
   const opts: CloneOpts = { docker: (args) => (calls.push(args), { ok: true, out: "", err: "" }), gh: () => ({ ok: true, out: "[]", err: "" }) };
@@ -149,6 +149,44 @@ describe("clone acquire", () => {
 
   test("a clone of a repo that is not on GitHub gets a warning: no server rule stops a push to its default branch", () => {
     expect(acquire(fx.paths, "api", "api-264", fx.opts).warnings.join("\n")).toContain("is not on GitHub: no server rule stops a push to main");
+  });
+
+  test("a monorepo gives an env file for each package: the clone gets a copy of the base file of that path, with its slot keys", () => {
+    mkdirSync(join(fx.paths.home, "api", "cli"));
+    writeFileSync(join(fx.paths.home, "api", "cli", ".env"), "TOKEN=keep-me\nCLI_PORT=8436\n");
+    writeJson(join(fx.paths.state, "repos.json"), {
+      api: { envFiles: { "cli/.env": { slotEnv: { CLI_PORT: "{port:8436}", XDG_DATA_HOME: "{path}/tmp/xdg/data", STACK: "{clone}" } } } },
+    });
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    expect(readFileSync(join(got.path, "cli", ".env"), "utf8")).toBe(`TOKEN=keep-me\nCLI_PORT=8536\nXDG_DATA_HOME=${got.path}/tmp/xdg/data\nSTACK=api-eddard-stark\n`);
+    expect(existsSync(join(got.path, ".env"))).toBe(false);
+    expect(got.warnings.join("\n")).not.toContain("no slot keys");
+  });
+
+  test("a clone that has the env file keeps each other line of it, byte for byte", () => {
+    writeJson(join(fx.paths.state, "repos.json"), { api: { envFiles: { "cli/.env": { slotEnv: { CLI_PORT: "{port:8436}" } } } } });
+    const first = acquire(fx.paths, "api", "api-264", fx.opts);
+    writeFileSync(join(first.path, "cli", ".env"), "# my notes\nCLI_PORT=1\nLOCAL=yes\n");
+    release(fx.paths, first.clone, "api-264");
+    const again = acquire(fx.paths, "api", "api-301", fx.opts);
+    expect(readFileSync(join(again.path, "cli", ".env"), "utf8")).toBe("# my notes\nCLI_PORT=8536\nLOCAL=yes\n");
+  });
+
+  test("each env file that git does not ignore gets a warning with its path", () => {
+    mkdirSync(join(fx.paths.home, "web", "cli"));
+    writeFileSync(join(fx.paths.home, "web", "cli", ".env"), "A=1\n");
+    writeJson(join(fx.paths.state, "repos.json"), { web: { envFiles: { "cli/.env": { slotEnv: { A: "{slot}" } } } } });
+    expect(acquire(fx.paths, "web", "web-1", fx.opts).warnings.join("\n")).toContain("web does not ignore cli/.env in git");
+  });
+
+  test("repos.json with the env keys outside envFiles is refused, so that no repo loses its slot keys in silence", () => {
+    writeJson(join(fx.paths.state, "repos.json"), { api: { slotEnv: { APP_PORT: "{port:8090}" } } });
+    expect(() => acquire(fx.paths, "api", "api-264", fx.opts)).toThrow('repos.json gives slotEnv or baseEnv for api. Move them into envFiles: { ".env": { "slotEnv": ..., "base": ... } }');
+  });
+
+  test("an env file outside the clone is refused", () => {
+    writeJson(join(fx.paths.state, "repos.json"), { api: { envFiles: { "../outside/.env": {} } } });
+    expect(() => acquire(fx.paths, "api", "api-264", fx.opts)).toThrow("repos.json gives the env file ../outside/.env for api, which is not a path inside the clone");
   });
 
   test("a repo with no slot keys and no ignore of .env still gets a lane, with warnings for Linus", () => {

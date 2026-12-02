@@ -13,7 +13,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 type Role = "linus" | "dijkstra" | "ken";
 export type BellLabsSession = { role: Role; home: string; id: string };
@@ -111,6 +111,11 @@ export const deniedBy = (command: string, matchers: { rule: string; re: RegExp }
     .filter(Boolean);
   return matchers.find((m) => parts.some((part) => m.re.test(part)))?.rule;
 };
+
+// Pi loads this file through a link in its extensions folder, thus a module of Bell Labs is found from the real path.
+const pushGuardPath = join(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "lib", "push-guard.ts");
+let pushGuard: Promise<typeof import("../lib/push-guard.ts")> | undefined;
+const loadPushGuard = () => (pushGuard ??= import(pathToFileURL(pushGuardPath).href));
 
 export const passMessage = (reasons: string[]): string => ["Start your next pass. The watcher says:", ...reasons.map((r) => `- ${r}`)].join("\n");
 
@@ -248,11 +253,15 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
     }
   });
 
-  pi.on("tool_call", (event: never) => {
+  pi.on("tool_call", async (event: never, ctx: Context) => {
     const call = event as ToolCall;
     if (!session || call.toolName !== "bash" || typeof call.input?.command !== "string") return undefined;
     const rule = deniedBy(call.input.command, matchers);
-    return rule ? { block: true, reason: `Bell Labs denies this command (${rule})` } : undefined;
+    if (rule) return { block: true, reason: `Bell Labs denies this command (${rule})` };
+    // The permission gate of Pi lets a lease push run, thus only the deny of the push guard applies here.
+    if (!call.input.command.includes("--force-with-lease")) return undefined;
+    const push = (await loadPushGuard()).judgePush(call.input.command, ctx.cwd);
+    return push.decision === "deny" ? { block: true, reason: push.reason } : undefined;
   });
 
   // A session restarts from its files at 80% of its context, and a summary would hide that

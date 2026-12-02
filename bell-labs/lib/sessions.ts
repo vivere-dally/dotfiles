@@ -131,13 +131,13 @@ type ClaudeSettings = {
   autoCompactEnabled?: boolean;
   claudeMdExcludes?: string[];
   permissions?: { allow?: string[]; deny?: string[]; [key: string]: unknown };
-  hooks?: Record<string, { matcher?: string; hooks: { type: string; command: string }[] }[]>;
+  hooks?: Record<string, { matcher?: string; hooks: { type: string; command: string; if?: string }[] }[]>;
   [key: string]: unknown;
 };
 
 /**
  * Makes plain `claude` in the home folder start Linus: writes the Bell Labs environment,
- * the status line, the allow and deny rules, and a SessionStart hook into
+ * the status line, the allow and deny rules, the hooks of the session settings, and a SessionStart hook into
  * `<home>/.claude/settings.json`. Each other key of that file stays. Running it again
  * changes nothing. The hook gives Linus its prompt (see `bell-labs start`).
  */
@@ -156,9 +156,13 @@ export const writeLinusSettings = (paths: Paths): string => {
     deny: [...new Set([...(settings.permissions?.deny ?? []), ...(session.permissions?.deny ?? [])])],
   };
   const command = `"$HOME/.local/bin/bun" "${LIVE_BELL_LABS}/bin/bell-labs.ts" start --home "${paths.home}"`;
-  const start = settings.hooks?.SessionStart ?? [];
-  if (!start.some((group) => group.hooks.some((h) => h.command === command))) start.push({ hooks: [{ type: "command", command }] });
-  settings.hooks = { ...settings.hooks, SessionStart: start };
+  const hooks = { ...session.hooks, SessionStart: [{ hooks: [{ type: "command", command }] }] };
+  settings.hooks = { ...settings.hooks };
+  for (const [event, groups] of Object.entries(hooks)) {
+    const have = settings.hooks[event] ?? [];
+    const known = new Set(have.flatMap((group) => group.hooks.map((h) => h.command)));
+    settings.hooks[event] = [...have, ...groups.filter((group) => !group.hooks.some((h) => known.has(h.command)))];
+  }
   writeJson(file, settings);
   return file;
 };

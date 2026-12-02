@@ -55,6 +55,20 @@
       "Bash(gh pr merge *--admin*)"
     ]
   },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(git *)",
+            "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/bell-labs.ts\" guard-push"
+          }
+        ]
+      }
+    ]
+  },
   "autoCompactEnabled": false,
   "claudeMdExcludes": ["**/llm-capabilities/**/rules/conversation-*", "**/llm-capabilities/**/rules/consent-*"],
   "statusLine": {

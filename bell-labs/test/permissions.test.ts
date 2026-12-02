@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import registerPermissionGate, { type PermissionGateEventName, type PermissionGateHandler } from "../../llm-capabilities/adapters/pi/permission-gate.ts";
@@ -61,6 +61,31 @@ describe("the protocol commands in Claude Code", () => {
     expect(settings.permissions.allow).toEqual(allowRules());
     writeLinusSettings(paths);
     expect(JSON.parse(readFileSync(join(paths.home, ".claude", "settings.json"), "utf8")).permissions.allow).toEqual(allowRules());
+  });
+});
+
+describe("the push guard hook", () => {
+  type Hooks = Record<string, { matcher?: string; hooks: { command: string; if?: string }[] }[]>;
+  const guard = (hooks: Hooks | undefined) => (hooks?.PreToolUse ?? []).flatMap((group) => group.hooks.filter((h) => h.command.endsWith(" guard-push")).map((h) => ({ ...h, matcher: group.matcher })));
+
+  test("each Ken and Dijkstra runs it before each git command", () => {
+    const hooks = (JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { hooks: Hooks }).hooks;
+    expect(guard(hooks)).toEqual([expect.objectContaining({ matcher: "Bash", if: "Bash(git *)" })]);
+  });
+
+  test("Linus gets it once, next to its own hooks", () => {
+    const root = mkdtempSync(join(tmpdir(), "bell-labs-guard-"));
+    mkdirSync(join(root, "work"));
+    const paths = pathsFor(join(root, "work"), join(root, "machine"));
+    init(paths);
+    mkdirSync(join(paths.home, ".claude"), { recursive: true });
+    writeFileSync(join(paths.home, ".claude", "settings.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Edit", hooks: [{ type: "command", command: "mine" }] }] } }));
+    writeLinusSettings(paths);
+    writeLinusSettings(paths);
+    const hooks = (JSON.parse(readFileSync(join(paths.home, ".claude", "settings.json"), "utf8")) as { hooks: Hooks }).hooks;
+    expect(guard(hooks)).toHaveLength(1);
+    expect(hooks.PreToolUse[0].hooks[0].command).toBe("mine");
+    expect(hooks.SessionStart).toHaveLength(1);
   });
 });
 

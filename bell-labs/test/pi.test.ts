@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import registerBellLabs, { type BellLabsOpts, deniedBy, denyMatchers, detectSession, eventsMessage, passMessage, type Pi, UNCHANGED_RETRY_MS } from "../pi/bell-labs.ts";
@@ -59,6 +60,26 @@ describe("the Pi subagents", () => {
 });
 
 type Handlers = Record<string, ((event: unknown, ctx: unknown) => unknown)[]>;
+
+/** A clone on the lane branch `fix/1`, whose origin has `main` as its default branch. */
+const laneClone = (root: string): string => {
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@e" };
+  const git = (cwd: string, ...args: string[]) => {
+    const r = spawnSync("git", args, { cwd, env, encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  };
+  const origin = join(root, "origin.git");
+  const clone = join(root, "clone");
+  git(root, "init", "-q", "--bare", "-b", "main", origin);
+  git(root, "clone", "-q", origin, clone);
+  writeFileSync(join(clone, "a"), "a\n");
+  git(clone, "add", "a");
+  git(clone, "commit", "-q", "-m", "a");
+  git(clone, "push", "-q", "origin", "main");
+  git(clone, "remote", "set-head", "origin", "main");
+  git(clone, "switch", "-q", "-c", "fix/1");
+  return clone;
+};
 
 const fakePi = () => {
   const handlers: Handlers = {};
@@ -120,12 +141,12 @@ describe("the bell-labs Pi extension", () => {
     process.env = saved;
   });
 
-  test("a Pi outside a Bell Labs home is not a session, and gets no deny rules", () => {
+  test("a Pi outside a Bell Labs home is not a session, and gets no deny rules", async () => {
     const { pi, emit } = fakePi();
     registerBellLabs(pi, opts);
     emit("session_start", {}, ctx(home));
     expect(detectSession(process.env, home)).toBeUndefined();
-    expect(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } })).toEqual([undefined]);
+    expect(await Promise.all(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } }, ctx(home)) ?? [])).toEqual([undefined]);
     expect(cli).toEqual([]);
   });
 
@@ -178,26 +199,37 @@ describe("the bell-labs Pi extension", () => {
     expect(timers).toEqual([]);
   });
 
-  test("a Ken records its context use, and its bash calls obey the deny rules", () => {
+  test("a Ken records its context use, and its bash calls obey the deny rules", async () => {
     Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264" });
     const { pi, emit } = fakePi();
     registerBellLabs(pi, opts);
     emit("session_start", {}, ctx(home));
     emit("turn_end", {}, ctx(home));
     expect(readFileSync(join(home, ".bell-labs", "context", "api-264"), "utf8")).toBe("42\n");
-    expect(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } })).toEqual([
+    expect(await Promise.all(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } }, ctx(home)) ?? [])).toEqual([
       { block: true, reason: "Bell Labs denies this command (Bash(git push * main))" },
     ]);
   });
 
-  test("a subagent child, and each process that it starts, gets the deny rules but is not the session", () => {
+  test("a subagent child, and each process that it starts, gets the deny rules but is not the session", async () => {
     Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264", PI_SUBAGENT_CHILD: "1" });
     const { pi, emit } = fakePi();
     registerBellLabs(pi, opts);
     emit("session_start", {}, ctx(home));
     emit("turn_end", {}, ctx(home));
     expect(() => readFileSync(join(home, ".bell-labs", "context", "api-264"))).toThrow("ENOENT");
-    expect(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } })?.[0]).toMatchObject({ block: true });
+    expect((await Promise.all(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } }, ctx(home)) ?? []))[0]).toMatchObject({ block: true });
+  });
+
+  test("a lease push to the default branch is blocked, and one to a lane branch is not", async () => {
+    Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264" });
+    const clone = laneClone(home);
+    const { pi, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    emit("session_start", {}, ctx(home));
+    const call = async (command: string) => (await Promise.all(emit("tool_call", { toolName: "bash", input: { command } }, ctx(clone)) ?? []))[0];
+    expect(await call("git push --force-with-lease origin refs/heads/main")).toMatchObject({ block: true, reason: expect.stringContaining("the default branch main") });
+    expect(await call("git push --force-with-lease origin HEAD")).toBeUndefined();
   });
 
   test("a watcher that ends while a run is busy still starts the next pass, after that run", () => {
@@ -236,7 +268,7 @@ describe("the bell-labs Pi extension", () => {
     expect(child.emit("session_before_compact", { reason: "threshold" })).toEqual([undefined]);
   });
 
-  test("pi -p in the environment of a session gets the deny rules, but records no context and starts no watcher", () => {
+  test("pi -p in the environment of a session gets the deny rules, but records no context and starts no watcher", async () => {
     mkdirSync(join(home, ".bell-labs"));
     Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264" });
     const { pi, emit } = fakePi();
@@ -247,6 +279,6 @@ describe("the bell-labs Pi extension", () => {
     expect(() => readFileSync(join(home, ".bell-labs", "context", "api-264"))).toThrow("ENOENT");
     expect(timers).toEqual([]);
     expect(watches).toEqual([]);
-    expect(emit("tool_call", { toolName: "bash", input: { command: "gh pr merge 1 --admin" } })?.[0]).toMatchObject({ block: true });
+    expect((await Promise.all(emit("tool_call", { toolName: "bash", input: { command: "gh pr merge 1 --admin" } }, ctx(home)) ?? []))[0]).toMatchObject({ block: true });
   });
 });

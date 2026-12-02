@@ -6,6 +6,7 @@ import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
 import { halt, type Harness, HARNESSES, kill, PROTOCOL, peek, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
 import { writePiAgents } from "../lib/pi-agents.ts";
+import { judgePush } from "../lib/push-guard.ts";
 import { checkFindings, reviewTheo } from "../lib/review.ts";
 import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.ts";
 import { existsSync, readFileSync } from "node:fs";
@@ -44,6 +45,8 @@ const USAGE = `Usage: bell-labs <command>
   land <lane> [--dry-run]                Merge the PR of a lane when each landing check holds on its head
   land --pr <url> [--dry-run]            Merge a PR of no lane (a revert) when its state and checks hold
   revert <pr>                            Open the revert PR of a merged PR
+  guard-push                             The PreToolUse hook of a Bell Labs session: allow a force-push with a lease of a
+                                         lane branch, and deny one of the default branch. Reads the hook input on stdin
   halt                                   Park each lane at a clean state, and stop each Dijkstra
   kill                                   Stop each pane at once
   resume                                 End a halt, so that spawn runs again
@@ -193,6 +196,26 @@ const defaultPrompt = (paths: Paths, role: Role, id: string): string =>
   role === "ken"
     ? `You are the Ken of lane ${id}. Read your brief at ${join(paths.state, "lanes", id, "brief.md")}, then your status and report in the same folder, and continue.`
     : `You are ${id}. Read your lane list at ${join(paths.state, "dijkstra", id, "lanes")} and start your pass.`;
+
+/**
+ * The PreToolUse hook prints a decision only for a force-push with a lease. With no output, the call
+ * goes through the normal permission flow. An error must not block a tool call, thus it gives no output.
+ */
+const guardPush = async (): Promise<void> => {
+  try {
+    const input = JSON.parse(await Bun.stdin.text()) as { tool_name?: string; tool_input?: { command?: unknown }; cwd?: string };
+    if (input.tool_name !== "Bash" || typeof input.tool_input?.command !== "string" || !input.cwd) return;
+    const { decision, reason } = judgePush(input.tool_input.command, input.cwd);
+    if (decision) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason } }));
+  } catch {
+    // No decision: the normal permission flow judges the call.
+  }
+};
+
+if (process.argv[2] === "guard-push") {
+  await guardPush();
+  process.exit(0);
+}
 
 try {
   const out = main(process.argv.slice(2));

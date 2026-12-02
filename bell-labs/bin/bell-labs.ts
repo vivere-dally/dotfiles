@@ -4,7 +4,8 @@ import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, dijkstraWatch, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
-import { halt, type Harness, HARNESSES, kill, PROTOCOL, peek, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { halt, type Harness, HARNESSES, isHarness, kill, PROTOCOL, peek, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { isDifficulty, modelsMarkdown, piProvider, recordLinus, recordedHarness, scaleFor } from "../lib/rungs.ts";
 import { writePiAgents } from "../lib/pi-agents.ts";
 import { judgePush } from "../lib/push-guard.ts";
 import { checkFindings, reviewTheo } from "../lib/review.ts";
@@ -15,8 +16,13 @@ import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 const USAGE = `Usage: bell-labs <command>
 
   init                                   Make the state folder, and make plain claude in the home folder start Linus
-  start [--harness <claude|pi>]          What each Linus session runs first: init, tmp weekly, then the prompt of Linus,
-                                         the protocol, the handover, the open cards, the pending events, and the sessions
+  start [--harness <claude|pi>] [--provider <name>]
+                                         What each Linus session runs first: init, tmp weekly, then the prompt of Linus,
+                                         the protocol, the handover, the open cards, the pending events, and the sessions.
+                                         Records the harness and the provider of Linus, from which spawn takes its defaults
+  models [--harness <claude|pi>] [--provider <name>]
+                                         Show the ladder of the harness: each rung, the difficulty that starts there,
+                                         and the model that the reviewers of that rung run on
   panel                                  Name the reviewers of the branch in the current folder, from its diff
   clone acquire <repo> --lane <lane>     Give a clone of <repo> that no lane holds to <lane>, or make one
   clone release <clone> [--lane <lane>] [--force]
@@ -27,8 +33,10 @@ const USAGE = `Usage: bell-labs <command>
   memory gather <repo>                   Copy the memory of each existing clone of <repo> into its shared folder
   memory reindex <repo>                  Make MEMORY.md of <repo> again from its files
   tmp weekly                             Delete tmp/ of this Linus when the last deletion is 7 days old
-  spawn <ken|dijkstra> <id> --cwd <path> [--harness <claude|pi>] [--model <m>] [--effort <e>] [--prompt <text>]
-                                         Start a session in Rex (from a Rex terminal) or tmux, and count it only when it runs the agent
+  spawn <ken|dijkstra> <id> --cwd <path> [--harness <claude|pi>] --difficulty <easy|medium|hard|extreme> [--raise <n>] [--provider <name>]
+                                         Start a session in Rex (from a Rex terminal) or tmux, and count it only when it runs the agent.
+                                         The difficulty selects the model and the effort (see models); --raise starts <n> rungs higher.
+                                         A Dijkstra starts at medium. --model <m> with --effort <e> replaces the difficulty.
   steer <id> <message>                   Type a message into the pane of a Dijkstra or a Ken
   peek <id> [--lines <n>]                Show the last lines of the pane
   teardown <id>                          Close the window of a session
@@ -60,7 +68,7 @@ const flag = (args: string[], name: string): string | undefined => {
 
 const main = (argv: string[]): unknown => {
   const home = flag(argv, "--home") ?? process.env.BELL_LABS_HOME ?? process.cwd();
-  const valued = new Set(["--home", "--lane", "--cwd", "--model", "--effort", "--prompt", "--lines", "--timeout", "--harness", "--issue", "--base", "--head", "--pr"]);
+  const valued = new Set(["--home", "--lane", "--cwd", "--model", "--effort", "--prompt", "--lines", "--timeout", "--harness", "--issue", "--base", "--head", "--pr", "--provider", "--difficulty", "--raise"]);
   const args = argv.filter((a, i) => !a.startsWith("--") && !valued.has(argv[i - 1] ?? ""));
   const paths = pathsFor(home);
   const [group, action, target, extra] = args;
@@ -68,14 +76,21 @@ const main = (argv: string[]): unknown => {
     if (!value) throw new Error(`missing ${what}\n\n${USAGE}`);
     return value;
   };
-  const command = ["start", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "verify", "land", "revert", "halt", "kill", "resume"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
-  const harness = (flag(argv, "--harness") ?? "claude") as Harness;
-  if (!HARNESSES.includes(harness)) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harness}`);
+  const command = ["start", "models", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "verify", "land", "revert", "halt", "kill", "resume"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  const harnessArg = flag(argv, "--harness");
+  const harnessFlag = harnessArg && isHarness(harnessArg) ? harnessArg : undefined;
+  if (harnessArg && !harnessFlag) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harnessArg}`);
+  const providerFlag = flag(argv, "--provider");
   switch (command) {
     case "init":
       return { made: init(paths), settings: writeLinusSettings(paths) };
     case "start":
-      return startText(paths, harness);
+      return startText(paths, harnessFlag ?? "claude", providerFlag);
+    case "models": {
+      const harness = harnessFlag ?? recordedHarness(paths) ?? "claude";
+      const provider = harness === "pi" ? piProvider(paths, providerFlag) : undefined;
+      return modelsMarkdown(harness, provider, scaleFor(harness, paths, provider), paths);
+    }
     case "pi-agents":
       return { written: writePiAgents() };
     case "review theo": {
@@ -133,11 +148,19 @@ const main = (argv: string[]): unknown => {
       const role = need(action, "<ken|dijkstra>") as Role;
       if (role !== "ken" && role !== "dijkstra") throw new Error(`spawn takes ken or dijkstra, not ${role}`);
       const id = need(target, "<id>");
+      const difficultyFlag = flag(argv, "--difficulty");
+      const difficulty = difficultyFlag && isDifficulty(difficultyFlag) ? difficultyFlag : undefined;
+      if (difficultyFlag && !difficulty) throw new Error(`--difficulty takes easy, medium, hard, or extreme, not ${difficultyFlag}`);
+      const raise = Number(flag(argv, "--raise") ?? 0);
+      if (!Number.isInteger(raise) || raise < 0) throw new Error(`--raise takes a count of rungs, not ${flag(argv, "--raise")}`);
       return spawn(paths, {
         role,
         id,
-        harness,
+        harness: harnessFlag,
         cwd: need(flag(argv, "--cwd"), "--cwd <path>"),
+        difficulty,
+        raise,
+        provider: providerFlag,
         model: flag(argv, "--model"),
         effort: flag(argv, "--effort"),
         prompt: flag(argv, "--prompt") ?? defaultPrompt(paths, role, id),
@@ -171,10 +194,12 @@ const section = (title: string, file: string): string =>
 
 /**
  * The output of the SessionStart hook of Linus in Claude Code, and of the `bell-labs`
- * extension in Pi. Each harness adds it to the context of the session.
+ * extension in Pi. Each harness adds it to the context of the session. The harness and the
+ * provider of Linus go into the state folder, and `spawn` takes its defaults from them.
  */
-const startText = (paths: Paths, harness: Harness): string => {
+const startText = (paths: Paths, harness: Harness, provider: string | undefined): string => {
   init(paths);
+  recordLinus(paths, harness, provider);
   if (harness === "claude") writeLinusSettings(paths);
   const cleaned = weeklyTmpClean(paths);
   const events = pending(paths);

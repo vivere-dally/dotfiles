@@ -3,15 +3,18 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { detectMux, type Mux, type MuxKind, type PaneLook, type Runner, rexMux, tmuxMux } from "./mux.ts";
 import { FINDING_FORMAT } from "./review.ts";
+import { chooseRung, type Choice, DEFAULT_RUNGS_OPTS, DIFFICULTIES, type Difficulty, recordedHarness, rungName, type RungsOpts, scaleFor } from "./rungs.ts";
 import { readJson, run, update, writeFileAtomic, writeJson, type Paths } from "./state.ts";
 
 export type Role = "linus" | "dijkstra" | "ken";
 export type Harness = "claude" | "pi";
 export const HARNESSES: Harness[] = ["claude", "pi"];
+/** The list is the type, thus the membership check is the type check. */
+export const isHarness = (value: string | undefined): value is Harness => HARNESSES.some((h) => h === value);
 
 /** Linus runs in the terminal of the user, thus only these roles run in tmux or Rex. */
 export type SpawnedRole = Exclude<Role, "linus">;
-export type SessionRecord = { id: string; role: SpawnedRole; harness: Harness; mux: MuxKind; target: string; cwd: string; spawnedAt: string };
+export type SessionRecord = { id: string; role: SpawnedRole; harness: Harness; mux: MuxKind; target: string; cwd: string; spawnedAt: string; difficulty?: Difficulty; raise?: number; model?: string; effort?: string; reviewer?: string };
 type SessionRegistry = { sessions: SessionRecord[] };
 
 export type SessionOpts = {
@@ -25,6 +28,7 @@ export type SessionOpts = {
   isAgent: (harness: Harness, paneCommand: string) => boolean;
   sleep: (ms: number) => void;
   spawnTimeoutMs: number;
+  rungs: RungsOpts;
 };
 
 export const DEFAULT_SESSION_OPTS: SessionOpts = {
@@ -39,6 +43,7 @@ export const DEFAULT_SESSION_OPTS: SessionOpts = {
   isAgent: (harness, cmd) => (harness === "claude" ? cmd === "claude" || /^\d+\.\d+\.\d+$/.test(cmd) : cmd === "node" || cmd === "pi"),
   sleep: (ms) => Bun.sleepSync(ms),
   spawnTimeoutMs: 20_000,
+  rungs: DEFAULT_RUNGS_OPTS,
 };
 
 export const SESSION_SETTINGS = join(dirname(import.meta.dir), "settings", "session.json");
@@ -91,14 +96,23 @@ export const renderPrompt = (text: string, harness: Harness): string =>
     return value;
   });
 
+/** The rung of a Ken goes into its prompt at the spawn. Ken passes the model of the reviewers to each of them. */
+const rungSection = (choice: Choice): string =>
+  [
+    "## Your rung",
+    "",
+    `Linus judged this lane \`${choice.difficulty}\`${choice.raise ? `, and raised it ${choice.raise} rung${choice.raise > 1 ? "s" : ""}` : ""}. You run on \`${choice.rung.model}\` at \`${choice.rung.effort}\`. Your reviewers \`ken-thompson-review\` and \`michael-stonebraker-review\` run on \`${choice.reviewer.model}\` at \`${choice.reviewer.effort}\`: one model above you, so that the review sees what you miss. Pass that model and that effort to each of them. Hipp and Stonebraker run on your model.`,
+  ].join("\n");
+
 /**
  * Writes the role prompt and the protocol into one file. Claude Code reads only the
  * last `--append-system-prompt-file` of a command line, thus the two cannot be two flags.
  */
-export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness): string => {
+export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness, rung?: Choice): string => {
   const file = join(paths.state, "prompts", `${role}-${harness}.md`);
   // Another spawn can write the file while a session of the same role reads it at its start.
-  writeFileAtomic(file, `${renderPrompt(readFileSync(ROLE_PROMPTS[role], "utf8").trim(), harness)}\n\n${readFileSync(PROTOCOL, "utf8").trim()}\n`);
+  const text = [renderPrompt(readFileSync(ROLE_PROMPTS[role], "utf8").trim(), harness), readFileSync(PROTOCOL, "utf8").trim(), ...(rung ? [rungSection(rung)] : [])].join("\n\n");
+  writeFileAtomic(file, `${text}\n`);
   return file;
 };
 
@@ -186,7 +200,8 @@ export const sessionEnv = (paths: Paths, role: Role, id: string): Record<string,
   BELL_LABS_ID: id,
 });
 
-export type AgentArgs = { role: Role; id: string; harness: Harness; model?: string; effort?: string; prompt?: string };
+/** A spawn takes a difficulty, and `bell-labs` resolves the rung. A spawn that gives a model and an effort skips the resolution. */
+export type AgentArgs = { role: Role; id: string; harness?: Harness; model?: string; effort?: string; difficulty?: Difficulty; raise?: number; provider?: string; prompt?: string };
 
 /** The color of the prompt bar of each spawned role in Claude Code. Linus keeps the color of Claude. */
 export const ROLE_COLORS: Record<SpawnedRole, string> = { dijkstra: "purple", ken: "green" };
@@ -267,6 +282,13 @@ export type Spawned = SessionRecord & { running: boolean; detail: string; warnin
 export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: SessionOpts = DEFAULT_SESSION_OPTS): Spawned => {
   if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude or pi in the home folder");
   if (isHalted(paths)) throw new Error("Bell Labs is halted. Run bell-labs resume first");
+  const harness = a.harness ?? recordedHarness(paths) ?? "claude";
+  // Dijkstra supervises lanes: it reads reports and applies the protocol, and that work does not grow with the difficulty of its lanes.
+  const difficulty = a.difficulty ?? (a.role === "dijkstra" ? "medium" : undefined);
+  if (!difficulty && !(a.model && a.effort)) throw new Error(`spawn ${a.id} takes --difficulty <${DIFFICULTIES.join("|")}>, or --model <m> with --effort <e>`);
+  const choice = difficulty ? chooseRung(scaleFor(harness, paths, a.provider, opts.rungs), difficulty, a.raise ?? 0) : undefined;
+  const model = a.model ?? choice?.rung.model;
+  const effort = a.effort ?? choice?.rung.effort;
   const session = muxSession(paths);
   const kind = opts.current();
   const mux = muxOf(kind, opts);
@@ -275,37 +297,43 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   const names = mux.windowNames(session);
   if (names?.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
 
-  const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, a.harness) };
-  const systemPrompt = writeSystemPrompt(paths, a.role, a.harness);
-  if (a.harness === "claude") trustFolder(a.cwd, opts.claudeConfig);
-  const command = [opts.programs[a.harness], ...(a.harness === "pi" ? piArgs(a, systemPrompt) : claudeArgs(a, systemPrompt))];
+  const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, harness) };
+  const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.role === "ken" ? choice : undefined);
+  if (harness === "claude") trustFolder(a.cwd, opts.claudeConfig);
+  const command = [opts.programs[harness], ...(harness === "pi" ? piArgs({ ...a, model, effort }, systemPrompt) : claudeArgs({ ...a, model, effort }, systemPrompt))];
   const made = mux.open(session, names !== undefined, { name: a.id, cwd: a.cwd, env, command });
   if (!made.ok) throw new Error(`${kind} could not start ${a.id}: ${made.err}`);
   const target = made.out;
 
   const role: SpawnedRole = a.role;
-  const record: SessionRecord = { id: a.id, role, harness: a.harness, mux: kind, target, cwd: a.cwd, spawnedAt: new Date().toISOString() };
+  const record: SessionRecord = {
+    id: a.id, role, harness, mux: kind, target, cwd: a.cwd, spawnedAt: new Date().toISOString(),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(choice ? { difficulty: choice.difficulty, raise: choice.raise, reviewer: rungName(choice.reviewer) } : {}),
+  };
+  const on = model && effort ? ` on ${rungName({ model, effort })}` : "";
   // The Pi extension records the context use itself.
   const warnings = a.harness === "claude" ? statusLineWarnings() : [];
   for (let waited = 0; waited <= opts.spawnTimeoutMs; waited += 250) {
     const pane = mux.look(target);
-    if (pane.exists && !pane.dead && opts.isAgent(a.harness, pane.command)) {
+    if (pane.exists && !pane.dead && opts.isAgent(harness, pane.command)) {
       update<SessionRegistry>(registryFile(paths), { sessions: [] }, (reg) => {
         reg.sessions = [...reg.sessions.filter((s) => s.id !== a.id), record];
       });
-      if (a.harness === "claude" && a.prompt) {
+      if (harness === "claude" && a.prompt) {
         if (!waitForColor(mux, target, opts)) warnings.push(`${a.id} did not confirm its color within ${opts.spawnTimeoutMs} ms, thus the prompt went in without it`);
         const typed = mux.paste(target, a.prompt, opts.sleep);
         if (!typed.ok) warnings.push(`${kind} could not type the prompt into ${a.id}: ${typed.err}`);
       }
-      return { ...record, running: true, detail: `runs ${pane.command}`, warnings };
+      return { ...record, running: true, detail: `runs ${pane.command}${on}`, warnings };
     }
     if (!pane.exists || pane.dead) break;
     opts.sleep(250);
   }
   const output = mux.capture(target, 30).out;
   mux.close(target);
-  return { ...record, running: false, detail: output || `the pane did not start ${a.harness}`, warnings };
+  return { ...record, running: false, detail: output || `the pane did not start ${harness}`, warnings };
 };
 
 /** Claude Code takes input only after it ran its launch input, thus a prompt typed earlier can be lost. */
@@ -351,9 +379,10 @@ export const sessionsMarkdown = (paths: Paths, opts: SessionOpts = DEFAULT_SESSI
   const rows = registeredSessions(paths).map((s) => {
     const pane = paneState(s, opts);
     const state = !pane.exists ? "gone" : pane.dead ? "dead" : opts.isAgent(s.harness, pane.command) ? "runs" : `runs ${pane.command}, not ${s.harness}`;
-    return `| ${s.id} | ${s.role} | ${s.harness} | ${state} | ${s.cwd} | ${s.spawnedAt} |`;
+    const rung = s.model && s.effort ? `${s.model}:${s.effort}` : "-";
+    return `| ${s.id} | ${s.role} | ${s.harness} | ${state} | ${rung} | ${s.cwd} | ${s.spawnedAt} |`;
   });
-  return ["| Session | Role | Harness | State | Folder | Started |", "| --- | --- | --- | --- | --- | --- |", ...rows].join("\n");
+  return ["| Session | Role | Harness | State | Rung | Folder | Started |", "| --- | --- | --- | --- | --- | --- | --- | --- |", ...rows].join("\n");
 };
 
 /** While this file exists, `spawn` refuses, and Dijkstra takes no action. */

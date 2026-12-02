@@ -358,22 +358,22 @@ describe("halt and kill", () => {
   test("halt steers each session to stop, and spawn refuses until resume", () => {
     run("tmux", ["-L", socket, "kill-server"]);
     const o = fake();
-    spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: root }, o);
+    spawn(paths, { role: "ken", id: "api-264", harness: "claude", difficulty: "medium", cwd: root }, o);
     spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "pi", cwd: root }, o);
     expect(halt(paths, o)).toEqual({ steered: ["api-264", "dijkstra-1"], failed: [] });
     Bun.sleepSync(300);
     expect(peek(paths, "api-264", 20, o)).toContain("parked: halted by the user");
     expect(peek(paths, "dijkstra-1", 20, o)).toContain("starts your next pass when Bell Labs resumes");
     expect(isHalted(paths)).toBe(true);
-    expect(() => spawn(paths, { role: "ken", id: "api-265", harness: "claude", cwd: root }, o)).toThrow("Bell Labs is halted. Run bell-labs resume first");
+    expect(() => spawn(paths, { role: "ken", id: "api-265", harness: "claude", difficulty: "medium", cwd: root }, o)).toThrow("Bell Labs is halted. Run bell-labs resume first");
     expect(resume(paths)).toEqual({ resumed: true });
-    expect(spawn(paths, { role: "ken", id: "api-265", harness: "claude", cwd: root }, o).running).toBe(true);
+    expect(spawn(paths, { role: "ken", id: "api-265", harness: "claude", difficulty: "medium", cwd: root }, o).running).toBe(true);
   });
 
   test("kill closes each window at once and halts", () => {
     run("tmux", ["-L", socket, "kill-server"]);
     const o = fake();
-    const a = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: root }, o);
+    const a = spawn(paths, { role: "ken", id: "api-264", harness: "claude", difficulty: "medium", cwd: root }, o);
     expect(kill(paths, o)).toEqual({ killed: ["api-264"] });
     expect(tmux(["display-message", "-p", "-t", a.target, "#{pane_id}"]).ok).toBe(false);
     expect(registeredSessions(paths)).toEqual([]);

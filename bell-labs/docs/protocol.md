@@ -31,7 +31,7 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | `cards.md` | Linus | The open cards |
 | `REPOS.md`, `repos.json` | Linus | The facts of each repo, and its slot keys and deny rules |
 | `handover.md` | Linus | What the next Linus must know |
-| `clones.json`, `sessions.json`, `events/`, `halt` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. |
+| `clones.json`, `sessions.json`, `events/`, `halt`, `harness`, `provider`, `pi-models.json` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. `start` writes the harness and the provider of Linus, the Pi session of Linus writes the models of Pi. |
 | `context/<id>` | The status line | The context use of each session, in percent. No command shows it, thus read the file. |
 
 `bell-labs help` lists the commands.
@@ -62,7 +62,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 - Issue: <URL>
 - Repo: <repo>, clone <clone> (slot <n>), default branch <branch>
 - Branch: <type>/<issue>-<slug>, base <origin/default branch, or the branch of the lane below in a stack>
-- Harness: <claude|pi>, model <model>, effort <level>, because <reason>
+- Harness: <claude|pi>, difficulty <easy|medium|hard|extreme>[, raised <n>], because <reason>
 ## Objective
 <what must be true at the end, in the words of the issue>
 ## Inputs
@@ -75,7 +75,17 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 
 ## The report
 
-Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue).
+Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue). The Proof gives the count of review rounds and of failed rounds.
+
+## The rung
+
+The difficulty of a lane selects its model and its effort when the lane starts. `bell-labs` builds the ladder of the harness at that moment. On Claude Code, the ladder comes from the aliases of Claude Code. On Pi, it comes from the models that Pi lists for the provider, with the levels that each model accepts.
+
+`bell-labs models` shows the ladder, the rung of each difficulty, and the model that the reviewers of that rung run on. `--raise <n>` starts `<n>` rungs higher. A spawn that goes past the top rung stops with a message, and Linus makes a card.
+
+The harness of a spawn is `--harness`, else the harness that `bell-labs start` recorded for Linus. The provider of a Pi spawn is `--provider`. Without the flag, it is the provider of the model that the Linus on Pi runs on. Without a Pi model, it is the `defaultProvider` of Pi.
+
+The reviewers of a Ken run one model above the Ken, at the effort of the Ken. `spawn` writes the rung of the Ken and the model of its reviewers into the section "Your rung" of the prompt of the Ken. `bell-labs sessions` shows the rung of each session.
 
 ## The findings ledger
 

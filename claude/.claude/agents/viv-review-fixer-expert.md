@@ -1,7 +1,7 @@
 ---
 name: viv-review-fixer-expert
 description: Fixes the confirmed findings of a viv-review-pr review at expert effort.
-model: claude-opus-5-5
+model: opus
 effort: xhigh
 permissionMode: auto
 disallowedTools:

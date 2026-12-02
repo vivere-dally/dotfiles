@@ -1,7 +1,7 @@
 ---
 name: viv-review-fixer-medium
 description: Fixes the confirmed findings of a viv-review-pr review at medium effort.
-model: claude-opus-5-5
+model: opus
 effort: medium
 permissionMode: auto
 disallowedTools:

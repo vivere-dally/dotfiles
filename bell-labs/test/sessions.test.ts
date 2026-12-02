@@ -3,6 +3,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, rea
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ack, dijkstraWatch, pending, scan, watch } from "../lib/events.ts";
+import { DIFFICULTIES, type PiModel, recordLinus, type RungsOpts } from "../lib/rungs.ts";
 import { claudeArgs, DEFAULT_SESSION_OPTS, haltFile, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings, writeSystemPrompt } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
 
@@ -161,14 +162,14 @@ describe("spawn", () => {
   test("the pane runs claude with the combined prompt file of the role", () => {
     const claude = fakeClaude("claude-args", 'echo "ARGS $*"; exec sleep 300');
     const o = opts(claude, (cmd) => cmd === "sleep");
-    spawn(paths, { role: "ken", id: "api-502", harness: "claude", cwd: bin }, o);
+    spawn(paths, { role: "ken", id: "api-502", harness: "claude", difficulty: "medium", cwd: bin }, o);
     expect(peek(paths, "api-502", 20, o)).toContain(`--append-system-prompt-file ${join(paths.state, "prompts", "ken-claude.md")}`);
   });
 
   test("a Pi pane runs pi with the Pi prompt file, and the permission gate denies instead of asking, except in the state folder", () => {
     const pi = fakeClaude("pi-args", 'echo "ARGS $* GATE=$PI_GATE_MODE ROOTS=$PI_GATE_WRITE_ROOTS"; exec sleep 300');
     const o: SessionOpts = { ...opts(pi, (cmd) => cmd === "sleep"), programs: { claude: "false", pi } };
-    const got = spawn(paths, { role: "ken", id: "api-503", harness: "pi", cwd: bin }, o);
+    const got = spawn(paths, { role: "ken", id: "api-503", harness: "pi", model: "zai/glm-5.3", effort: "high", cwd: bin }, o);
     expect(got).toMatchObject({ running: true, harness: "pi" });
     const out = peek(paths, "api-503", 20, o);
     expect(out).toContain(`--append-system-prompt ${join(paths.state, "prompts", "ken-pi.md")}`);
@@ -182,7 +183,7 @@ describe("spawn", () => {
     const config = join(paths.home, "claude.json");
     writeFileSync(config, JSON.stringify({ theme: "dark", projects: { "/other": { hasTrustDialogAccepted: false, allowedTools: [] } } }));
     const claude = fakeClaude("claude-trust", "exec sleep 300");
-    spawn(paths, { role: "ken", id: "api-505", harness: "claude", cwd: join(repo, "src") }, opts(claude, (cmd) => cmd === "sleep"));
+    spawn(paths, { role: "ken", id: "api-505", harness: "claude", difficulty: "medium", cwd: join(repo, "src") }, opts(claude, (cmd) => cmd === "sleep"));
     const saved = JSON.parse(readFileSync(config, "utf8"));
     expect(saved.projects[realpathSync(repo)]).toEqual({ hasTrustDialogAccepted: true });
     expect(saved.projects["/other"]).toEqual({ hasTrustDialogAccepted: false, allowedTools: [] });
@@ -192,7 +193,7 @@ describe("spawn", () => {
   test("a Pi session leaves the trust of Claude Code as it is", () => {
     const config = join(paths.home, "claude.json");
     const pi = fakeClaude("pi-trust", "exec sleep 300");
-    spawn(paths, { role: "ken", id: "api-506", harness: "pi", cwd: bin }, { ...opts(pi, (cmd) => cmd === "sleep"), programs: { claude: "false", pi } });
+    spawn(paths, { role: "ken", id: "api-506", harness: "pi", model: "zai/glm-5.3", effort: "high", cwd: bin }, { ...opts(pi, (cmd) => cmd === "sleep"), programs: { claude: "false", pi } });
     expect(existsSync(config)).toBe(false);
   });
 
@@ -200,7 +201,7 @@ describe("spawn", () => {
     // Claude Code prints this line when it runs the /color command of its launch input.
     const claude = fakeClaude("claude-color", 'for last; do :; done; echo "Session color set to: ${last#/color }"; exec cat');
     const o = opts(claude, (cmd) => cmd === "cat");
-    expect(spawn(paths, { role: "ken", id: "api-504", harness: "claude", cwd: bin, prompt: "Read your brief" }, o)).toMatchObject({ running: true, warnings: [] });
+    expect(spawn(paths, { role: "ken", id: "api-504", harness: "claude", difficulty: "medium", cwd: bin, prompt: "Read your brief" }, o)).toMatchObject({ running: true, warnings: [] });
     Bun.sleepSync(300);
     const out = peek(paths, "api-504", 20, o);
     expect(out).toContain("Session color set to: green");
@@ -218,7 +219,7 @@ describe("spawn", () => {
 
   test("a session counts only when its pane runs the expected program", () => {
     const claude = fakeClaude("claude-ok", "exec sleep 300");
-    const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, opts(claude, (cmd) => cmd === "sleep"));
+    const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", difficulty: "medium", cwd: bin }, opts(claude, (cmd) => cmd === "sleep"));
     expect(got.running).toBe(true);
     expect(got.target).toMatch(/^@\d+$/);
     expect(tmux(["display-message", "-p", "-t", got.target, "#{session_name}:#{window_name}"]).out).toBe("bell-labs-work:api-264");
@@ -228,13 +229,13 @@ describe("spawn", () => {
   test("the session gets the Bell Labs environment", () => {
     const claude = fakeClaude("claude-env", 'echo "ROLE=$BELL_LABS_ROLE ID=$BELL_LABS_ID HOME=$BELL_LABS_HOME"; exec sleep 300');
     const o = opts(claude, (cmd) => cmd === "sleep");
-    spawn(paths, { role: "ken", id: "api-301", harness: "claude", cwd: bin }, o);
+    spawn(paths, { role: "ken", id: "api-301", harness: "claude", difficulty: "medium", cwd: bin }, o);
     expect(peek(paths, "api-301", 20, o)).toContain(`ROLE=ken ID=api-301 HOME=${paths.home}`);
   });
 
   test("a pane that dies is not counted, and its output comes back", () => {
     const claude = fakeClaude("claude-dies", 'echo "error: unknown option"; exit 1');
-    const got = spawn(paths, { role: "ken", id: "api-400", harness: "claude", cwd: bin }, opts(claude, (cmd) => cmd === "sleep"));
+    const got = spawn(paths, { role: "ken", id: "api-400", harness: "claude", difficulty: "medium", cwd: bin }, opts(claude, (cmd) => cmd === "sleep"));
     expect(got.running).toBe(false);
     expect(got.detail).toContain("error: unknown option");
     expect(() => peek(paths, "api-400", 20, opts(claude, () => true))).toThrow("no session named api-400");
@@ -251,7 +252,7 @@ describe("spawn", () => {
     const claude = fakeClaude("claude-ok", "exec sleep 300");
     const o = opts(claude, (cmd) => cmd === "sleep");
     tmux(["new-session", "-d", "-s", "bell-labs-work", "-n", "api-264", "sleep", "300"]);
-    expect(() => spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, o)).toThrow("already exists in bell-labs-work");
+    expect(() => spawn(paths, { role: "ken", id: "api-264", harness: "claude", difficulty: "medium", cwd: bin }, o)).toThrow("already exists in bell-labs-work");
   });
 
   test("Linus is not spawned in tmux", () => {
@@ -259,11 +260,90 @@ describe("spawn", () => {
   });
 });
 
+describe("spawn with a difficulty", () => {
+  const ZAI: PiModel[] = [
+    { provider: "zai", id: "glm-5.3-flash", reasoning: true, levels: ["low", "high", "max"] },
+    { provider: "zai", id: "glm-5.3", reasoning: true, levels: ["low", "high", "max"] },
+    { provider: "zai", id: "glm-5.4", reasoning: true, levels: ["low", "high", "max"] },
+  ];
+  const rungs: RungsOpts = { piModels: (_paths, provider) => ZAI.filter((m) => m.provider === provider) };
+  const echo = (name: string): string => fakeClaude(name, 'echo "ARGS $*"; exec sleep 300');
+  const withRungs = (program: string): SessionOpts => ({ ...opts(program, (cmd) => cmd === "sleep"), rungs });
+  const promptOf = (role: "ken" | "dijkstra"): string => readFileSync(join(paths.state, "prompts", `${role}-claude.md`), "utf8");
+
+  test("a Ken starts on the rung of its difficulty, and its prompt names the model of its reviewers", () => {
+    const o = withRungs(echo("claude-rung"));
+    const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin, difficulty: "easy" }, o);
+    expect(got).toMatchObject({ running: true, detail: "runs sleep on haiku:medium", difficulty: "easy", model: "haiku", effort: "medium", reviewer: "sonnet:medium" });
+    expect(peek(paths, "api-264", 20, o)).toContain("--model haiku --effort medium");
+    expect(promptOf("ken")).toEndWith(
+      "Pass that model and that effort to each of them. Hipp and Stonebraker run on your model.\n",
+    );
+    expect(promptOf("ken")).toContain("Linus judged this lane `easy`. You run on `haiku` at `medium`. Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `sonnet` at `medium`");
+    expect(sessionsMarkdown(paths, o)).toContain("| api-264 | ken | claude | runs | haiku:medium |");
+  });
+
+  test("a raise starts higher on the ladder, and the prompt says so", () => {
+    const o = withRungs(echo("claude-raise"));
+    const got = spawn(paths, { role: "ken", id: "api-301", harness: "claude", cwd: bin, difficulty: "hard", raise: 1 }, o);
+    expect(got).toMatchObject({ model: "opus", effort: "high", raise: 1, reviewer: "fable:high" });
+    expect(promptOf("ken")).toContain("Linus judged this lane `hard`, and raised it 1 rung.");
+  });
+
+  test("a raise past the top rung makes a card, and no session", () => {
+    const o = withRungs(echo("claude-top"));
+    expect(() => spawn(paths, { role: "ken", id: "api-400", harness: "claude", cwd: bin, difficulty: "extreme", raise: 2 }, o)).toThrow(
+      "fable:xhigh is the top rung. Make a card with the open findings",
+    );
+    expect(() => peek(paths, "api-400", 20, o)).toThrow("no session named api-400");
+  });
+
+  test("a Dijkstra starts at medium when Linus gives no difficulty", () => {
+    const got = spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "claude", cwd: bin }, withRungs(echo("claude-dijkstra")));
+    expect(got).toMatchObject({ difficulty: "medium", model: "sonnet", effort: "medium" });
+    expect(promptOf("dijkstra")).not.toContain("## Your rung");
+  });
+
+  test("a Ken needs a difficulty, or a model with an effort", () => {
+    const o = withRungs(echo("claude-none"));
+    expect(() => spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, o)).toThrow(`spawn api-264 takes --difficulty <${DIFFICULTIES.join("|")}>, or --model <m> with --effort <e>`);
+    const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin, model: "opus", effort: "low" }, o);
+    expect(got).toMatchObject({ model: "opus", effort: "low", detail: "runs sleep on opus:low" });
+    expect(got.difficulty).toBeUndefined();
+    expect(promptOf("ken")).not.toContain("## Your rung");
+  });
+
+  test("the harness defaults to the one that start recorded for Linus, and a Pi spawn takes its model from the provider", () => {
+    recordLinus(paths, "pi", "zai");
+    const pi = fakeClaude("pi-rung", 'echo "ARGS $*"; exec sleep 300');
+    const o: SessionOpts = { ...withRungs(pi), programs: { claude: "false", pi } };
+    const got = spawn(paths, { role: "ken", id: "api-503", cwd: bin, difficulty: "extreme" }, o);
+    expect(got).toMatchObject({ harness: "pi", model: "zai/glm-5.4", effort: "high", reviewer: "zai/glm-5.4:high" });
+    expect(peek(paths, "api-503", 20, o)).toContain("--model zai/glm-5.4 --thinking high");
+    expect(readFileSync(join(paths.state, "prompts", "ken-pi.md"), "utf8")).toContain("## Your rung");
+  });
+
+  test("bell-labs models shows the ladder, and bell-labs start records the harness and the provider", () => {
+    const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");
+    const env = { ...process.env, BELL_LABS_HOME: "", HOME: dirname(paths.home), PI_CODING_AGENT_DIR: join(paths.home, "no-agent-dir") };
+    const started = Bun.spawnSync(["bun", script, "start", "--home", paths.home, "--harness", "pi", "--provider", "zai"], { env });
+    expect(started.exitCode).toBe(0);
+    expect(readFileSync(join(paths.state, "harness"), "utf8")).toBe("pi\n");
+    expect(readFileSync(join(paths.state, "provider"), "utf8")).toBe("zai\n");
+    const table = Bun.spawnSync(["bun", script, "models", "--home", paths.home, "--harness", "claude"], { env });
+    expect(table.exitCode).toBe(0);
+    expect(table.stdout.toString()).toContain("| 7 | opus | medium | hard | fable:medium |");
+    const bad = Bun.spawnSync(["bun", script, "spawn", "ken", "api-264", "--cwd", bin, "--difficulty", "nope"], { env });
+    expect(bad.exitCode).toBe(1);
+    expect(bad.stderr.toString()).toContain("--difficulty takes easy, medium, hard, or extreme, not nope");
+  });
+});
+
 describe("steer, peek, and teardown", () => {
   test("a steered message arrives in the pane, with its lines", () => {
     const claude = fakeClaude("claude-cat", "exec cat");
     const o = opts(claude, (cmd) => cmd === "cat");
-    spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, o);
+    spawn(paths, { role: "ken", id: "api-264", harness: "claude", difficulty: "medium", cwd: bin }, o);
     steer(paths, "api-264", "first line\nsecond line", o);
     Bun.sleepSync(300);
     const screen = peek(paths, "api-264", 20, o);
@@ -274,7 +354,7 @@ describe("steer, peek, and teardown", () => {
   test("teardown closes the window and forgets the session", () => {
     const claude = fakeClaude("claude-ok", "exec sleep 300");
     const o = opts(claude, (cmd) => cmd === "sleep");
-    const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, o);
+    const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", difficulty: "medium", cwd: bin }, o);
     teardown(paths, "api-264", o);
     expect(tmux(["display-message", "-p", "-t", got.target, "x"]).ok).toBe(false);
     expect(() => steer(paths, "api-264", "hello", o)).toThrow("no session named api-264");
@@ -455,7 +535,7 @@ describe("the watcher of a Dijkstra", () => {
   test("a pane that stops ends the wait", () => {
     const claude = fakeClaude("claude-ok", "exec sleep 300");
     const o = opts(claude, (cmd) => cmd === "sleep");
-    const ken = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, o);
+    const ken = spawn(paths, { role: "ken", id: "api-264", harness: "claude", difficulty: "medium", cwd: bin }, o);
     lanes("api-264");
     status("api-264", "working: tests next: open the PR");
     expect(passWatch(o).polls).toBe(3);
@@ -466,7 +546,7 @@ describe("the watcher of a Dijkstra", () => {
   test("a look at the panes is one tmux call, whatever the count of lanes", () => {
     const claude = fakeClaude("claude-ok", "exec sleep 300");
     const o = opts(claude, (cmd) => cmd === "sleep");
-    for (const id of ["api-264", "api-301", "web-12"]) spawn(paths, { role: "ken", id, harness: "claude", cwd: bin }, o);
+    for (const id of ["api-264", "api-301", "web-12"]) spawn(paths, { role: "ken", id, harness: "claude", difficulty: "medium", cwd: bin }, o);
     lanes("api-264", "api-301", "web-12");
     let calls = 0;
     const counted: SessionOpts = { ...o, tmux: (args, input) => (calls++, o.tmux(args, input)) };

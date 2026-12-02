@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -170,6 +170,27 @@ describe("the bell-labs Pi extension", () => {
     watches[1].done(events);
     expect(sent).toHaveLength(1);
     expect(timers.at(-1)?.ms).toBe(UNCHANGED_RETRY_MS);
+  });
+
+  test("a Linus on Pi gives start the provider of its model, and writes the models of the registry for the ladder", () => {
+    mkdirSync(join(home, ".bell-labs"));
+    const { pi, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    const model = { provider: "zai", id: "glm-5.4", name: "GLM-5.4", api: "openai-completions", baseUrl: "https://x", input: ["text"], reasoning: true, cost: { input: 0, output: 0 }, thinkingLevelMap: { low: "low", high: "high" }, contextWindow: 1, maxTokens: 1 };
+    emit("session_start", {}, { ...ctx(home), model: { provider: "zai", id: "glm-5.4" }, modelRegistry: { getAvailable: () => [model] } });
+    expect(cli).toEqual([["start", "--home", home, "--harness", "pi", "--provider", "zai"]]);
+    const saved = JSON.parse(readFileSync(join(home, ".bell-labs", "pi-models.json"), "utf8"));
+    expect(saved.models).toEqual([{ provider: "zai", id: "glm-5.4", reasoning: true, cost: { input: 0, output: 0 }, thinkingLevelMap: { low: "low", high: "high" } }]);
+    expect(typeof saved.writtenAt).toBe("string");
+  });
+
+  test("a Linus on Pi without a model writes no model file, and start names no provider", () => {
+    mkdirSync(join(home, ".bell-labs"));
+    const { pi, emit } = fakePi();
+    registerBellLabs(pi, opts);
+    emit("session_start", {}, { ...ctx(home), modelRegistry: { getAvailable: () => [] } });
+    expect(cli).toEqual([["start", "--home", home, "--harness", "pi"]]);
+    expect(existsSync(join(home, ".bell-labs", "pi-models.json"))).toBe(false);
   });
 
   test("a watcher that cannot run becomes a note for the user, not a crash of Pi", () => {

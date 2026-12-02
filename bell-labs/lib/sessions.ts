@@ -287,7 +287,9 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude or pi in the home folder");
   if (isHalted(paths)) throw new Error("Bell Labs is halted. Run bell-labs resume first");
   const harness = a.harness ?? recordedHarness(paths) ?? "claude";
-  const fixed = Boolean(a.model && a.effort);
+  if ((a.model !== undefined) !== (a.effort !== undefined)) throw new Error(`spawn ${a.id} takes --model together with --effort`);
+  const fixed = a.model !== undefined;
+  if (fixed && a.difficulty !== undefined) throw new Error(`spawn ${a.id} takes --difficulty, or --model with --effort, not both`);
   // Dijkstra supervises lanes: it reads reports and applies the protocol, and that work does not grow with the difficulty of its lanes. Thus it starts at `easy`, the cheap model.
   const difficulty = fixed ? undefined : (a.difficulty ?? (a.role === "dijkstra" ? "easy" : undefined));
   if (!difficulty && !fixed) throw new Error(`spawn ${a.id} takes --difficulty <${DIFFICULTIES.join("|")}>, or --model <m> with --effort <e>`);
@@ -384,6 +386,9 @@ export const teardown = (paths: Paths, id: string, opts: SessionOpts = DEFAULT_S
 
 const OUTCOMES_HEADER = "| Date | Lane | Harness | Difficulty | Raise | Rung | Reviewer | Review rounds | Status |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n";
 
+/** The text of one cell of a Markdown table: a pipe or a new line in it would end the cell. */
+const cell = (text: string): string => text.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+
 /**
  * Each Ken that stops adds a row to `outcomes.md`: the rung that it ran on, the rounds of its review,
  * and its last status. The registry forgets the session at the teardown, and these rows are the data
@@ -393,7 +398,7 @@ const appendOutcome = (paths: Paths, record: SessionRecord & { model: string; ef
   const lane = join(paths.state, "lanes", record.id);
   const text = (file: string): string => (existsSync(file) ? readFileSync(file, "utf8") : "");
   const rounds = /Review rounds: (\d+), failed: (\d+)/.exec(text(join(lane, "report.md")))?.[0] ?? "-";
-  const row = `| ${new Date().toISOString()} | ${record.id} | ${record.harness} | ${record.difficulty ?? "-"} | ${record.raise ?? 0} | ${rungName({ model: record.model, effort: record.effort })} | ${record.reviewer ?? "-"} | ${rounds} | ${text(join(lane, "status")).trim() || "-"} |`;
+  const row = `| ${new Date().toISOString()} | ${record.id} | ${record.harness} | ${record.difficulty ?? "-"} | ${record.raise ?? 0} | ${rungName({ model: record.model, effort: record.effort })} | ${record.reviewer ?? "-"} | ${rounds} | ${cell(text(join(lane, "status")).trim() || "-")} |`;
   const file = join(paths.state, "outcomes.md");
   try {
     // The exclusive create lets only the first teardown of two that run at the same moment write the header, so that the second does not cut the row of the first.

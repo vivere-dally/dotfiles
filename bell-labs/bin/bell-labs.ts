@@ -199,6 +199,9 @@ const section = (title: string, file: string): string =>
  */
 const startText = (paths: Paths, harness: Harness, provider: string | undefined): string => {
   init(paths);
+  // The SessionStart hook of the home folder also fires for a Dijkstra that starts in that folder on Claude Code.
+  // The environment of a spawned session names its role. Only a Linus records its harness and provider, and only a Linus gets this text.
+  if (process.env.BELL_LABS_ROLE) return "";
   recordLinus(paths, harness, provider);
   if (harness === "claude") writeLinusSettings(paths);
   const cleaned = weeklyTmpClean(paths);

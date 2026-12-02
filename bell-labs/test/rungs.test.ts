@@ -162,6 +162,11 @@ describe("the rung of a difficulty", () => {
     expect(kenRungs(scale).map(rungName)).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.3-flash:max", "zai/glm-5.4-pro:max"]);
     expect(DIFFICULTIES.map((d) => rungOf(scale, d))).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.4-pro:max", "zai/glm-5.4-pro:max", "zai/glm-5.4-pro:max"]);
   });
+
+  test("a reviewer-only model with no level of the ladder gives the author at the top rung the top rung itself", () => {
+    const scale: typeof CLAUDE_SCALE = { kens: CLAUDE_SCALE.kens, reviewers: [{ model: "fable", levels: ["low"] }], dropped: [] };
+    expect(reviewerOf(scale, "extreme")).toBe("opus:xhigh");
+  });
 });
 
 describe("the source of the Pi models", () => {

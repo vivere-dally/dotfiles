@@ -250,7 +250,8 @@ const reviewerOf = (scale: Scale, author: Rung): Rung => {
   const ladder = kenRungs(scale);
   const at = ladder.findIndex((r) => r.model === author.model && r.effort === author.effort);
   const landed = ladder[Math.min(at + REVIEWER_STEPS, ladder.length - 1)];
-  const above = at === ladder.length - 1 ? scale.reviewers[scale.reviewers.length - 1] : undefined;
+  const reviewers = ladderable(scale.reviewers);
+  const above = at === ladder.length - 1 ? reviewers[reviewers.length - 1] : undefined;
   if (!above) return landed;
   const levels = ladderLevelsOf(above);
   return { model: above.model, effort: levels[Math.min(1, levels.length - 1)] };

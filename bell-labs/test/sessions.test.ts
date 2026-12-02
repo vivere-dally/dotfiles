@@ -316,9 +316,12 @@ describe("spawn with a difficulty", () => {
     expect(existsSync(join(paths.state, "outcomes.md"))).toBe(false);
   });
 
-  test("a Ken needs a difficulty, or a model with an effort", () => {
+  test("a Ken needs a difficulty, or a model with an effort, and the two do not mix", () => {
     const o = withRungs(echo("claude-none"));
     expect(() => spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin }, o)).toThrow(`spawn api-264 takes --difficulty <${DIFFICULTIES.join("|")}>, or --model <m> with --effort <e>`);
+    expect(() => spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin, model: "opus" }, o)).toThrow("spawn api-264 takes --model together with --effort");
+    expect(() => spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin, effort: "high" }, o)).toThrow("spawn api-264 takes --model together with --effort");
+    expect(() => spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin, model: "sonnet", effort: "xhigh", difficulty: "extreme" }, o)).toThrow("spawn api-264 takes --difficulty, or --model with --effort, not both");
     const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin, model: "opus", effort: "low" }, o);
     expect(got).toMatchObject({ model: "opus", effort: "low", detail: "runs sleep on opus:low" });
     expect(got.difficulty).toBeUndefined();
@@ -392,6 +395,11 @@ describe("spawn with a difficulty", () => {
     const outcomes = readFileSync(join(paths.state, "outcomes.md"), "utf8");
     expect(outcomes).toContain(" | api-301 | claude | hard | 1 | opus:xhigh | fable:high | - | - |\n");
     expect(outcomes.match(/\| Date \|/g)).toHaveLength(1);
+    spawn(paths, { role: "ken", id: "api-302", harness: "claude", cwd: bin, difficulty: "easy" }, o);
+    mkdirSync(join(paths.state, "lanes", "api-302"), { recursive: true });
+    writeFileSync(join(paths.state, "lanes", "api-302", "status"), "needs-decision: keep A | drop B?\n");
+    teardown(paths, "api-302", o);
+    expect(readFileSync(join(paths.state, "outcomes.md"), "utf8")).toEndWith("| sonnet:high | opus:medium | - | needs-decision: keep A \\| drop B? |\n");
   });
 
   test("bell-labs models shows the ladder, and bell-labs start records the harness and the provider", () => {
@@ -407,6 +415,13 @@ describe("spawn with a difficulty", () => {
     const bad = Bun.spawnSync(["bun", script, "spawn", "ken", "api-264", "--cwd", bin, "--difficulty", "nope"], { env });
     expect(bad.exitCode).toBe(1);
     expect(bad.stderr.toString()).toContain("--difficulty takes easy, medium, hard, or extreme, not nope");
+    // The SessionStart hook of the home folder fires for a Dijkstra that starts there on Claude Code. A session with a role records nothing and gets no start text.
+    const dijkstraHome = join(paths.home, "d-home");
+    mkdirSync(dijkstraHome);
+    const hooked = Bun.spawnSync(["bun", script, "start", "--home", dijkstraHome], { env: { ...env, BELL_LABS_ROLE: "dijkstra" } });
+    expect(hooked.exitCode).toBe(0);
+    expect(hooked.stdout.toString().trim()).toBe("");
+    expect(existsSync(join(dijkstraHome, ".bell-labs", "harness"))).toBe(false);
   });
 });
 

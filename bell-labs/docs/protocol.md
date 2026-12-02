@@ -63,6 +63,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 - Repo: <repo>, clone <clone> (slot <n>), default branch <branch>
 - Branch: <type>/<issue>-<slug>, base <origin/default branch, or the branch of the lane below in a stack>
 - Harness: <claude|pi>, difficulty <easy|medium|hard|extreme>[, raised <n>], because <reason>
+  or, when the scale of the harness is of no use: <claude|pi>, model <m>, effort <e>[, provider <name>], because <reason>
 ## Objective
 <what must be true at the end, in the words of the issue>
 ## Inputs
@@ -72,6 +73,8 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 ## Done means
 <the properties that the proof must show>
 ```
+
+A respawn passes the harness of the brief and what its `Harness` line holds: `--difficulty <level> [--raise <n>]`, or `--model <m> --effort <e> [--provider <name>]`.
 
 ## The report
 

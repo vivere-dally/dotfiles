@@ -132,11 +132,13 @@ describe("the rung of a difficulty", () => {
     expect(() => chooseRung(CLAUDE_SCALE, "extreme", 1)).toThrow("opus:xhigh is the top rung. Make a card with the open findings");
   });
 
-  test("on z.ai, each model keeps its one rung: flash for easy, glm-5.4 for the rest, and glm-5.4:high reviews all", () => {
-    expect(kenRungs(ZAI_SCALE).map(rungName)).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.4:high"]);
-    expect(DIFFICULTIES.map((d) => rungOf(ZAI_SCALE, d))).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.4:high", "zai/glm-5.4:high", "zai/glm-5.4:high"]);
-    expect(DIFFICULTIES.map((d) => reviewerOf(ZAI_SCALE, d))).toEqual(["zai/glm-5.4:high", "zai/glm-5.4:high", "zai/glm-5.4:high", "zai/glm-5.4:high"]);
-    expect(() => chooseRung(ZAI_SCALE, "medium", 1)).toThrow("zai/glm-5.4:high is the top rung");
+  test("on z.ai, a model without xhigh takes max in its place: flash:high for easy, then glm-5.4 from high to max, and a raise has a step", () => {
+    expect(kenRungs(ZAI_SCALE).map(rungName)).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.3-flash:max", "zai/glm-5.4:high", "zai/glm-5.4:max"]);
+    expect(DIFFICULTIES.map((d) => rungOf(ZAI_SCALE, d))).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.4:high", "zai/glm-5.4:max", "zai/glm-5.4:max"]);
+    expect(DIFFICULTIES.map((d) => reviewerOf(ZAI_SCALE, d))).toEqual(["zai/glm-5.4:high", "zai/glm-5.4:max", "zai/glm-5.4:max", "zai/glm-5.4:max"]);
+    expect(rungOf(ZAI_SCALE, "easy", 1)).toBe("zai/glm-5.3-flash:max");
+    expect(rungOf(ZAI_SCALE, "medium", 1)).toBe("zai/glm-5.4:max");
+    expect(() => chooseRung(ZAI_SCALE, "hard", 1)).toThrow("zai/glm-5.4:max is the top rung");
   });
 
   test("a model that accepts no level of the ladder is not on the ladder, and a scale with one model keeps its lowest level", () => {
@@ -145,6 +147,20 @@ describe("the rung of a difficulty", () => {
     expect(DIFFICULTIES.map((d) => rungOf(scale, d))).toEqual(["zai/glm-5.4:medium", "zai/glm-5.4:medium", "zai/glm-5.4:high", "zai/glm-5.4:high"]);
     expect(reviewerOf(scale, "easy")).toBe("zai/glm-5.4:high");
     expect(() => chooseRung({ kens: [{ model: "zai/x", levels: ["low"] }], reviewers: [], dropped: [] }, "easy")).toThrow("no model of this provider accepts a level of the ladder");
+  });
+
+  test("the strongest model that accepts no level of the ladder is not on the ladder either, and each difficulty starts on the strongest model that is", () => {
+    const scale = piScale([glm("glm-5.3-flash", [0.15, 0.5], { low: "low", high: "high", max: "max" }), glm("glm-5.4-lite", [2, 6], { low: "low" })]);
+    expect(kenRungs(scale).map(rungName)).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.3-flash:max"]);
+    expect(DIFFICULTIES.map((d) => rungOf(scale, d))).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.3-flash:high", "zai/glm-5.3-flash:max", "zai/glm-5.3-flash:max"]);
+    expect(rungOf(scale, "medium", 1)).toBe("zai/glm-5.3-flash:max");
+    expect(() => chooseRung(scale, "hard", 1)).toThrow("zai/glm-5.3-flash:max is the top rung");
+  });
+
+  test("a model with only low and max is on the ladder at max", () => {
+    const scale = piScale([glm("glm-5.3-flash", [0.15, 0.5], { low: "low", high: "high", max: "max" }), glm("glm-5.4-pro", [2, 6], { low: "low", max: "max" })]);
+    expect(kenRungs(scale).map(rungName)).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.3-flash:max", "zai/glm-5.4-pro:max"]);
+    expect(DIFFICULTIES.map((d) => rungOf(scale, d))).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.4-pro:max", "zai/glm-5.4-pro:max", "zai/glm-5.4-pro:max"]);
   });
 });
 
@@ -258,7 +274,9 @@ describe("the table of the ladder", () => {
     const text = modelsMarkdown("pi", ZAI, ZAI_SCALE, paths);
     expect(text).toStartWith("Harness `pi`: provider `zai`, from `pi --list-models`, which gives no price and no thinking map.");
     expect(text).toContain("| 1 | zai/glm-5.3-flash | high | easy | zai/glm-5.4:high |");
-    expect(text).toContain("| 2 | zai/glm-5.4 | high | medium, hard, extreme | zai/glm-5.4:high |");
+    expect(text).toContain("| 2 | zai/glm-5.3-flash | max |  | zai/glm-5.4:max |");
+    expect(text).toContain("| 3 | zai/glm-5.4 | high | medium | zai/glm-5.4:max |");
+    expect(text).toContain("| 4 | zai/glm-5.4 | max | hard, extreme | zai/glm-5.4:max |");
     expect(text).toContain("Off the ladder: zai/glm-5.2-highspeed (a speed variant of zai/glm-5.2)");
     expect(text).toContain("zai/glm-5.3 (zai/glm-5.4 is newer and costs no more)");
     expect(text).not.toContain("Reviewers only");

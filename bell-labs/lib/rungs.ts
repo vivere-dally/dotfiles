@@ -19,9 +19,13 @@ export const LEVELS = ["low", "medium", "high", "xhigh", "max"];
 
 /**
  * The levels of the ladder. A Ken at `low` stops early and skips checks, and nobody steers it.
- * `max` stays off the ladder for a reviewer too: on Claude Code it starts a workflow of many agents.
+ * `max` enters the ladder only where a model has no `xhigh` (`ladderLevelsOf`): there it is what `xhigh`
+ * is on Claude. On Claude itself it stays off, and the user keeps it for an order.
  */
 const LADDER_LEVELS = ["medium", "high", "xhigh"];
+
+/** The level at which the weakest model of a scale starts. Below it, a cheap model skips checks that nobody corrects. */
+const ENTRY_LEVEL = "high";
 
 /**
  * The rungs between an author and its reviewer. Two rungs keep the review on the model of the author
@@ -204,28 +208,33 @@ export const scaleFor = (harness: Harness, paths: Paths, provider: string | unde
 };
 
 /** The models that accept a level of the ladder. A model that accepts none is not on the ladder. */
-const ladderable = (models: ScaleEntry[]): ScaleEntry[] => models.filter((m) => LADDER_LEVELS.some((level) => m.levels.includes(level)));
+const ladderable = (models: ScaleEntry[]): ScaleEntry[] => models.filter((m) => ladderLevelsOf(m).length > 0);
 
 /**
- * The ladder of the Kens of a scale, from the lowest to the highest. The weakest model starts one level
- * above its lowest when other models follow: it is the cheap model, and at its lowest level it skips checks
+ * The ladder of the Kens of a scale, from the lowest to the highest. The weakest model starts at
+ * `ENTRY_LEVEL` when other models follow: it is the cheap model, and below that level it skips checks
  * that nobody corrects.
  */
 export const kenRungs = (scale: Scale): Rung[] => {
   const kens = ladderable(scale.kens);
   return kens.flatMap((m, i) => {
     const levels = ladderLevelsOf(m);
-    return levels.slice(i === 0 && kens.length > 1 ? Math.min(1, levels.length - 1) : 0).map((effort) => ({ model: m.model, effort }));
+    const from = i === 0 && kens.length > 1 ? Math.max(0, levels.indexOf(ENTRY_LEVEL)) : 0;
+    return levels.slice(from).map((effort) => ({ model: m.model, effort }));
   });
 };
 
-/** The levels of a model that are on the ladder, from the lowest to the highest. */
-const ladderLevelsOf = (model: ScaleEntry): string[] => LADDER_LEVELS.filter((level) => model.levels.includes(level));
+/**
+ * The levels of a model on the ladder, from the lowest to the highest. A model that does not accept `xhigh`
+ * takes `max` in its place: the user knows `max` on GLM as what `xhigh` is on Claude.
+ */
+const ladderLevelsOf = (model: ScaleEntry): string[] => {
+  const levels = LADDER_LEVELS.filter((level) => model.levels.includes(level));
+  return !levels.includes("xhigh") && model.levels.includes("max") ? [...levels, "max"] : levels;
+};
 
 /** The rung of each difficulty on the ladder of the Kens: `easy` the bottom, `medium` the first rung of the strongest model, `hard` its second, `extreme` its last. */
-const anchorOf = (scale: Scale, difficulty: Difficulty): number => {
-  const ladder = kenRungs(scale);
-  const strongest = scale.kens[scale.kens.length - 1].model;
+const anchorOf = (strongest: string, ladder: Rung[], difficulty: Difficulty): number => {
   const first = ladder.findIndex((r) => r.model === strongest);
   const last = ladder.findLastIndex((r) => r.model === strongest);
   return { easy: 0, medium: first, hard: Math.min(first + 1, last), extreme: last }[difficulty];
@@ -253,7 +262,9 @@ export type Choice = { difficulty: Difficulty; raise: number; rung: Rung; review
 export const chooseRung = (scale: Scale, difficulty: Difficulty, raise = 0): Choice => {
   const ladder = kenRungs(scale);
   if (ladder.length === 0) throw new Error("no model of this provider accepts a level of the ladder (medium, high, xhigh)");
-  const index = anchorOf(scale, difficulty) + raise;
+  // The strongest model on the ladder, which a model without a ladder level never reaches.
+  const kens = ladderable(scale.kens);
+  const index = anchorOf(kens[kens.length - 1].model, ladder, difficulty) + raise;
   const top = ladder[ladder.length - 1];
   if (index >= ladder.length) throw new Error(`${rungName(top)} is the top rung. Make a card with the open findings`);
   const rung = ladder[index];

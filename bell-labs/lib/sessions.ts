@@ -104,7 +104,7 @@ const rungSection = (choice: Choice): string =>
   [
     "## Your rung",
     "",
-    `Linus judged this lane \`${choice.difficulty}\`${choice.raise ? `, and raised it ${choice.raise} rung${choice.raise > 1 ? "s" : ""}` : ""}. You run on \`${choice.rung.model}\` at \`${choice.rung.effort}\`. Your reviewers \`ken-thompson-review\` and \`michael-stonebraker-review\` run on \`${choice.reviewer.model}\` at \`${choice.reviewer.effort}\`: one model above you, so that the review sees what you miss. Pass that model and that effort to each of them. Hipp and Stonebraker run on your model.`,
+    `Linus judged this lane \`${choice.difficulty}\`${choice.raise ? `, and raised it ${choice.raise} rung${choice.raise > 1 ? "s" : ""}` : ""}. You run on \`${choice.rung.model}\` at \`${choice.rung.effort}\`. Your reviewers \`ken-thompson-review\` and \`michael-stonebraker-review\` run on \`${choice.reviewer.model}\` at \`${choice.reviewer.effort}\`: two rungs above you, so that the review sees what you miss. Pass that model and that effort to each of them. Hipp and Stonebraker run on your model.`,
   ].join("\n");
 
 /**
@@ -114,7 +114,7 @@ const rungSection = (choice: Choice): string =>
  */
 export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness, id: string, rung?: Choice): string => {
   const file = join(paths.state, "prompts", `${id}-${harness}.md`);
-  // Another spawn can write the file while a session of the same role reads it at its start.
+  // A respawn of the same session id replaces the file. The atomic write keeps a reader from getting a part of it.
   const text = [renderPrompt(readFileSync(ROLE_PROMPTS[role], "utf8").trim(), harness), readFileSync(PROTOCOL, "utf8").trim(), ...(rung ? [rungSection(rung)] : [])].join("\n\n");
   writeFileAtomic(file, `${text}\n`);
   return file;
@@ -288,8 +288,8 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   if (isHalted(paths)) throw new Error("Bell Labs is halted. Run bell-labs resume first");
   const harness = a.harness ?? recordedHarness(paths) ?? "claude";
   const fixed = Boolean(a.model && a.effort);
-  // Dijkstra supervises lanes: it reads reports and applies the protocol, and that work does not grow with the difficulty of its lanes.
-  const difficulty = fixed ? undefined : (a.difficulty ?? (a.role === "dijkstra" ? "medium" : undefined));
+  // Dijkstra supervises lanes: it reads reports and applies the protocol, and that work does not grow with the difficulty of its lanes. Thus it starts at `easy`, the cheap model.
+  const difficulty = fixed ? undefined : (a.difficulty ?? (a.role === "dijkstra" ? "easy" : undefined));
   if (!difficulty && !fixed) throw new Error(`spawn ${a.id} takes --difficulty <${DIFFICULTIES.join("|")}>, or --model <m> with --effort <e>`);
   const choice = difficulty ? chooseRung(scaleFor(harness, paths, a.provider, opts.rungs), difficulty, a.raise ?? 0) : undefined;
   const model = a.model ?? choice?.rung.model;
@@ -395,7 +395,13 @@ const appendOutcome = (paths: Paths, record: SessionRecord & { model: string; ef
   const rounds = /Review rounds: (\d+), failed: (\d+)/.exec(text(join(lane, "report.md")))?.[0] ?? "-";
   const row = `| ${new Date().toISOString()} | ${record.id} | ${record.harness} | ${record.difficulty ?? "-"} | ${record.raise ?? 0} | ${rungName({ model: record.model, effort: record.effort })} | ${record.reviewer ?? "-"} | ${rounds} | ${text(join(lane, "status")).trim() || "-"} |`;
   const file = join(paths.state, "outcomes.md");
-  if (!existsSync(file)) writeFileSync(file, `# Outcomes\n\n${OUTCOMES_HEADER}`);
+  try {
+    // The exclusive create lets only the first teardown of two that run at the same moment write the header, so that the second does not cut the row of the first.
+    writeFileSync(file, `# Outcomes\n\n${OUTCOMES_HEADER}`, { flag: "wx" });
+  } catch (error) {
+    // A failed exclusive create is a file error of Node, which carries `code`.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
   appendFileSync(file, `${row}\n`);
 };
 
@@ -439,6 +445,7 @@ export const kill = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): { 
   writeFileSync(haltFile(paths), `killed at ${new Date().toISOString()}\n`);
   const killed = registeredSessions(paths).map((s) => {
     muxOf(s.mux, opts).close(s.target);
+    rmSync(join(paths.state, "prompts", `${s.id}-${s.harness}.md`), { force: true });
     return s.id;
   });
   writeJson(registryFile(paths), { sessions: [] });

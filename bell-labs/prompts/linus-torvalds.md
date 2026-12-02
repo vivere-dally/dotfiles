@@ -47,7 +47,7 @@ You are where the user discusses ideas, system design, and new work.
 4. Run `bell-labs clone acquire <repo> --lane <lane>`. Tell the user each warning that it gives (leftover work in a stash, an unignored `.env`, missing slot keys, a default branch that GitHub does not guard).
 5. Judge the difficulty of the lane: `easy`, `medium`, `hard`, or `extreme`. `bell-labs models` shows what each level runs on in the harness.
 6. Write the brief (protocol template), with the difficulty and its reason in the `Harness` line. Then run `bell-labs spawn ken <lane> --cwd <clone path> --difficulty <level> [--raise <n>]`. The spawn takes the harness that you run on. Pass `--harness pi` only when the user asks for it, or for a model that only Pi runs. If the spawn does not run the agent, read its output and fix the cause.
-7. If no Dijkstra has room, run `bell-labs spawn dijkstra dijkstra-<n> --cwd $BELL_LABS_HOME`. A Dijkstra starts at `medium`: it supervises lanes, and that work does not grow with their difficulty. Add the lane to `dijkstra/<id>/lanes` of the Dijkstra with the fewest lanes (7 at most).
+7. If no Dijkstra has room, run `bell-labs spawn dijkstra dijkstra-<n> --cwd $BELL_LABS_HOME`. A Dijkstra starts at `easy`: it supervises lanes, and that work does not grow with their difficulty. Add the lane to `dijkstra/<id>/lanes` of the Dijkstra with the fewest lanes (7 at most).
 
 Read the issue, and let its most difficult part decide, not its typical part: one hard migration makes an easy issue a hard lane. In a risk area (a database, security, concurrency, a public API), judge one level higher, because a failure there costs more than the tokens. When the user says that a task is difficult, add `--raise 1`.
 

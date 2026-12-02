@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ack, dijkstraWatch, pending, scan, watch } from "../lib/events.ts";
 import { DIFFICULTIES, type PiModel, recordLinus, type RungsOpts } from "../lib/rungs.ts";
-import { claudeArgs, DEFAULT_SESSION_OPTS, haltFile, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings, writeSystemPrompt } from "../lib/sessions.ts";
+import { claudeArgs, DEFAULT_SESSION_OPTS, haltFile, kill, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings, writeSystemPrompt } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
 
 const socket = `bell-labs-test-${process.pid}`;
@@ -279,7 +279,7 @@ describe("spawn with a difficulty", () => {
     expect(promptOf("api-264")).toEndWith(
       "Pass that model and that effort to each of them. Hipp and Stonebraker run on your model.\n",
     );
-    expect(promptOf("api-264")).toContain("Linus judged this lane `easy`. You run on `sonnet` at `high`. Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `opus` at `medium`");
+    expect(promptOf("api-264")).toContain("Linus judged this lane `easy`. You run on `sonnet` at `high`. Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `opus` at `medium`: two rungs above you");
     expect(sessionsMarkdown(paths, o)).toContain("| api-264 | ken | claude | runs | sonnet:high |");
   });
 
@@ -302,10 +302,18 @@ describe("spawn with a difficulty", () => {
     expect(() => peek(paths, "api-400", 20, o)).toThrow("no session named api-400");
   });
 
-  test("a Dijkstra starts at medium when Linus gives no difficulty", () => {
+  test("a Dijkstra starts at easy when Linus gives no difficulty: its work does not grow with the difficulty of its lanes", () => {
     const got = spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "claude", cwd: bin }, withRungs(echo("claude-dijkstra")));
-    expect(got).toMatchObject({ difficulty: "medium", model: "opus", effort: "medium" });
+    expect(got).toMatchObject({ difficulty: "easy", model: "sonnet", effort: "high" });
     expect(promptOf("dijkstra-1")).not.toContain("## Your rung");
+  });
+
+  test("kill removes the prompt file of each session and writes no outcome: the lanes continue after the resume", () => {
+    const o = withRungs(echo("claude-kill"));
+    spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin, difficulty: "medium" }, o);
+    expect(kill(paths, o).killed).toEqual(["api-264"]);
+    expect(existsSync(join(paths.state, "prompts", "api-264-claude.md"))).toBe(false);
+    expect(existsSync(join(paths.state, "outcomes.md"))).toBe(false);
   });
 
   test("a Ken needs a difficulty, or a model with an effort", () => {
@@ -322,8 +330,8 @@ describe("spawn with a difficulty", () => {
     const pi = fakeClaude("pi-rung", 'echo "ARGS $*"; exec sleep 300');
     const o: SessionOpts = { ...withRungs(pi), programs: { claude: "false", pi } };
     const got = spawn(paths, { role: "ken", id: "api-503", cwd: bin, difficulty: "extreme" }, o);
-    expect(got).toMatchObject({ harness: "pi", model: "zai/glm-5.4", effort: "high", reviewer: "zai/glm-5.4:high" });
-    expect(peek(paths, "api-503", 20, o)).toContain("--model zai/glm-5.4 --thinking high");
+    expect(got).toMatchObject({ harness: "pi", model: "zai/glm-5.4", effort: "max", reviewer: "zai/glm-5.4:max" });
+    expect(peek(paths, "api-503", 20, o)).toContain("--model zai/glm-5.4 --thinking max");
     expect(promptOf("api-503", "pi")).toContain("## Your rung");
   });
 
@@ -383,6 +391,7 @@ describe("spawn with a difficulty", () => {
     teardown(paths, "api-301", o);
     const outcomes = readFileSync(join(paths.state, "outcomes.md"), "utf8");
     expect(outcomes).toContain(" | api-301 | claude | hard | 1 | opus:xhigh | fable:high | - | - |\n");
+    expect(outcomes.match(/\| Date \|/g)).toHaveLength(1);
   });
 
   test("bell-labs models shows the ladder, and bell-labs start records the harness and the provider", () => {

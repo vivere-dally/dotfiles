@@ -85,7 +85,7 @@ The difficulty of a lane selects its model and its effort when the lane starts. 
 
 The harness of a spawn is `--harness`, else the harness that `bell-labs start` recorded for Linus. The provider of a Pi spawn is `--provider`. Without the flag, it is the provider of the model that the Linus on Pi runs on. Without a Pi model, it is the `defaultProvider` of Pi.
 
-The reviewers of a Ken run two rungs above the Ken on the ladder of the Kens. A Ken at the top rung gets the model that only reviewers run on, one level above its lowest. `spawn` writes the rung of the Ken and the model of its reviewers into the section "Your rung" of the prompt of the Ken. `bell-labs sessions` shows the rung of each session.
+The reviewers of a Ken run two rungs above the Ken on the ladder of the Kens. A Ken at the top rung gets the model that only reviewers run on, one level above its lowest. `spawn` writes the rung of the Ken and the model of its reviewers into the section "Your rung" of the prompt of the Ken. `bell-labs sessions` shows the rung of each session. The teardown of a Ken adds a row to `outcomes.md`, one for each session of the lane. The last row of a lane holds its result.
 
 ## The findings ledger
 

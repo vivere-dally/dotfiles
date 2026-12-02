@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chooseRung, CLAUDE_SCALE, DIFFICULTIES, modelsMarkdown, parseListModelModels, piProvider, piScale, readPiModels, recordedHarness, recordLinus, rungName, rungsOf, scaleFor, type PiModel, type RungsOpts } from "../lib/rungs.ts";
+import { chooseRung, CLAUDE_SCALE, DIFFICULTIES, kenRungs, modelsMarkdown, parseListModelModels, piProvider, piScale, readPiModels, recordedHarness, recordLinus, rungName, scaleFor, type PiModel, type RungsOpts } from "../lib/rungs.ts";
 import { init, pathsFor, type Paths } from "../lib/state.ts";
 
 const ZAI = "zai";
@@ -14,7 +14,7 @@ const glm = (id: string, cost?: [number, number], map?: Record<string, string | 
   ...(map ? { levels: ["low", "medium", "high", "xhigh", "max"].filter((level) => typeof map[level] === "string") } : {}),
 });
 
-/** The rows of `pi --list-models` for z.ai on 2026-12-02, with the price and the thinking map of the catalog of Pi. */
+/** The rows of `pi --list-models` for z.ai on 2026-12-02, with the price and the thinking map of the catalog of Pi. `glm-5.4` has no price: the subscription includes it. */
 const ZAI_MODELS: PiModel[] = [
   glm("glm-4.7", [0.6, 2.2]),
   glm("glm-5-turbo", [1.2, 4]),
@@ -25,6 +25,7 @@ const ZAI_MODELS: PiModel[] = [
   glm("glm-5.3-highspeed", undefined, { low: "low", high: "high", max: "max" }),
   glm("glm-5.4", undefined, { low: "low", high: "high", max: "max" }),
 ];
+const ZAI_SCALE = piScale(ZAI_MODELS);
 
 const LIST = `provider            model                       context  max-out  thinking  images
 cliproxy-anthropic  claude-3-5-haiku-20241022   128K     8.2K     yes       yes
@@ -32,37 +33,44 @@ cliproxy-anthropic  claude-3-7-sonnet-20250219  128K     8.2K     no        yes
 zai                 glm-5.3-flash               1M       131.1K   yes       yes
 `;
 
-const rungOf = (scale: ReturnType<typeof piScale> | typeof CLAUDE_SCALE, difficulty: (typeof DIFFICULTIES)[number], raise = 0) => rungName(chooseRung(scale, difficulty, raise).rung);
+const rungOf = (scale: typeof CLAUDE_SCALE, difficulty: (typeof DIFFICULTIES)[number], raise = 0) => rungName(chooseRung(scale, difficulty, raise).rung);
+const reviewerOf = (scale: typeof CLAUDE_SCALE, difficulty: (typeof DIFFICULTIES)[number]) => rungName(chooseRung(scale, difficulty).reviewer);
 
 describe("the scale of a Pi provider", () => {
-  test("keeps the light variant and the two newest base models, and names why each other model is off the ladder", () => {
-    const scale = piScale(ZAI_MODELS);
-    expect(scale.entries.map((e) => e.model)).toEqual(["zai/glm-5.3-flash", "zai/glm-5.3", "zai/glm-5.4"]);
-    expect(scale.entries.map((e) => e.levels)).toEqual([
-      ["low", "high", "max"],
+  test("keeps a model of a variant only when no newer model of the variant costs no more, and names why each other model is off", () => {
+    expect(ZAI_SCALE.kens.map((e) => e.model)).toEqual(["zai/glm-5.3-flash", "zai/glm-5.4"]);
+    expect(ZAI_SCALE.kens.map((e) => e.levels)).toEqual([
       ["low", "high", "max"],
       ["low", "high", "max"],
     ]);
-    expect(scale.dropped).toEqual([
+    expect(ZAI_SCALE.reviewers).toEqual([]);
+    expect(ZAI_SCALE.dropped).toEqual([
       { model: "zai/glm-5.2-highspeed", reason: "a speed variant of zai/glm-5.2" },
       { model: "zai/glm-5.3-highspeed", reason: "a speed variant of zai/glm-5.3" },
-      { model: "zai/glm-5.2", reason: "an older version than zai/glm-5.3" },
-      { model: "zai/glm-5-turbo", reason: "an older version than zai/glm-5.3" },
-      { model: "zai/glm-4.7", reason: "an older version than zai/glm-5.3" },
+      { model: "zai/glm-4.7", reason: "zai/glm-5.4 is newer and costs no more" },
+      { model: "zai/glm-5-turbo", reason: "zai/glm-5.4 is newer and costs no more" },
+      { model: "zai/glm-5.2", reason: "zai/glm-5.4 is newer and costs no more" },
+      { model: "zai/glm-5.3", reason: "zai/glm-5.4 is newer and costs no more" },
     ]);
   });
 
-  test("a speed variant without its base model stays, and a model that does not think goes off", () => {
-    const scale = piScale([glm("kimi-k2.5-turbo"), glm("kimi-k2.5-pro"), { ...glm("kimi-k2.4"), reasoning: false }]);
-    expect(scale.entries.map((e) => e.model)).toEqual(["zai/kimi-k2.5-turbo", "zai/kimi-k2.5-pro"]);
+  test("a newer model that costs more stays on the scale as a step", () => {
+    const scale = piScale([glm("glm-5.3", [1.4, 4.4]), glm("glm-5.4", [2, 6])]);
+    expect(scale.kens.map((e) => e.model)).toEqual(["zai/glm-5.3", "zai/glm-5.4"]);
+    expect(scale.dropped).toEqual([]);
+  });
+
+  test("a speed variant without its base model stays, a heavy variant comes last, and a model that does not think goes off", () => {
+    const scale = piScale([glm("kimi-k2.5-pro"), glm("kimi-k2.5-turbo"), { ...glm("kimi-k2.4"), reasoning: false }]);
+    expect(scale.kens.map((e) => e.model)).toEqual(["zai/kimi-k2.5-turbo", "zai/kimi-k2.5-pro"]);
     expect(scale.dropped).toEqual([{ model: "zai/kimi-k2.4", reason: "it does not think" }]);
   });
 
   test("a model with no thinking map accepts low, medium, and high", () => {
-    expect(piScale([glm("glm-4.7")]).entries[0].levels).toEqual(["low", "medium", "high"]);
+    expect(piScale([glm("glm-4.7")]).kens[0].levels).toEqual(["low", "medium", "high"]);
   });
 
-  test("the Claude models of a provider take the order of the tiers, with the newest model of each tier", () => {
+  test("the Claude models of a provider take the roles of the tiers, each with its newest model: sonnet and opus for the Kens, fable for the reviewers, haiku for neither", () => {
     const claude = (id: string, reasoning = true): PiModel => ({ provider: "cliproxy-anthropic", id, reasoning });
     const scale = piScale([
       claude("claude-3-7-sonnet-20250219", false),
@@ -77,63 +85,66 @@ describe("the scale of a Pi provider", () => {
       claude("claude-3-5-haiku-20241022"),
       claude("claude-haiku-5-5"),
     ]);
-    expect(scale.entries.map((e) => e.model)).toEqual([
-      "cliproxy-anthropic/claude-haiku-5-5",
-      "cliproxy-anthropic/claude-sonnet-5-5",
-      "cliproxy-anthropic/claude-opus-5-5",
-      "cliproxy-anthropic/claude-fable-5-2",
+    expect(scale.kens.map((e) => e.model)).toEqual(["cliproxy-anthropic/claude-sonnet-5-5", "cliproxy-anthropic/claude-opus-5-5"]);
+    expect(scale.reviewers.map((e) => e.model)).toEqual(["cliproxy-anthropic/claude-fable-5-2"]);
+    expect(scale.dropped).toEqual([
+      { model: "cliproxy-anthropic/claude-3-7-sonnet-20250219", reason: "it does not think" },
+      { model: "cliproxy-anthropic/claude-haiku-4-5-20251001", reason: "it does not think" },
+      { model: "cliproxy-anthropic/claude-fable-5", reason: "an older version than cliproxy-anthropic/claude-fable-5-2" },
+      { model: "cliproxy-anthropic/claude-opus-4-6", reason: "an older version than cliproxy-anthropic/claude-opus-5-5" },
+      { model: "cliproxy-anthropic/claude-sonnet-4-6", reason: "an older version than cliproxy-anthropic/claude-sonnet-5-5" },
+      { model: "cliproxy-anthropic/claude-sonnet-5", reason: "an older version than cliproxy-anthropic/claude-sonnet-5-5" },
+      { model: "cliproxy-anthropic/claude-3-5-haiku-20241022", reason: "an older version than cliproxy-anthropic/claude-haiku-5-5" },
+      { model: "cliproxy-anthropic/claude-haiku-5-5", reason: "a Ken does not run on the lightest tier" },
     ]);
-    expect(scale.dropped).toContainEqual({ model: "cliproxy-anthropic/claude-opus-4-6", reason: "an older version than cliproxy-anthropic/claude-opus-5-5" });
-    expect(scale.dropped).toContainEqual({ model: "cliproxy-anthropic/claude-3-7-sonnet-20250219", reason: "it does not think" });
-    expect(scale.dropped).toHaveLength(7);
+  });
+
+  test("a date in an ID is not a minor version, so the newer model wins", () => {
+    const claude = (id: string): PiModel => ({ provider: "bedrock", id, reasoning: true });
+    const scale = piScale([claude("claude-sonnet-4-20250514"), claude("claude-sonnet-4-5-20250929"), claude("claude-opus-4-20250514"), claude("claude-opus-4-1-20250805")]);
+    expect(scale.kens.map((e) => e.model)).toEqual(["bedrock/claude-sonnet-4-5-20250929", "bedrock/claude-opus-4-1-20250805"]);
+    expect(scale.dropped.map((d) => d.model)).toEqual(["bedrock/claude-sonnet-4-20250514", "bedrock/claude-opus-4-20250514"]);
+    const kimi = (id: string): PiModel => ({ provider: "moonshot", id, reasoning: true });
+    // Both have no price, thus the newer one takes the place of the older one. Before the date rule, `0905` ranked above `2.5`.
+    const kimiScale = piScale([kimi("kimi-k2-0905-preview"), kimi("kimi-k2.5")]);
+    expect(kimiScale.kens.map((e) => e.model)).toEqual(["moonshot/kimi-k2.5"]);
+    expect(kimiScale.dropped).toEqual([{ model: "moonshot/kimi-k2-0905-preview", reason: "moonshot/kimi-k2.5 is newer and costs no more" }]);
   });
 });
 
 describe("the rung of a difficulty", () => {
-  test("on Claude Code, each difficulty starts on its own tier, and the strongest tier starts one level up", () => {
-    expect(DIFFICULTIES.map((d) => rungOf(CLAUDE_SCALE, d))).toEqual(["haiku:medium", "sonnet:medium", "opus:medium", "fable:high"]);
-    expect(rungsOf(CLAUDE_SCALE)).toHaveLength(12);
+  test("on Claude Code: sonnet:high for easy, then opus from medium to xhigh; haiku and fable are not rungs of a Ken", () => {
+    expect(kenRungs(CLAUDE_SCALE).map(rungName)).toEqual(["sonnet:high", "sonnet:xhigh", "opus:medium", "opus:high", "opus:xhigh"]);
+    expect(DIFFICULTIES.map((d) => rungOf(CLAUDE_SCALE, d))).toEqual(["sonnet:high", "opus:medium", "opus:high", "opus:xhigh"]);
   });
 
-  test("the reviewer runs one model above the author at the effort of the author, and never below the level at which its model starts", () => {
-    expect(DIFFICULTIES.map((d) => rungName(chooseRung(CLAUDE_SCALE, d).reviewer))).toEqual(["sonnet:medium", "opus:medium", "fable:high", "fable:xhigh"]);
-  });
-
-  test("the Claude models of a provider: a date in an ID is not a minor version, so the newer model wins", () => {
-    const claude = (id: string): PiModel => ({ provider: "bedrock", id, reasoning: true });
-    const scale = piScale([claude("claude-sonnet-4-20250514"), claude("claude-sonnet-4-5-20250929"), claude("claude-opus-4-20250514"), claude("claude-opus-4-1-20250805")]);
-    expect(scale.entries.map((e) => e.model)).toEqual(["bedrock/claude-sonnet-4-5-20250929", "bedrock/claude-opus-4-1-20250805"]);
-    expect(scale.dropped.map((d) => d.model)).toEqual(["bedrock/claude-sonnet-4-20250514", "bedrock/claude-opus-4-20250514"]);
-  });
-
-  test("a date in the ID of another family is not a minor version either", () => {
-    const kimi = (id: string): PiModel => ({ provider: "moonshot", id, reasoning: true });
-    expect(piScale([kimi("kimi-k2-0905-preview"), kimi("kimi-k2.5")]).entries.map((e) => e.model)).toEqual(["moonshot/kimi-k2-0905-preview", "moonshot/kimi-k2.5"]);
+  test("the reviewer runs two rungs above the author on the ladder of the Kens, and fable at high only for an author at the top rung; max is never a level", () => {
+    expect(DIFFICULTIES.map((d) => reviewerOf(CLAUDE_SCALE, d))).toEqual(["opus:medium", "opus:xhigh", "opus:xhigh", "fable:high"]);
+    expect(kenRungs(CLAUDE_SCALE).map(rungName)).not.toContain("max");
   });
 
   test("a raise is the next rung, and a raise past the top rung makes a card", () => {
-    expect(rungOf(CLAUDE_SCALE, "hard", 1)).toBe("opus:high");
-    expect(rungOf(CLAUDE_SCALE, "medium", 2)).toBe("sonnet:xhigh");
-    expect(rungOf(CLAUDE_SCALE, "medium", 3)).toBe("opus:medium");
-    expect(rungOf(CLAUDE_SCALE, "extreme", 1)).toBe("fable:xhigh");
-    expect(chooseRung(CLAUDE_SCALE, "extreme", 1).top).toBe(true);
-    expect(() => chooseRung(CLAUDE_SCALE, "extreme", 2)).toThrow("fable:xhigh is the top rung. Make a card with the open findings");
+    expect(rungOf(CLAUDE_SCALE, "easy", 1)).toBe("sonnet:xhigh");
+    expect(rungOf(CLAUDE_SCALE, "easy", 2)).toBe("opus:medium");
+    expect(rungOf(CLAUDE_SCALE, "medium", 1)).toBe("opus:high");
+    expect(chooseRung(CLAUDE_SCALE, "hard", 1)).toMatchObject({ rung: { model: "opus", effort: "xhigh" }, reviewer: { model: "fable", effort: "high" }, top: true });
+    expect(() => chooseRung(CLAUDE_SCALE, "hard", 2)).toThrow("opus:xhigh is the top rung. Make a card with the open findings");
+    expect(() => chooseRung(CLAUDE_SCALE, "extreme", 1)).toThrow("opus:xhigh is the top rung. Make a card with the open findings");
   });
 
-  test("on z.ai, the levels come from the thinking map of the catalog, so each model has one rung", () => {
-    const scale = piScale(ZAI_MODELS);
-    expect(rungsOf(scale).map(rungName)).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.3:high", "zai/glm-5.4:high"]);
-    expect(DIFFICULTIES.map((d) => rungOf(scale, d))).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.3:high", "zai/glm-5.3:high", "zai/glm-5.4:high"]);
-    expect(DIFFICULTIES.map((d) => rungName(chooseRung(scale, d).reviewer))).toEqual(["zai/glm-5.3:high", "zai/glm-5.4:high", "zai/glm-5.4:high", "zai/glm-5.4:high"]);
-    expect(rungOf(scale, "hard", 1)).toBe("zai/glm-5.4:high");
-    expect(() => chooseRung(scale, "hard", 2)).toThrow("zai/glm-5.4:high is the top rung");
+  test("on z.ai, each model keeps its one rung: flash for easy, glm-5.4 for the rest, and glm-5.4:high reviews all", () => {
+    expect(kenRungs(ZAI_SCALE).map(rungName)).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.4:high"]);
+    expect(DIFFICULTIES.map((d) => rungOf(ZAI_SCALE, d))).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.4:high", "zai/glm-5.4:high", "zai/glm-5.4:high"]);
+    expect(DIFFICULTIES.map((d) => reviewerOf(ZAI_SCALE, d))).toEqual(["zai/glm-5.4:high", "zai/glm-5.4:high", "zai/glm-5.4:high", "zai/glm-5.4:high"]);
+    expect(() => chooseRung(ZAI_SCALE, "medium", 1)).toThrow("zai/glm-5.4:high is the top rung");
   });
 
-  test("a model that accepts no level of the ladder is not on the ladder", () => {
+  test("a model that accepts no level of the ladder is not on the ladder, and a scale with one model keeps its lowest level", () => {
     const scale = piScale([glm("glm-5.3", undefined, { low: "low", max: "max" }), glm("glm-5.4")]);
-    expect(rungsOf(scale).map(rungName)).toEqual(["zai/glm-5.4:medium", "zai/glm-5.4:high"]);
-    expect(rungOf(scale, "easy")).toBe("zai/glm-5.4:high");
-    expect(() => chooseRung({ entries: [{ model: "zai/x", levels: ["low"] }], dropped: [] }, "easy")).toThrow("no model of this provider accepts a level of the ladder");
+    expect(kenRungs(scale).map(rungName)).toEqual(["zai/glm-5.4:medium", "zai/glm-5.4:high"]);
+    expect(DIFFICULTIES.map((d) => rungOf(scale, d))).toEqual(["zai/glm-5.4:medium", "zai/glm-5.4:medium", "zai/glm-5.4:high", "zai/glm-5.4:high"]);
+    expect(reviewerOf(scale, "easy")).toBe("zai/glm-5.4:high");
+    expect(() => chooseRung({ kens: [{ model: "zai/x", levels: ["low"] }], reviewers: [], dropped: [] }, "easy")).toThrow("no model of this provider accepts a level of the ladder");
   });
 });
 
@@ -177,10 +188,10 @@ describe("the source of the Pi models", () => {
   test("the scale of a harness comes from the model list of the harness, and the model list is the seam of a test", () => {
     const rungs: RungsOpts = { piModels: (_paths, provider) => ZAI_MODELS.filter((m) => m.provider === provider) };
     expect(scaleFor("claude", paths, undefined, rungs)).toBe(CLAUDE_SCALE);
-    expect(scaleFor("pi", paths, ZAI, rungs).entries.map((e) => e.model)).toEqual(["zai/glm-5.3-flash", "zai/glm-5.3", "zai/glm-5.4"]);
+    expect(scaleFor("pi", paths, ZAI, rungs).kens.map((e) => e.model)).toEqual(["zai/glm-5.3-flash", "zai/glm-5.4"]);
   });
 
-  test("a provider with no model that can think is an error that names the provider", () => {
+  test("a provider with no model that a Ken can run on is an error that names the provider", () => {
     expect(() => scaleFor("pi", paths, "kimi", { piModels: () => [{ provider: "kimi", id: "k2.4", reasoning: false }] })).toThrow(
       "Pi lists no model of kimi that can think. Pass --provider <name>",
     );
@@ -231,21 +242,25 @@ describe("the harness and the provider of Linus", () => {
 describe("the table of the ladder", () => {
   const paths = pathsFor(join(tmpdir(), "bell-labs-rungs-table"));
 
-  test("each rung is a row, the difficulty that starts there names its model and the model of its reviewers, and the models off the ladder give their reason", () => {
+  test("each rung is a row, the difficulty that starts there names its reviewers, and the models off the ladder give their reason", () => {
     const text = modelsMarkdown("claude", undefined, CLAUDE_SCALE, paths);
     expect(text).toStartWith("Harness `claude`: the aliases of Claude Code");
-    expect(text).toContain("| 1 | haiku | medium | easy | sonnet:medium |");
-    expect(text).toContain("| 4 | sonnet | medium | medium | opus:medium |");
-    expect(text).toContain("| 7 | opus | medium | hard | fable:high |");
-    expect(text).toContain("| 11 | fable | high | extreme | fable:xhigh |");
-    expect(text).toContain("| 12 | fable | xhigh |  |  |");
-    expect(text).not.toContain("Off the ladder");
+    expect(text).toContain("| 1 | sonnet | high | easy | opus:medium |");
+    expect(text).toContain("| 2 | sonnet | xhigh |  | opus:high |");
+    expect(text).toContain("| 3 | opus | medium | medium | opus:xhigh |");
+    expect(text).toContain("| 4 | opus | high | hard | opus:xhigh |");
+    expect(text).toContain("| 5 | opus | xhigh | extreme | fable:high |");
+    expect(text).toContain("Reviewers only: `fable`.");
+    expect(text).toContain("Off the ladder: haiku (a Ken does not run on the lightest tier).");
   });
 
-  test("a Pi provider names its source, and the models that it dropped", () => {
-    const text = modelsMarkdown("pi", ZAI, piScale(ZAI_MODELS), paths);
+  test("a Pi provider names its source, the difficulties that share a rung, and the models that it dropped", () => {
+    const text = modelsMarkdown("pi", ZAI, ZAI_SCALE, paths);
     expect(text).toStartWith("Harness `pi`: provider `zai`, from `pi --list-models`, which gives no price and no thinking map.");
-    expect(text).toContain("| 3 | zai/glm-5.4 | high | extreme | zai/glm-5.4:high |");
+    expect(text).toContain("| 1 | zai/glm-5.3-flash | high | easy | zai/glm-5.4:high |");
+    expect(text).toContain("| 2 | zai/glm-5.4 | high | medium, hard, extreme | zai/glm-5.4:high |");
     expect(text).toContain("Off the ladder: zai/glm-5.2-highspeed (a speed variant of zai/glm-5.2)");
+    expect(text).toContain("zai/glm-5.3 (zai/glm-5.4 is newer and costs no more)");
+    expect(text).not.toContain("Reviewers only");
   });
 });

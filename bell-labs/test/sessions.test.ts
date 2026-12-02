@@ -274,37 +274,37 @@ describe("spawn with a difficulty", () => {
   test("a Ken starts on the rung of its difficulty, and its prompt names the model of its reviewers", () => {
     const o = withRungs(echo("claude-rung"));
     const got = spawn(paths, { role: "ken", id: "api-264", harness: "claude", cwd: bin, difficulty: "easy" }, o);
-    expect(got).toMatchObject({ running: true, detail: "runs sleep on haiku:medium", difficulty: "easy", model: "haiku", effort: "medium", reviewer: "sonnet:medium" });
-    expect(peek(paths, "api-264", 20, o)).toContain("--model haiku --effort medium");
+    expect(got).toMatchObject({ running: true, detail: "runs sleep on sonnet:high", difficulty: "easy", model: "sonnet", effort: "high", reviewer: "opus:medium" });
+    expect(peek(paths, "api-264", 20, o)).toContain("--model sonnet --effort high");
     expect(promptOf("api-264")).toEndWith(
       "Pass that model and that effort to each of them. Hipp and Stonebraker run on your model.\n",
     );
-    expect(promptOf("api-264")).toContain("Linus judged this lane `easy`. You run on `haiku` at `medium`. Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `sonnet` at `medium`");
-    expect(sessionsMarkdown(paths, o)).toContain("| api-264 | ken | claude | runs | haiku:medium |");
+    expect(promptOf("api-264")).toContain("Linus judged this lane `easy`. You run on `sonnet` at `high`. Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `opus` at `medium`");
+    expect(sessionsMarkdown(paths, o)).toContain("| api-264 | ken | claude | runs | sonnet:high |");
   });
 
   test("a raise starts higher on the ladder, and the prompt says so", () => {
     const o = withRungs(echo("claude-raise"));
     const got = spawn(paths, { role: "ken", id: "api-301", harness: "claude", cwd: bin, difficulty: "hard", raise: 1 }, o);
-    expect(got).toMatchObject({ model: "opus", effort: "high", raise: 1, reviewer: "fable:high" });
+    expect(got).toMatchObject({ model: "opus", effort: "xhigh", raise: 1, reviewer: "fable:high" });
     expect(promptOf("api-301")).toContain("Linus judged this lane `hard`, and raised it 1 rung.");
     // A second Ken has its own prompt file: the rung of one lane never reaches the prompt of another.
     spawn(paths, { role: "ken", id: "api-302", harness: "claude", cwd: bin, difficulty: "easy" }, withRungs(echo("claude-second")));
-    expect(promptOf("api-302")).toContain("You run on `haiku` at `medium`");
-    expect(promptOf("api-301")).toContain("You run on `opus` at `high`");
+    expect(promptOf("api-302")).toContain("You run on `sonnet` at `high`");
+    expect(promptOf("api-301")).toContain("You run on `opus` at `xhigh`");
   });
 
   test("a raise past the top rung makes a card, and no session", () => {
     const o = withRungs(echo("claude-top"));
     expect(() => spawn(paths, { role: "ken", id: "api-400", harness: "claude", cwd: bin, difficulty: "extreme", raise: 2 }, o)).toThrow(
-      "fable:xhigh is the top rung. Make a card with the open findings",
+      "opus:xhigh is the top rung. Make a card with the open findings",
     );
     expect(() => peek(paths, "api-400", 20, o)).toThrow("no session named api-400");
   });
 
   test("a Dijkstra starts at medium when Linus gives no difficulty", () => {
     const got = spawn(paths, { role: "dijkstra", id: "dijkstra-1", harness: "claude", cwd: bin }, withRungs(echo("claude-dijkstra")));
-    expect(got).toMatchObject({ difficulty: "medium", model: "sonnet", effort: "medium" });
+    expect(got).toMatchObject({ difficulty: "medium", model: "opus", effort: "medium" });
     expect(promptOf("dijkstra-1")).not.toContain("## Your rung");
   });
 
@@ -371,7 +371,7 @@ describe("spawn with a difficulty", () => {
     expect(existsSync(join(paths.state, "prompts", "api-264-claude.md"))).toBe(false);
     const outcomes = readFileSync(join(paths.state, "outcomes.md"), "utf8");
     expect(outcomes).toStartWith("# Outcomes\n\n| Date | Lane | Harness | Difficulty | Raise | Rung | Reviewer | Review rounds | Status |\n");
-    expect(outcomes).toMatch(/\| \d{4}-\d{2}-\d{2}T[^|]+ \| api-264 \| claude \| medium \| 0 \| sonnet:medium \| opus:medium \| Review rounds: 2, failed: 1 \| done: https:\/\/github\.com\/o\/r\/pull\/7 merged \|\n$/);
+    expect(outcomes).toMatch(/\| \d{4}-\d{2}-\d{2}T[^|]+ \| api-264 \| claude \| medium \| 0 \| opus:medium \| opus:xhigh \| Review rounds: 2, failed: 1 \| done: https:\/\/github\.com\/o\/r\/pull\/7 merged \|\n$/);
   });
 
   test("the teardown of a Dijkstra adds no outcome, and a Ken with no status gets a dash", () => {
@@ -382,7 +382,7 @@ describe("spawn with a difficulty", () => {
     spawn(paths, { role: "ken", id: "api-301", harness: "claude", cwd: bin, difficulty: "hard", raise: 1 }, o);
     teardown(paths, "api-301", o);
     const outcomes = readFileSync(join(paths.state, "outcomes.md"), "utf8");
-    expect(outcomes).toContain(" | api-301 | claude | hard | 1 | opus:high | fable:high | - | - |\n");
+    expect(outcomes).toContain(" | api-301 | claude | hard | 1 | opus:xhigh | fable:high | - | - |\n");
   });
 
   test("bell-labs models shows the ladder, and bell-labs start records the harness and the provider", () => {
@@ -394,7 +394,7 @@ describe("spawn with a difficulty", () => {
     expect(readFileSync(join(paths.state, "provider"), "utf8")).toBe("zai\n");
     const table = Bun.spawnSync(["bun", script, "models", "--home", paths.home, "--harness", "claude"], { env });
     expect(table.exitCode).toBe(0);
-    expect(table.stdout.toString()).toContain("| 7 | opus | medium | hard | fable:high |");
+    expect(table.stdout.toString()).toContain("| 3 | opus | medium | medium | opus:xhigh |");
     const bad = Bun.spawnSync(["bun", script, "spawn", "ken", "api-264", "--cwd", bin, "--difficulty", "nope"], { env });
     expect(bad.exitCode).toBe(1);
     expect(bad.stderr.toString()).toContain("--difficulty takes easy, medium, hard, or extreme, not nope");

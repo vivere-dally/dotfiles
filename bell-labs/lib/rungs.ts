@@ -19,21 +19,35 @@ export const LEVELS = ["low", "medium", "high", "xhigh", "max"];
 
 /**
  * The levels of the ladder. A Ken at `low` stops early and skips checks, and nobody steers it.
- * `max` is prone to overthinking, thus it stays for an order of the user: `--effort max`.
+ * `max` stays off the ladder for a reviewer too: on Claude Code it starts a workflow of many agents.
  */
 const LADDER_LEVELS = ["medium", "high", "xhigh"];
+
+/**
+ * The rungs between an author and its reviewer. Two rungs keep the review on the model of the author
+ * when that model has the levels, and two levels of effort are what lets a same-model review see what
+ * the author missed.
+ */
+const REVIEWER_STEPS = 2;
 
 export type Rung = { model: string; effort: string };
 export const rungName = (rung: Rung): string => `${rung.model}:${rung.effort}`;
 
 /** One model of a scale, with the levels that it accepts, from the lowest to the highest. */
 export type ScaleEntry = { model: string; levels: string[] };
-export type Scale = { entries: ScaleEntry[]; dropped: { model: string; reason: string }[] };
 
-/** The aliases of Claude Code, from the lowest to the highest capability. The alias selects the newest model of its tier. */
+/** The models that a Ken runs on and the models that only its reviewers run on, each from the lowest to the highest capability. */
+export type Scale = { kens: ScaleEntry[]; reviewers: ScaleEntry[]; dropped: { model: string; reason: string }[] };
+
+/**
+ * The aliases of Claude Code. The alias selects the newest model of its tier. A Ken runs on `sonnet` and
+ * `opus`: the lightest tier skips too much for a lane that nobody steers, and the strongest tier costs
+ * two times `opus` for each token, thus it reviews only.
+ */
 export const CLAUDE_SCALE: Scale = {
-  entries: ["haiku", "sonnet", "opus", "fable"].map((model) => ({ model, levels: LEVELS })),
-  dropped: [],
+  kens: ["sonnet", "opus"].map((model) => ({ model, levels: LEVELS })),
+  reviewers: [{ model: "fable", levels: LEVELS }],
+  dropped: [{ model: "haiku", reason: "a Ken does not run on the lightest tier" }],
 };
 
 /** One model that Pi can run, with the fields of the catalog of Pi that the scale needs. */
@@ -43,7 +57,7 @@ export type PiModel = {
   reasoning: boolean;
   /** The levels that the model accepts. Absent when the catalog gives no map: Pi then offers `low`, `medium`, and `high`. */
   levels?: string[];
-  /** The price of one million tokens. Absent when the catalog gives none, as for a subscription. */
+  /** The price of one million tokens. Absent when the catalog gives none. */
   cost?: { input: number; output: number };
 };
 
@@ -72,14 +86,13 @@ const LIGHT = /-(flash|mini|nano|lite|small|air)$/;
 const HEAVY = /-(pro|ultra|heavy|large)$/;
 const SPEED = /-(highspeed|turbo|fast)$/;
 const CLAUDE_ID = /^claude-(?:(\d+)-(\d+)-)?(haiku|sonnet|opus|fable)(?:-(.*))?$/;
-const CLAUDE_TIERS = ["haiku", "sonnet", "opus", "fable"];
-
-/**
- * The versions of each variant that a scale keeps. A provider keeps its old models for compatibility,
- * and a Ken on an old generation wastes rounds. Two versions give a scale of three models or more
- * when the provider has a light variant, which is what the four levels need.
- */
-const KEPT_VERSIONS = 2;
+/** The role of each tier of Claude on a scale, in the order of the tiers. */
+const CLAUDE_TIERS: { tier: string; role: "lightest" | "ken" | "reviewer" }[] = [
+  { tier: "haiku", role: "lightest" },
+  { tier: "sonnet", role: "ken" },
+  { tier: "opus", role: "ken" },
+  { tier: "fable", role: "reviewer" },
+];
 
 type Version = [number, number];
 const NO_VERSION: Version = [0, 0];
@@ -105,12 +118,21 @@ const claudeTierOf = (id: string): { tier: string; version: Version } | undefine
 };
 
 const name = (m: PiModel): string => `${m.provider}/${m.id}`;
-const price = (m: PiModel): number => (m.cost?.input ?? 0) + (m.cost?.output ?? 0);
 const entry = (m: PiModel): ScaleEntry => ({ model: name(m), levels: m.levels ?? ["low", "medium", "high"] });
+const byCapability = (a: { version: Version; m: PiModel }, b: { version: Version; m: PiModel }): number =>
+  compareVersion(a.version, b.version) || price(a.m) - price(b.m) || a.m.id.localeCompare(b.m.id);
+
+/** The price of a model for one million tokens, input and output together. The catalog of Pi gives no price to a model that a subscription includes, and that model then costs the user nothing more. */
+const price = (m: PiModel): number => (m.cost?.input ?? 0) + (m.cost?.output ?? 0);
 
 type Keyed = { m: PiModel; version: Version; variant: Variant; speed: boolean };
 
-/** The scale of the models of one provider that are not Claude: the light variants, then the base models, then the heavy variants, and in each the older version first. */
+/**
+ * The scale of the models of one provider that are not Claude: the light variants, then the base models,
+ * then the heavy variants, and in each the weaker model first. Within a variant, a model leaves the scale
+ * when a newer model of the same variant costs no more: the provider keeps its old models for compatibility,
+ * and a Ken on an old generation wastes rounds.
+ */
 const genericScale = (models: PiModel[]): Scale => {
   const dropped: Scale["dropped"] = [];
   const thinking: Keyed[] = [];
@@ -119,25 +141,23 @@ const genericScale = (models: PiModel[]): Scale => {
     else dropped.push({ model: name(m), reason: "it does not think" });
   }
   // A speed variant has the capability of its base model, thus the base model takes its place.
-  const kept: Keyed[] = [];
+  const withBase: Keyed[] = [];
   for (const k of thinking) {
     const base = thinking.find((o) => !o.speed && o.variant === k.variant && sameVersion(o.version, k.version));
     if (k.speed && base) dropped.push({ model: name(k.m), reason: `a speed variant of ${name(base.m)}` });
+    else withBase.push(k);
+  }
+  const kept: Keyed[] = [];
+  for (const k of withBase) {
+    const dominators = withBase.filter((o) => o !== k && o.variant === k.variant && compareVersion(o.version, k.version) > 0 && price(o.m) <= price(k.m)).sort((a, b) => byCapability(b, a));
+    if (dominators[0]) dropped.push({ model: name(k.m), reason: `${name(dominators[0].m)} is newer and costs no more` });
     else kept.push(k);
   }
-  const byVariant = new Map<Variant, Keyed[]>();
-  for (const k of kept) byVariant.set(k.variant, [...(byVariant.get(k.variant) ?? []), k]);
-  const newest: Keyed[] = [];
-  for (const ks of byVariant.values()) {
-    const ordered = [...ks].sort((a, b) => compareVersion(b.version, a.version) || price(a.m) - price(b.m) || a.m.id.localeCompare(b.m.id));
-    newest.push(...ordered.slice(0, KEPT_VERSIONS));
-    for (const k of ordered.slice(KEPT_VERSIONS)) dropped.push({ model: name(k.m), reason: `an older version than ${name(ordered[KEPT_VERSIONS - 1].m)}` });
-  }
-  newest.sort((a, b) => VARIANT_ORDER[a.variant] - VARIANT_ORDER[b.variant] || compareVersion(a.version, b.version) || price(a.m) - price(b.m) || a.m.id.localeCompare(b.m.id));
-  return { entries: newest.map((k) => entry(k.m)), dropped };
+  kept.sort((a, b) => VARIANT_ORDER[a.variant] - VARIANT_ORDER[b.variant] || byCapability(a, b));
+  return { kens: kept.map((k) => entry(k.m)), reviewers: [], dropped };
 };
 
-/** The scale of the Claude models of one provider, for example `cliproxy-anthropic`: the tiers of Claude, each with its newest model. */
+/** The scale of the Claude models of one provider, for example `cliproxy-anthropic`: each tier with its newest model, in the role of the tier. */
 const claudeScale = (models: PiModel[]): Scale => {
   const dropped: Scale["dropped"] = [];
   const tierOf = (id: string): { tier: string; version: Version } => {
@@ -157,15 +177,18 @@ const claudeScale = (models: PiModel[]): Scale => {
     const known = newest.get(tier);
     if (!known || compareVersion(version, known.version) > 0) newest.set(tier, { m, version });
   }
-  const entries = CLAUDE_TIERS.flatMap((tier) => {
-    const kept = newest.get(tier);
-    return kept ? [entry(kept.m)] : [];
-  });
+  const ofRole = (role: "ken" | "reviewer"): ScaleEntry[] =>
+    CLAUDE_TIERS.flatMap((t) => {
+      const kept = t.role === role ? newest.get(t.tier) : undefined;
+      return kept ? [entry(kept.m)] : [];
+    });
   for (const m of thinking) {
     const kept = newest.get(tierOf(m.id).tier);
-    if (kept && kept.m !== m) dropped.push({ model: name(m), reason: `an older version than ${name(kept.m)}` });
+    const role = CLAUDE_TIERS.find((t) => t.tier === tierOf(m.id).tier)?.role;
+    if (kept && kept.m === m && role === "lightest") dropped.push({ model: name(m), reason: "a Ken does not run on the lightest tier" });
+    else if (kept && kept.m !== m) dropped.push({ model: name(m), reason: `an older version than ${name(kept.m)}` });
   }
-  return { entries, dropped };
+  return { kens: ofRole("ken"), reviewers: ofRole("reviewer"), dropped };
 };
 
 /** The scale of the models of a Pi provider, from the lowest to the highest capability. */
@@ -176,61 +199,65 @@ export const scaleFor = (harness: Harness, paths: Paths, provider: string | unde
   if (harness === "claude") return CLAUDE_SCALE;
   const named = provider ?? piProvider(paths);
   const scale = piScale(opts.piModels(paths, named));
-  if (scale.entries.length === 0) throw new Error(`Pi lists no model of ${named} that can think. Pass --provider <name>`);
+  if (scale.kens.length === 0) throw new Error(`Pi lists no model of ${named} that can think. Pass --provider <name>`);
   return scale;
 };
 
-/** The rungs of a scale, from the lowest to the highest: each model with the ladder levels that it accepts. */
-export const rungsOf = (scale: Scale): Rung[] =>
-  scale.entries.flatMap((m) => LADDER_LEVELS.filter((level) => m.levels.includes(level)).map((effort) => ({ model: m.model, effort })));
-
-/** The rungs of each model of a scale that accepts a ladder level. A model that accepts none is not on the ladder. */
-const ladderable = (scale: Scale): ScaleEntry[] => scale.entries.filter((m) => LADDER_LEVELS.some((level) => m.levels.includes(level)));
-
-/** The position of a difficulty on a scale, as a share of its models: `easy` is the first and `extreme` the last. */
-const positionOf = (difficulty: Difficulty, count: number): number => Math.round((DIFFICULTIES.indexOf(difficulty) * (count - 1)) / (DIFFICULTIES.length - 1));
-
-/** The levels of a model that are on the ladder, from the lowest to the highest. */
-const ladderLevelsOf = (m: ScaleEntry): string[] => LADDER_LEVELS.filter((level) => m.levels.includes(level));
+/** The models that accept a level of the ladder. A model that accepts none is not on the ladder. */
+const ladderable = (models: ScaleEntry[]): ScaleEntry[] => models.filter((m) => LADDER_LEVELS.some((level) => m.levels.includes(level)));
 
 /**
- * The level at which a model starts: its lowest level on the ladder. The strongest model of a scale
- * starts one level higher: a model at the top is bought for its headroom, and at its lowest level it
- * stops early.
+ * The ladder of the Kens of a scale, from the lowest to the highest. The weakest model starts one level
+ * above its lowest when other models follow: it is the cheap model, and at its lowest level it skips checks
+ * that nobody corrects.
  */
-const entryLevelOf = (scale: ScaleEntry[], model: ScaleEntry): string => {
-  const levels = ladderLevelsOf(model);
-  return levels[Math.min(scale.at(-1) === model ? 1 : 0, levels.length - 1)];
+export const kenRungs = (scale: Scale): Rung[] => {
+  const kens = ladderable(scale.kens);
+  return kens.flatMap((m, i) => {
+    const levels = ladderLevelsOf(m);
+    return levels.slice(i === 0 && kens.length > 1 ? Math.min(1, levels.length - 1) : 0).map((effort) => ({ model: m.model, effort }));
+  });
+};
+
+/** The levels of a model that are on the ladder, from the lowest to the highest. */
+const ladderLevelsOf = (model: ScaleEntry): string[] => LADDER_LEVELS.filter((level) => model.levels.includes(level));
+
+/** The rung of each difficulty on the ladder of the Kens: `easy` the bottom, `medium` the first rung of the strongest model, `hard` its second, `extreme` its last. */
+const anchorOf = (scale: Scale, difficulty: Difficulty): number => {
+  const ladder = kenRungs(scale);
+  const strongest = scale.kens[scale.kens.length - 1].model;
+  const first = ladder.findIndex((r) => r.model === strongest);
+  const last = ladder.findLastIndex((r) => r.model === strongest);
+  return { easy: 0, medium: first, hard: Math.min(first + 1, last), extreme: last }[difficulty];
 };
 
 /**
- * The reviewer runs one model above the author, at the effort of the author: a reviewer below the author
- * catches little, and a reviewer far above it costs for nothing on a small diff. The top model reviews
- * itself one level up. A reviewer never runs below the level at which its model starts.
+ * The reviewer runs `REVIEWER_STEPS` rungs above the author on the ladder of the Kens, thus on the model of
+ * the author when that model has the levels. An author at the top rung gets the model that only reviewers
+ * run on, one level above its lowest: a reviewer below the author catches little, and a reviewer far above
+ * it costs for nothing on a small diff.
  */
-const reviewerOf = (scale: ScaleEntry[], author: Rung): Rung => {
-  const at = scale.findIndex((m) => m.model === author.model);
-  const target = scale[at + 1] ?? scale[at];
-  const levels = ladderLevelsOf(target);
-  const wanted = scale[at + 1] ? author.effort : (levels[levels.indexOf(author.effort) + 1] ?? author.effort);
-  const floor = LEVELS.indexOf(entryLevelOf(scale, target));
-  return { model: target.model, effort: levels.find((level) => LEVELS.indexOf(level) >= Math.max(LEVELS.indexOf(wanted), floor)) ?? levels[levels.length - 1] ?? author.effort };
+const reviewerOf = (scale: Scale, author: Rung): Rung => {
+  const ladder = kenRungs(scale);
+  const at = ladder.findIndex((r) => r.model === author.model && r.effort === author.effort);
+  const landed = ladder[Math.min(at + REVIEWER_STEPS, ladder.length - 1)];
+  const above = at === ladder.length - 1 ? scale.reviewers[scale.reviewers.length - 1] : undefined;
+  if (!above) return landed;
+  const levels = ladderLevelsOf(above);
+  return { model: above.model, effort: levels[Math.min(1, levels.length - 1)] };
 };
 
 export type Choice = { difficulty: Difficulty; raise: number; rung: Rung; reviewer: Rung; top: boolean };
 
 /** The rung of a difficulty, `raise` rungs up. */
 export const chooseRung = (scale: Scale, difficulty: Difficulty, raise = 0): Choice => {
-  const models = ladderable(scale);
-  const ladder = rungsOf(scale);
-  if (models.length === 0) throw new Error("no model of this provider accepts a level of the ladder (medium, high, xhigh)");
-  const model = models[positionOf(difficulty, models.length)];
-  const entryLevel = entryLevelOf(models, model);
-  const index = ladder.findIndex((r) => r.model === model.model && r.effort === entryLevel) + raise;
+  const ladder = kenRungs(scale);
+  if (ladder.length === 0) throw new Error("no model of this provider accepts a level of the ladder (medium, high, xhigh)");
+  const index = anchorOf(scale, difficulty) + raise;
   const top = ladder[ladder.length - 1];
   if (index >= ladder.length) throw new Error(`${rungName(top)} is the top rung. Make a card with the open findings`);
   const rung = ladder[index];
-  return { difficulty, raise, rung, reviewer: reviewerOf(models, rung), top: index === ladder.length - 1 };
+  return { difficulty, raise, rung, reviewer: reviewerOf(scale, rung), top: index === ladder.length - 1 };
 };
 
 const readLine = (file: string): string | undefined => (existsSync(file) ? readFileSync(file, "utf8").trim() || undefined : undefined);
@@ -287,7 +314,6 @@ function piModels(paths: Paths, provider: string): PiModel[] {
 /** The table of the ladder: each rung, the difficulty that starts there, and the model that its reviewers run on. */
 export const modelsMarkdown = (harness: Harness, provider: string | undefined, scale: Scale, paths: Paths): string => {
   const choices = DIFFICULTIES.map((difficulty) => chooseRung(scale, difficulty));
-  const starts = (rung: Rung) => choices.find((c) => c.rung.model === rung.model && c.rung.effort === rung.effort);
   const source = harness === "claude"
     ? "the aliases of Claude Code, each with the levels of Claude Code"
     : `provider \`${provider}\`, from ${piModelsSource(paths)}`;
@@ -296,11 +322,13 @@ export const modelsMarkdown = (harness: Harness, provider: string | undefined, s
     "",
     "| Rung | Model | Effort | Difficulty | Reviewers run on |",
     "| --- | --- | --- | --- | --- |",
-    ...rungsOf(scale).map((rung, index) => {
-      const start = starts(rung);
-      return `| ${index + 1} | ${rung.model} | ${rung.effort} | ${start?.difficulty ?? ""} | ${start ? rungName(start.reviewer) : ""} |`;
+    ...kenRungs(scale).map((rung, index) => {
+      // The difficulties that start on one rung share its reviewer: the reviewer depends on the rung of the author only.
+      const here = choices.filter((c) => c.rung.model === rung.model && c.rung.effort === rung.effort);
+      return `| ${index + 1} | ${rung.model} | ${rung.effort} | ${here.map((c) => c.difficulty).join(", ")} | ${rungName(reviewerOf(scale, rung))} |`;
     }),
-    ...(scale.dropped.length ? ["", `Off the ladder: ${scale.dropped.map((d) => `${d.model} (${d.reason})`).join(", ")}.`] : []),
+    ...(scale.reviewers.length ? ["", `Reviewers only: ${scale.reviewers.map((r) => `\`${r.model}\``).join(", ")}.`] : []),
+    ...(scale.dropped.length ? [`Off the ladder: ${scale.dropped.map((d) => `${d.model} (${d.reason})`).join(", ")}.`] : []),
   ].join("\n");
 };
 

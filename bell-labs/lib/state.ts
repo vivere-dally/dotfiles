@@ -14,8 +14,8 @@ export const pathsFor = (home: string, machine = join(homedir(), ".bell-labs")):
 
 export type Result = { ok: boolean; out: string; err: string };
 
-export const run = (cmd: string, args: string[], cwd?: string, input?: string): Result => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", input });
+export const run = (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv): Result => {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", input, env: env ?? process.env });
   return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.error?.message ?? "").trim() };
 };
 

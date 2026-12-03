@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { cpus, totalmem, tmpdir } from "node:os";
 import { join } from "node:path";
-import { budgetFor, BUDGET_SHARE, defaultFootprint, ensurePermitServer, Ledger, machineBudget, permitAlive, permitKey, PermitQueue, predictFootprint, readFootprints, recordFootprint, repoFor } from "../lib/permits.ts";
+import { budgetFor, BUDGET_SHARE, defaultFootprint, ensurePermitServer, type FootprintHistory, Ledger, machineBudget, permitAlive, permitKey, PermitQueue, predictFootprint, readFootprints, recordFootprint, repoFor, withinBudget } from "../lib/permits.ts";
 import { servePermits, type PermitServer } from "../lib/permit-server.ts";
 import { git, init, pathsFor, writeJson, type Paths } from "../lib/state.ts";
 
@@ -124,11 +124,42 @@ describe("the footprint history", () => {
       permitKey("api", ["go", "test", "./..."]),
       permitKey("api", ["vitest", "run", "packages/foo"]),
       permitKey("api", ["just", "test"]),
+      permitKey("api", ["just", "test", "e2e"]),
       permitKey("api", ["pytest", "tests/x.py"]),
       permitKey("api", ["npm", "test", "--", "-g", "x"]),
+      permitKey("api", ["npm", "run", "test:unit"]),
+      permitKey("api", ["npm", "run", "test:e2e"]),
+      permitKey("api", ["uv", "run", "pytest", "tests/x.py"]),
       permitKey("api", ["./scripts/test.sh"]),
       permitKey("api", ["bun", "test", "--coverage"]),
-    ]).toEqual(["api:go test", "api:vitest run", "api:just test", "api:pytest", "api:npm test", "api:./scripts/test.sh", "api:bun test"]);
+    ]).toEqual([
+      "api:go test",
+      "api:vitest run",
+      "api:just test",
+      "api:just test e2e",
+      "api:pytest",
+      "api:npm test",
+      "api:npm run test:unit",
+      "api:npm run test:e2e",
+      "api:uv run pytest",
+      "api:./scripts/test.sh",
+      "api:bun test",
+    ]);
+  });
+
+  test("a run of another shape in the history takes no part in the prediction", () => {
+    // A bad measure wrote these shapes into the file.
+    const history = { "api:go test": [null, { ram: 120, cpu: 300 }, { ram: 50, cpu: NaN }], "api:vitest run": 5, "api:pytest": [null] } as unknown as FootprintHistory;
+    expect(predictFootprint(history, "api:go test", { ram: 20, cpu: 100 })).toEqual({ ram: 120, cpu: 300 });
+    expect(predictFootprint(history, "api:vitest run", { ram: 20, cpu: 100 })).toEqual({ ram: 20, cpu: 100 });
+    expect(predictFootprint(history, "api:pytest", { ram: 20, cpu: 100 })).toEqual({ ram: 20, cpu: 100 });
+    expect(() => recordFootprint(join(machine, "footprints.json"), "api:go test", { ram: 50, cpu: NaN })).toThrow("the peak of api:go test is not a footprint");
+    expect(readFootprints(join(machine, "footprints.json"))).toEqual({});
+  });
+
+  test("a reservation is at most the budget", () => {
+    expect(withinBudget({ ram: 5000, cpu: 50 }, { ram: 1000, cpu: 960 })).toEqual({ ram: 1000, cpu: 50 });
+    expect(withinBudget({ ram: 10, cpu: 20 }, { ram: 1000, cpu: 960 })).toEqual({ ram: 10, cpu: 20 });
   });
 
   test("a command with no runs reserves the default, then the maximum of its last runs, and the runs are bounded", () => {

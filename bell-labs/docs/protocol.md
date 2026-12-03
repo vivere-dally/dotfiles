@@ -85,8 +85,8 @@ Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attem
 Run each test command through `bell-labs permit --`, for example `bell-labs permit -- go test ./pkg/...` or `bell-labs permit -- just test`. The command reserves the peak of its last runs in RAM and CPU. It waits until the budget of the machine has room. It records its real peak after the run. Lint takes no permit.
 
 - Run the tests of the changed packages. CI runs the full suite.
-- `refused` means that the predicted peak can never fit in the budget. Lower the parallelism of the command, for example `go test -p 2` or `vitest run --maxWorkers 2`.
-- `bell-labs permit status` shows the budget, each permit, and the queue.
+- A command whose recorded peak is above the budget reserves the whole budget. It waits for a free budget and runs alone.
+- `bell-labs permit status` shows the budget, each permit, and the queue. `bell-labs permit stop` stops the server when no permit is held and no run waits.
 
 ## The rung
 

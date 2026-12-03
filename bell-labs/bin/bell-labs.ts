@@ -12,7 +12,7 @@ import { checkFindings, reviewTheo } from "../lib/review.ts";
 import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { budgetFor, defaultFootprint, ensurePermitServer, footprintFile, permitKey, permitStatus, permitStop, predictFootprint, readFootprints, recordFootprint, repoFor, statusMarkdown } from "../lib/permits.ts";
+import { budgetFor, defaultFootprint, ensurePermitServer, footprintFile, permitKey, permitStatus, permitStop, predictFootprint, readFootprints, recordFootprint, repoFor, statusMarkdown, withinBudget } from "../lib/permits.ts";
 import { runWithPermit } from "../lib/permit-run.ts";
 import { servePermits } from "../lib/permit-server.ts";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
@@ -45,10 +45,10 @@ const USAGE = `Usage: bell-labs <command>
   peek <id> [--lines <n>]                Show the last lines of the pane
   permit [--repo <repo>] -- <command> [args...]
                                          Run the command under a test permit. It reserves the predicted peak of the command in RAM and CPU,
-                                         waits until the budget of the machine has room, samples the process group of the command each second,
-                                         and records the peak for the next run. Exit 2 when the peak can never fit: lower the parallelism
+                                         at most the budget, and waits until the budget of the machine has room. It samples the process
+                                         group of the command each second and records the peak for the next run
   permit status                          Show the budget of the machine, each permit, and the queue, as a Markdown table
-  permit stop                            Stop the permit server. Run it after a change to permits.json
+  permit stop                            Stop the permit server when no permit is held and no run waits. Run it after a change to permits.json
   permit-server [--machine <path>]       Serve the permits on the socket of the machine folder, in the foreground
   teardown <id>                          Close the window of a session
   sessions                               Show each session and its state, as a Markdown table
@@ -187,8 +187,10 @@ const main = async (argv: string[]): Promise<unknown> => {
       const socket = join(paths.machine, "permits.sock");
       if (action === "status") return statusMarkdown(await permitStatus(socket));
       if (action === "stop") {
-        await permitStop(socket);
-        return { stopped: socket };
+        const stopped = await permitStop(socket);
+        if (stopped.stopped) return { stopped: socket };
+        process.exitCode = 1;
+        return `${stopped.reason}\n\n${statusMarkdown(await permitStatus(socket))}`;
       }
       const at = argv.indexOf("--");
       const run = argv.slice(at + 1);
@@ -265,7 +267,8 @@ const permitCommand = async (paths: Paths, socket: string, argv: string[], repo:
   await ensurePermitServer(socket);
   const key = permitKey(repo, argv);
   const history = footprintFile(paths);
-  const foot = predictFootprint(readFootprints(history), key, defaultFootprint(budgetFor(paths.machine)));
+  const budget = budgetFor(paths.machine);
+  const foot = withinBudget(predictFootprint(readFootprints(history), key, defaultFootprint(budget)), budget);
   const lane = process.env.BELL_LABS_ID;
   const code = await runWithPermit(argv, { socket, who: `${lane ? `${lane} ` : ""}${key}`, foot, onPeak: (peak) => recordFootprint(history, key, peak) });
   if (code !== 0) process.exitCode = code;

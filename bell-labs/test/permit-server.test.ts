@@ -68,7 +68,7 @@ describe("the permit server", () => {
   test("a peak that can never fit is refused with the reason, and the connection ends", async () => {
     await serve();
     const { client, answer } = await open("api:go test", f(200, 20));
-    expect(answer).toEqual({ op: "refused", reason: "api:go test needs 200 MiB, 20% of a core but the budget is 100 MiB, 100% of a core. Lower the parallelism of the command." });
+    expect(answer).toEqual({ op: "refused", reason: "api:go test needs 200 MiB, 20% of a core but the budget is 100 MiB, 100% of a core" });
     await expect(client.lines.next()).rejects.toThrow("the permit server closed the connection");
     expect((await permitStatus(socket)).queue).toEqual([]);
   });
@@ -118,6 +118,22 @@ describe("the permit server", () => {
       expect(await other.lines.next()).toEqual({ op: "error", reason });
     }
     await permitStop(socket);
+    await until(async () => !(await permitAlive(socket)));
+  });
+
+  test("stop refuses while a permit is held or a run waits, and ends the server on a quiet book", async () => {
+    await serve();
+    const a = await open("a", f(70));
+    const b = await open("b", f(50));
+    expect(b.answer.op).toBe("wait");
+    expect(await permitStop(socket)).toEqual({ stopped: false, reason: `${socket} holds 1 permit(s), and 1 run(s) wait. Stop it when they end.` });
+    expect(await permitAlive(socket)).toBe(true);
+    a.client.close();
+    expect(await b.client.lines.next()).toEqual({ op: "ok", id: 2 });
+    expect(await permitStop(socket)).toEqual({ stopped: false, reason: `${socket} holds 1 permit(s), and 0 run(s) wait. Stop it when they end.` });
+    b.client.close();
+    await until(async () => (await permitStatus(socket)).holders.length === 0);
+    expect(await permitStop(socket)).toEqual({ stopped: true });
     await until(async () => !(await permitAlive(socket)));
   });
 

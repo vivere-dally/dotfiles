@@ -124,6 +124,9 @@ export const budgetFor = (machine: string): Footprint => {
   return budget;
 };
 
+/** A reservation is at most the budget. A command whose recorded peak is above the budget waits for a free budget and runs alone, where a refusal would never end, because the key of the command does not change with its parallelism. */
+export const withinBudget = (foot: Footprint, budget: Footprint): Footprint => ({ ram: Math.min(foot.ram, budget.ram), cpu: Math.min(foot.cpu, budget.cpu) });
+
 export type FootprintHistory = Record<string, Footprint[]>;
 
 /** The peak stays reserved for this many runs, so one large run holds its reservation until it scrolls out. */
@@ -133,25 +136,28 @@ export const footprintFile = (paths: Paths): string => join(paths.machine, "foot
 
 export const readFootprints = (file: string): FootprintHistory => readJson<FootprintHistory>(file, {});
 
-export const recordFootprint = (file: string, key: string, foot: Footprint): FootprintHistory =>
-  update<FootprintHistory>(file, {}, (history) => {
+export const recordFootprint = (file: string, key: string, foot: Footprint): FootprintHistory => {
+  if (!isFootprint(foot)) throw new Error(`the peak of ${key} is not a footprint: ${JSON.stringify(foot)}`);
+  return update<FootprintHistory>(file, {}, (history) => {
     history[key] = [...(history[key] ?? []), foot].slice(-REMEMBERED_RUNS);
   });
+};
 
 export const predictFootprint = (history: FootprintHistory, key: string, fallback: Footprint): Footprint => {
-  const runs = history[key];
-  if (!runs?.length) return fallback;
+  // A run of another shape in the file, for example a null from a bad measure, takes no part in the prediction.
+  const runs = Array.isArray(history[key]) ? history[key].filter(isFootprint) : [];
+  if (!runs.length) return fallback;
   return runs.reduce((peak, foot) => maxOf(peak, foot));
 };
 
 /** A command with no history reserves a quarter of the budget: most suites fit in it, and one that needs more waits for its first measure. */
 export const defaultFootprint = (budget: Footprint): Footprint => ({ ram: Math.round(budget.ram / 4), cpu: Math.round(budget.cpu / 4) });
 
-/** The command up to its first option or path, at most two words, keeps `go test` apart from `go build`, and `vitest run` from `vitest watch`. */
+/** The words of the command up to its first option or path keep `go test` apart from `go build`, and `npm run test:unit` from `npm run test:e2e`. */
 export const permitKey = (repo: string, argv: string[]): string => {
   const words: string[] = [];
   for (const word of argv) {
-    if (words.length === 2 || word.includes("/") || word.includes(".") || word.startsWith("-")) break;
+    if (word.includes("/") || word.includes(".") || word.startsWith("-")) break;
     words.push(word);
   }
   return `${repo}:${words.join(" ") || argv[0]}`;
@@ -166,6 +172,9 @@ export const repoFor = (paths: Paths, cwd: string): string => {
 };
 
 export type PermitAnswer = { op: "ok"; id: number } | { op: "refused"; reason: string };
+
+/** The server ends a request that it cannot serve with an error and a reason. */
+export type PermitReply = PermitAnswer | { op: "error"; reason: string };
 
 export type PermitStatus = {
   op: "status";
@@ -241,16 +250,16 @@ export class PermitClient {
   }
 
   /** Sends the request. `wait` means that the request is in the queue, and `granted` gives the final answer. */
-  async take(who: string, foot: Footprint): Promise<PermitAnswer | { op: "wait" }> {
+  async take(who: string, foot: Footprint): Promise<PermitReply | { op: "wait" }> {
     this.socket.write(`${JSON.stringify({ op: "take", who, foot })}\n`);
-    // The permit server writes these lines (permit-server.ts), thus each is `wait`, `ok`, or `refused`.
-    return (await this.lines.next()) as PermitAnswer | { op: "wait" };
+    // The permit server writes these lines (permit-server.ts), thus each is `wait`, `ok`, `refused`, or `error`.
+    return (await this.lines.next()) as PermitReply | { op: "wait" };
   }
 
-  /** The answer of a request that waits: `ok` or `refused`. */
-  granted(): Promise<PermitAnswer> {
-    // The server ends a refused connection after the `refused` line, so this read gets that line and no other.
-    return this.lines.next() as Promise<PermitAnswer>;
+  /** The answer of a request that waits: `ok`, `refused`, or `error`. */
+  granted(): Promise<PermitReply> {
+    // The same server writes these lines as the ones of `take` (permit-server.ts).
+    return this.lines.next() as Promise<PermitReply>;
   }
 
   /** The close is the release. */
@@ -272,8 +281,10 @@ export const permitStatus = async (path: string): Promise<PermitStatus> =>
   // The server answers `status` with a PermitStatus (permit-server.ts).
   (await ask(path, "status")) as PermitStatus;
 
-export const permitStop = async (path: string): Promise<void> => {
-  await ask(path, "stop");
+export const permitStop = async (path: string): Promise<{ stopped: true } | { stopped: false; reason: string }> => {
+  // The server answers `stop` with `stopped`, or with `error` while a permit is held or a run waits (permit-server.ts).
+  const answer = (await ask(path, "stop")) as { op: "stopped" } | { op: "error"; reason: string };
+  return answer.op === "stopped" ? { stopped: true } : { stopped: false, reason: answer.reason };
 };
 
 export const permitAlive = async (path: string): Promise<boolean> => {
@@ -300,9 +311,9 @@ export const ensurePermitServer = async (path: string, start: (path: string) => 
 
 const CLI = join(import.meta.dir, "..", "bin", "bell-labs.ts");
 
-/** The server is a detached process, thus it outlives the lane that started it, and the next lane finds it. */
+/** The server is a detached process, thus it outlives the lane that started it, and the next lane finds it. Its log starts again with each server, so it cannot grow without end. */
 export const spawnPermitServer = (path: string): void => {
-  const log = openSync(`${path}.log`, "a");
+  const log = openSync(`${path}.log`, "w");
   const child = spawn(process.execPath, [CLI, "permit-server", "--machine", dirname(path)], { detached: true, stdio: ["ignore", log, log] });
   child.on("error", (error) => console.error(`the permit server did not start: ${error.message}`));
   child.unref();

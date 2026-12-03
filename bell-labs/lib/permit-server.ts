@@ -74,7 +74,7 @@ export const servePermits = async (path: string, budget: Footprint, opts: Permit
         const foot = { ram: message.foot.ram, cpu: message.foot.cpu };
         if (!fits(foot, budget)) {
           log("refused", message.who, foot);
-          return socket.end(line({ op: "refused", reason: `${message.who} needs ${fmt(foot)} but the budget is ${fmt(budget)}. Lower the parallelism of the command.` }));
+          return socket.end(line({ op: "refused", reason: `${message.who} needs ${fmt(foot)} but the budget is ${fmt(budget)}` }));
         }
         if (held.has(socket) || queue.items().some((w) => w.value.socket === socket)) return fail("a connection takes one permit");
         queue.push({ who: message.who, foot, arrived: opts.now(), value: { socket } });
@@ -88,9 +88,14 @@ export const servePermits = async (path: string, budget: Footprint, opts: Permit
         return socket.end(line({ op: "released" }));
       case "status":
         return socket.end(line(status()));
-      case "stop":
+      case "stop": {
+        // A stop drops the reservations of the runs in progress, thus it waits for a quiet book.
+        const holders = ledger.holders().length;
+        const waiters = queue.items().length;
+        if (holders > 0 || waiters > 0) return fail(`${path} holds ${holders} permit(s), and ${waiters} run(s) wait. Stop it when they end.`);
         opts.log(`${new Date(opts.now()).toISOString()} stop ${path}`);
         return socket.end(line({ op: "stopped" }), () => void close());
+      }
       default:
         return fail(`no op ${String(message.op)}`);
     }

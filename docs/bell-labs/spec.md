@@ -199,10 +199,11 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 - The budget of the machine is a share of its RAM and of its cores: 80% of each by default. `~/.bell-labs/permits.json` can set the budget, with `ram` in MiB and `cpu` in percent of one core. Run `bell-labs permit stop` after a change, so that the server reads the file again.
 - A test run reserves its predicted peak: the maximum RAM and CPU of its last runs of the same command in the same repo (`~/.bell-labs/footprints.json`). A command with no history reserves a quarter of the budget.
 - `bell-labs permit -- <command>` takes the reservation and waits in a first-come queue until it fits in the free budget. A run that fits goes past the head of the queue, unless the head waited for 60 seconds. Then nothing passes it, so a stream of small runs cannot starve a large one.
-- `bell-labs permit` connects to the permit server on `~/.bell-labs/permits.sock`. A permit is an open connection, thus the permit of a crashed agent comes back. When no server answers, the client starts `bell-labs permit-server` as a detached process. `bell-labs permit status` shows the budget, each permit, and the queue.
-- While the command runs, `bell-labs permit` samples its process group each second, and it records the peak after the run. A wrong prediction passes the budget once. The record corrects the next run.
-- A peak that can never fit in the budget is refused, and the command does not start. The command must use a lower parallelism (`go test -p`, vitest `--maxWorkers`).
-- Each test run uses limited parallelism for the same reason. Lint runs do not take a permit.
+- `bell-labs permit` connects to the permit server on `~/.bell-labs/permits.sock`. A permit is an open connection, thus the permit of a crashed agent comes back. When no server answers, the client starts `bell-labs permit-server` as a detached process, and its log starts again with each server. `bell-labs permit status` shows the budget, each permit, and the queue. `bell-labs permit stop` stops the server when no permit is held and no run waits.
+- While the command runs, `bell-labs permit` samples its process group each second, and it records the peak after the run. A wrong prediction passes the budget once. The record corrects the next run. A run that ends before its first sample records nothing and keeps the default reservation.
+- A reservation is at most the budget. A command whose recorded peak is above the budget waits for a free budget and runs alone, and its next measure corrects the record. The server refuses only a request above the budget.
+- `bell-labs permit --` has no entry in `permissions.allow` of `session.json`: the wrapper takes any command, and auto mode judges each wrapped command. Only `permit status` and `permit stop` have an entry.
+- Each test run uses limited parallelism (`go test -p`, vitest `--maxWorkers`), because that lowers its real peak. Lint runs do not take a permit.
 - The test entry point of each repo (for example `just test`) goes through `bell-labs permit`. The prompts tell lanes to use it.
 - The supervisor (section 12) can run `bell-labs permit-server` under launchd later, with the same protocol.
 
@@ -225,7 +226,7 @@ Each Bell Labs session starts with `--settings bell-labs/settings/session.json`.
 
 Each repo can add deny rules in `repos.json` (`deny`), for example a reset recipe that reaches outside the slot. `bell-labs clone acquire` writes them into the `.claude/settings.local.json` of the clone. `REPOS.md` records the server rules of each repo, for example its rulesets and push protection.
 
-The deny rules see only the plain forms of a command, for example not `git -C <path> push origin main`. The guarantee is a server rule: a ruleset that requires a pull request, with no bypass for the user. `bell-labs clone acquire` warns when GitHub does not stop a direct push to the default branch, and Linus tells the user.
+The deny rules see only the plain forms of a command, for example not `git -C <path> push origin main`. The guarantee is a server rule: a ruleset that requires a pull request, with no bypass for the user. The push guard looks through `bell-labs permit --`, and its hook in Claude Code also fires for a git command under the wrapper. `bell-labs clone acquire` warns when GitHub does not stop a direct push to the default branch, and Linus tells the user.
 
 ### The landing queue
 

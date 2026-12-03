@@ -17,7 +17,7 @@
       "harness": "pi",
       "rungs": [
         { "ken": "zai/glm-5.3-flash:high", "review": "zai/glm-5.4:high" },
-        { "ken": "zai/glm-5.3-flash:max", "review": "zai/glm-5.4:max" },
+        { "ken": "zai/glm-5.3-flash:max", "review": "zai/glm-5.4:high" },
         { "ken": "zai/glm-5.4:high", "review": "zai/glm-5.4:max" },
         { "ken": "zai/glm-5.4:max", "review": "zai/glm-5.4:max" }
       ],

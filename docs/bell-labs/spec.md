@@ -95,7 +95,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 2. For an idea, Linus drafts the issues, one for each repo. Linus shows the full list to the user as one card. Linus opens the issues only after the user approves.
 3. For a cross-repo feature, Linus writes the API contract into each brief and records `depends-on` in `PIPELINE.md`. The backend merges first.
 4. Before Linus starts two lanes in the same repo, the scout (`viv-issue-scout`) predicts the files of each issue. Issues that overlap run in sequence or as a PR stack. OpenSpec spec files do not count as overlap.
-5. Linus starts a lane only when the Claude usage limits and the test permits let it. Other work waits in `PIPELINE.md`.
+5. Linus starts a lane only when the test permits let it. Other work waits in `PIPELINE.md`.
 
 ### Start of a lane
 

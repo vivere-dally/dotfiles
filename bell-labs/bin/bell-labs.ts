@@ -4,8 +4,8 @@ import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, dijkstraWatch, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
-import { halt, type Harness, HARNESSES, isHarness, kill, PROTOCOL, peek, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
-import { isDifficulty, modelsMarkdown, piProvider, recordLinus, recordedHarness, scaleFor } from "../lib/rungs.ts";
+import { halt, kill, PROTOCOL, peek, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { type Harness, HARNESSES, isDifficulty, isHarness, loadModels, modelsMarkdown, profileFor, recordLinus } from "../lib/rungs.ts";
 import { writePiAgents } from "../lib/pi-agents.ts";
 import { judgePush } from "../lib/push-guard.ts";
 import { checkFindings, reviewTheo } from "../lib/review.ts";
@@ -16,13 +16,12 @@ import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 const USAGE = `Usage: bell-labs <command>
 
   init                                   Make the state folder, and make plain claude in the home folder start Linus
-  start [--harness <claude|pi>] [--provider <name>]
-                                         What each Linus session runs first: init, tmp weekly, then the prompt of Linus,
+  start [--harness <claude|pi>]          What each Linus session runs first: init, tmp weekly, then the prompt of Linus,
                                          the protocol, the handover, the open cards, the pending events, and the sessions.
-                                         Records the harness and the provider of Linus, from which spawn takes its defaults
-  models [--harness <claude|pi>] [--provider <name>]
-                                         Show the ladder of the harness: each rung, the difficulty that starts there,
-                                         and the model that the reviewers of that rung run on
+                                         Records the harness of Linus, whose default profile a spawn takes
+  models [--profile <name>]              Show the ladder of the profile: each rung, the difficulties that start there,
+                                         and the rung of its reviewers. Names the file of the profiles: .bell-labs/models.json
+                                         of the home folder, else the shipped settings/models.json
   panel                                  Name the reviewers of the branch in the current folder, from its diff
   clone acquire <repo> --lane <lane>     Give a clone of <repo> that no lane holds to <lane>, or make one
   clone release <clone> [--lane <lane>] [--force]
@@ -33,10 +32,11 @@ const USAGE = `Usage: bell-labs <command>
   memory gather <repo>                   Copy the memory of each existing clone of <repo> into its shared folder
   memory reindex <repo>                  Make MEMORY.md of <repo> again from its files
   tmp weekly                             Delete tmp/ of this Linus when the last deletion is 7 days old
-  spawn <ken|dijkstra> <id> --cwd <path> [--harness <claude|pi>] --difficulty <easy|medium|hard|extreme> [--raise <n>] [--provider <name>]
+  spawn <ken|dijkstra> <id> --cwd <path> [--profile <name>] --difficulty <easy|medium|hard|extreme> [--raise <n>]
                                          Start a session in Rex (from a Rex terminal) or tmux, and count it only when it runs the agent.
-                                         The difficulty selects the model and the effort (see models); --raise starts <n> rungs higher.
-                                         A Dijkstra starts at medium. --model <m> with --effort <e> replaces the difficulty.
+                                         The profile gives the harness and the ladder, and its default is the one of the harness of Linus.
+                                         The difficulty selects the rung of a Ken (see models); --raise starts <n> rungs higher.
+                                         A Dijkstra takes no difficulty: it runs on the dijkstra rung of the profile.
   steer <id> <message>                   Type a message into the pane of a Dijkstra or a Ken
   peek <id> [--lines <n>]                Show the last lines of the pane
   teardown <id>                          Close the window of a session
@@ -68,7 +68,7 @@ const flag = (args: string[], name: string): string | undefined => {
 
 const main = (argv: string[]): unknown => {
   const home = flag(argv, "--home") ?? process.env.BELL_LABS_HOME ?? process.cwd();
-  const valued = new Set(["--home", "--lane", "--cwd", "--model", "--effort", "--prompt", "--lines", "--timeout", "--harness", "--issue", "--base", "--head", "--pr", "--provider", "--difficulty", "--raise"]);
+  const valued = new Set(["--home", "--lane", "--cwd", "--profile", "--prompt", "--lines", "--timeout", "--harness", "--issue", "--base", "--head", "--pr", "--difficulty", "--raise"]);
   const args = argv.filter((a, i) => !a.startsWith("--") && !valued.has(argv[i - 1] ?? ""));
   const paths = pathsFor(home);
   const [group, action, target, extra] = args;
@@ -80,16 +80,14 @@ const main = (argv: string[]): unknown => {
   const harnessArg = flag(argv, "--harness");
   const harnessFlag = harnessArg && isHarness(harnessArg) ? harnessArg : undefined;
   if (harnessArg && !harnessFlag) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harnessArg}`);
-  const providerFlag = flag(argv, "--provider");
   switch (command) {
     case "init":
       return { made: init(paths), settings: writeLinusSettings(paths) };
     case "start":
-      return startText(paths, harnessFlag ?? "claude", providerFlag);
+      return startText(paths, harnessFlag ?? "claude");
     case "models": {
-      const harness = harnessFlag ?? recordedHarness(paths) ?? "claude";
-      const provider = harness === "pi" ? piProvider(paths, providerFlag) : undefined;
-      return modelsMarkdown(harness, provider, scaleFor(harness, paths, provider), paths);
+      const models = loadModels(paths);
+      return modelsMarkdown(models, profileFor(models, paths, flag(argv, "--profile")));
     }
     case "pi-agents":
       return { written: writePiAgents() };
@@ -156,13 +154,10 @@ const main = (argv: string[]): unknown => {
       return spawn(paths, {
         role,
         id,
-        harness: harnessFlag,
+        profile: flag(argv, "--profile"),
         cwd: need(flag(argv, "--cwd"), "--cwd <path>"),
         difficulty,
         raise,
-        provider: providerFlag,
-        model: flag(argv, "--model"),
-        effort: flag(argv, "--effort"),
         prompt: flag(argv, "--prompt") ?? defaultPrompt(paths, role, id),
       });
     }
@@ -194,15 +189,17 @@ const section = (title: string, file: string): string =>
 
 /**
  * The output of the SessionStart hook of Linus in Claude Code, and of the `bell-labs`
- * extension in Pi. Each harness adds it to the context of the session. The harness and the
- * provider of Linus go into the state folder, and `spawn` takes its defaults from them.
+ * extension in Pi. Each harness adds it to the context of the session. The harness of Linus
+ * goes into the state folder, and a spawn without `--profile` takes the default profile of that harness.
  */
-const startText = (paths: Paths, harness: Harness, provider: string | undefined): string => {
+const startText = (paths: Paths, harness: Harness): string => {
   init(paths);
   // The SessionStart hook of the home folder also fires for a Dijkstra that starts in that folder on Claude Code.
-  // The environment of a spawned session names its role. Only a Linus records its harness and provider, and only a Linus gets this text.
-  if (process.env.BELL_LABS_ROLE) return "";
-  recordLinus(paths, harness, provider);
+  // The environment of a spawned session names its role, and the environment of a Linus can name `linus`.
+  // Only a Linus records its harness, and only a Linus gets this text.
+  const role = process.env.BELL_LABS_ROLE;
+  if (role && role !== "linus") return "";
+  recordLinus(paths, harness);
   if (harness === "claude") writeLinusSettings(paths);
   const cleaned = weeklyTmpClean(paths);
   const events = pending(paths);

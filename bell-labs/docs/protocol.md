@@ -31,7 +31,8 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | `cards.md` | Linus | The open cards |
 | `REPOS.md`, `repos.json` | Linus | The facts of each repo, and its slot keys and deny rules |
 | `handover.md` | Linus | What the next Linus must know |
-| `clones.json`, `sessions.json`, `events/`, `halt`, `harness`, `provider`, `pi-models.json`, `outcomes.md` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. `start` writes the harness and the provider of Linus, the Pi session of Linus writes the models of Pi, and the teardown of a Ken adds a row to `outcomes.md`. |
+| `models.json` | The user | The profiles of this instance (section "The rung"). When it exists, it replaces the shipped profiles whole. |
+| `clones.json`, `sessions.json`, `events/`, `halt`, `harness`, `outcomes.md` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. `start` writes the harness of Linus, and the teardown of a Ken adds a row to `outcomes.md`. |
 | `context/<id>` | The status line | The context use of each session, in percent. No command shows it, thus read the file. |
 
 `bell-labs help` lists the commands.
@@ -62,8 +63,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 - Issue: <URL>
 - Repo: <repo>, clone <clone> (slot <n>), default branch <branch>
 - Branch: <type>/<issue>-<slug>, base <origin/default branch, or the branch of the lane below in a stack>
-- Harness: <claude|pi>, difficulty <easy|medium|hard|extreme>[, raised <n>], because <reason>
-  or, when the scale of the harness is of no use: <claude|pi>, model <m>, effort <e>[, provider <name>], because <reason>
+- Profile: <name>, difficulty <easy|medium|hard|extreme>[, raised <n>], because <reason>
 ## Objective
 <what must be true at the end, in the words of the issue>
 ## Inputs
@@ -74,7 +74,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 <the properties that the proof must show>
 ```
 
-A respawn passes the harness of the brief and what its `Harness` line holds: `--difficulty <level> [--raise <n>]`, or `--model <m> --effort <e> [--provider <name>]`.
+The `Profile` line keeps a lane on the profile that it started on. A respawn passes what the `Profile` line holds: `--profile <name> --difficulty <level> [--raise <n>]`.
 
 ## The report
 
@@ -82,13 +82,13 @@ Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attem
 
 ## The rung
 
-The difficulty of a lane selects its model and its effort when the lane starts. `bell-labs` builds the ladder of the harness at that moment. On Claude Code, the ladder comes from the aliases of Claude Code. On Pi, it comes from the models that Pi lists for the provider, with the levels that each model accepts.
+A profile is a ladder of rungs. A rung is a model and an effort, written `<model>:<effort>`. Each rung has a Ken rung and the rung of its reviewers. A profile also names its harness, the rung where each difficulty starts, and the rung of a Dijkstra.
 
-`bell-labs models` shows the ladder, the rung of each difficulty, and the model that the reviewers of that rung run on. `--raise <n>` starts `<n>` rungs higher. A spawn that goes past the top rung stops with a message, and Linus makes a card.
+The shipped profiles are in `bell-labs/settings/models.json`. When `models.json` exists in the state folder, it replaces the shipped file whole for this instance. `bell-labs models [--profile <name>]` shows the ladder of a profile and the file that it came from.
 
-The harness of a spawn is `--harness`, else the harness that `bell-labs start` recorded for Linus. The provider of a Pi spawn is `--provider`. Without the flag, it is the provider of the model that the Linus on Pi runs on. Without a Pi model, it is the `defaultProvider` of Pi.
+The profile of a spawn is `--profile`, else the default profile of the harness that `bell-labs start` recorded for Linus. The difficulty of a Ken selects its rung. `--raise <n>` starts `<n>` rungs higher. A spawn that goes past the top rung stops with a message, and Linus makes a card. A Dijkstra takes no difficulty: it runs on the Dijkstra rung of its profile.
 
-The reviewers of a Ken run two rungs above the Ken on the ladder of the Kens. A Ken at the top rung gets the model that only reviewers run on, one level above its lowest. `spawn` writes the rung of the Ken and the model of its reviewers into the section "Your rung" of the prompt of the Ken. `bell-labs sessions` shows the rung of each session. The teardown of a Ken adds a row to `outcomes.md`, one for each session of the lane. The last row of a lane holds its result.
+`spawn` writes the rung of the Ken and the rung of its reviewers into the section "Your rung" of the prompt of the Ken. `bell-labs sessions` shows the rung of each session. The teardown of a Ken adds a row to `outcomes.md`, one for each session of the lane. The last row of a lane holds its result.
 
 ## The findings ledger
 

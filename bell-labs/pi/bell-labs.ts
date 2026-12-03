@@ -14,7 +14,6 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { PiCatalogEntry } from "../lib/rungs.ts";
 
 type Role = "linus" | "dijkstra" | "ken";
 export type BellLabsSession = { role: Role; home: string; id: string };
@@ -25,10 +24,6 @@ type Context = {
   hasUI: boolean;
   getContextUsage(): { percent: number | null } | undefined;
   ui: { setStatus(key: string, text: string | undefined): void; notify(message: string, level?: string): void };
-  /** The model that the session runs on. */
-  model?: { provider: string; id: string };
-  /** The registry of Pi: each model that Pi can run, with the fields of its catalog. */
-  modelRegistry?: { getAvailable(): PiCatalogEntry[] };
 };
 type BeforeAgentStart = { systemPromptOptions?: { sections?: Record<string, string>; contextFiles?: { path: string; content: string }[] } };
 type ToolCall = { toolName: string; input?: Record<string, unknown> };
@@ -94,16 +89,6 @@ export const detectSession = (env: Record<string, string | undefined>, cwd: stri
   if ((role === "dijkstra" || role === "ken") && home && id) return { role, home, id };
   if (existsSync(join(cwd, ".bell-labs"))) return { role: "linus", home: cwd, id: `linus-${basename(cwd)}` };
   return undefined;
-};
-
-/** The models that Pi can run, as its registry gives them. `bell-labs` builds the ladder of a provider from this file. */
-export const writePiModels = (home: string, models: PiCatalogEntry[]): string | undefined => {
-  if (models.length === 0) return undefined;
-  const file = join(home, ".bell-labs", "pi-models.json");
-  mkdirSync(dirname(file), { recursive: true });
-  const kept = models.map(({ provider, id, reasoning, cost, thinkingLevelMap }) => ({ provider, id, reasoning, cost, thinkingLevelMap }));
-  writeFileSync(file, `${JSON.stringify({ writtenAt: new Date().toISOString(), models: kept }, null, 2)}\n`);
-  return file;
 };
 
 const escapeRegExp = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
@@ -228,9 +213,7 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
     if (session.role === "linus") {
       Object.assign(process.env, { BELL_LABS_ROLE: "linus", BELL_LABS_HOME: session.home, BELL_LABS_ID: session.id });
       try {
-        writePiModels(session.home, ctx.modelRegistry?.getAvailable() ?? []);
-        // The provider of the session model names the provider of each Pi spawn; `start` records it.
-        startText = opts.cli(["start", "--home", session.home, "--harness", "pi", ...(ctx.model ? ["--provider", ctx.model.provider] : [])]);
+        startText = opts.cli(["start", "--home", session.home, "--harness", "pi"]);
       } catch (error) {
         ctx.ui.notify(`Bell Labs start failed: ${error instanceof Error ? error.message : String(error)}`, "error");
       }

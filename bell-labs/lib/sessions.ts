@@ -3,18 +3,14 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { detectMux, type Mux, type MuxKind, type PaneLook, type Runner, rexMux, tmuxMux } from "./mux.ts";
 import { FINDING_FORMAT } from "./review.ts";
-import { chooseRung, type Choice, DEFAULT_RUNGS_OPTS, DIFFICULTIES, type Difficulty, recordedHarness, rungName, type RungsOpts, scaleFor } from "./rungs.ts";
+import { chooseRung, type Choice, DEFAULT_RUNGS_OPTS, DIFFICULTIES, type Difficulty, type Harness, loadModels, profileFor, type Rung, rungName, type RungsOpts } from "./rungs.ts";
 import { readJson, run, update, writeFileAtomic, writeJson, type Paths } from "./state.ts";
 
 export type Role = "linus" | "dijkstra" | "ken";
-export type Harness = "claude" | "pi";
-export const HARNESSES: Harness[] = ["claude", "pi"];
-/** The list is the type, thus the membership check is the type check. */
-export const isHarness = (value: string | undefined): value is Harness => HARNESSES.some((h) => h === value);
 
 /** Linus runs in the terminal of the user, thus only these roles run in tmux or Rex. */
 export type SpawnedRole = Exclude<Role, "linus">;
-export type SessionRecord = { id: string; role: SpawnedRole; harness: Harness; mux: MuxKind; target: string; cwd: string; spawnedAt: string; difficulty?: Difficulty; raise?: number; model?: string; effort?: string; reviewer?: string };
+export type SessionRecord = { id: string; role: SpawnedRole; profile: string; harness: Harness; mux: MuxKind; target: string; cwd: string; spawnedAt: string; model: string; effort: string; difficulty?: Difficulty; raise?: number; reviewer?: string };
 type SessionRegistry = { sessions: SessionRecord[] };
 
 export type SessionOpts = {
@@ -104,7 +100,7 @@ const rungSection = (choice: Choice): string =>
   [
     "## Your rung",
     "",
-    `Linus judged this lane \`${choice.difficulty}\`${choice.raise ? `, and raised it ${choice.raise} rung${choice.raise > 1 ? "s" : ""}` : ""}. You run on \`${choice.rung.model}\` at \`${choice.rung.effort}\`. Your reviewers \`ken-thompson-review\` and \`michael-stonebraker-review\` run on \`${choice.reviewer.model}\` at \`${choice.reviewer.effort}\`: two rungs above you, so that the review sees what you miss. Pass that model and that effort to each of them. Hipp and Stonebraker run on your model.`,
+    `Linus judged this lane \`${choice.difficulty}\`${choice.raise ? `, and raised it ${choice.raise} rung${choice.raise > 1 ? "s" : ""}` : ""}. You run on \`${choice.rung.model}\` at \`${choice.rung.effort}\`. Your reviewers \`ken-thompson-review\` and \`michael-stonebraker-review\` run on \`${choice.reviewer.model}\` at \`${choice.reviewer.effort}\`, so that the review sees what you miss. Pass that model and that effort to each of them. Hipp and Stonebraker run on your model.`,
   ].join("\n");
 
 /**
@@ -204,8 +200,11 @@ export const sessionEnv = (paths: Paths, role: Role, id: string): Record<string,
   BELL_LABS_ID: id,
 });
 
-/** A spawn takes a difficulty, and `bell-labs` resolves the rung. A spawn that gives a model and an effort runs on them, with no rung. */
-export type AgentArgs = { role: Role; id: string; harness?: Harness; model?: string; effort?: string; difficulty?: Difficulty; raise?: number; provider?: string; prompt?: string };
+/** A Ken takes a difficulty, and its profile resolves the rung. A Dijkstra runs on the `dijkstra` rung of its profile. */
+export type AgentArgs = { role: Role; id: string; profile?: string; difficulty?: Difficulty; raise?: number; prompt?: string };
+
+/** What the command line of a harness gets: the session, and the rung that it runs on. */
+export type LaunchArgs = Pick<AgentArgs, "role" | "id" | "prompt"> & Rung;
 
 /** The color of the prompt bar of each spawned role in Claude Code. Linus keeps the color of Claude. */
 export const ROLE_COLORS: Record<SpawnedRole, string> = { dijkstra: "purple", ken: "green" };
@@ -218,24 +217,24 @@ const COLOR_SET = "Session color set to";
  * launch input is `/color`, and `spawn` types the prompt in after it. `--disallowedTools` takes
  * each later word as a tool name, thus the launch input comes after `--`.
  */
-export const claudeArgs = (a: AgentArgs, systemPrompt: string): string[] => [
+export const claudeArgs = (a: LaunchArgs, systemPrompt: string): string[] => [
   "--settings", SESSION_SETTINGS,
   "--permission-mode", "auto",
   "--name", a.id,
   "--append-system-prompt-file", systemPrompt,
   ...(a.role === "dijkstra" ? ["--disallowedTools", "Agent"] : []),
-  ...(a.model ? ["--model", a.model] : []),
-  ...(a.effort ? ["--effort", a.effort] : []),
+  "--model", a.model,
+  "--effort", a.effort,
   ...(a.role === "linus" ? [] : ["--", `/color ${ROLE_COLORS[a.role]}`]),
 ];
 
 /** The `bell-labs` Pi extension gives the deny rules and the status line that `--settings` gives Claude Code. */
-export const piArgs = (a: AgentArgs, systemPrompt: string): string[] => [
+export const piArgs = (a: LaunchArgs, systemPrompt: string): string[] => [
   "--append-system-prompt", systemPrompt,
   "--name", a.id,
   ...(a.role === "dijkstra" ? ["--exclude-tools", "subagent"] : []),
-  ...(a.model ? ["--model", a.model] : []),
-  ...(a.effort ? ["--thinking", a.effort] : []),
+  "--model", a.model,
+  "--thinking", a.effort,
   ...(a.prompt ? ["--", a.prompt] : []),
 ];
 
@@ -286,16 +285,12 @@ export type Spawned = SessionRecord & { running: boolean; detail: string; warnin
 export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: SessionOpts = DEFAULT_SESSION_OPTS): Spawned => {
   if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude or pi in the home folder");
   if (isHalted(paths)) throw new Error("Bell Labs is halted. Run bell-labs resume first");
-  const harness = a.harness ?? recordedHarness(paths) ?? "claude";
-  if ((a.model !== undefined) !== (a.effort !== undefined)) throw new Error(`spawn ${a.id} takes --model together with --effort`);
-  const fixed = a.model !== undefined;
-  if (fixed && a.difficulty !== undefined) throw new Error(`spawn ${a.id} takes --difficulty, or --model with --effort, not both`);
-  // Dijkstra supervises lanes: it reads reports and applies the protocol, and that work does not grow with the difficulty of its lanes. Thus it starts at `easy`, the cheap model.
-  const difficulty = fixed ? undefined : (a.difficulty ?? (a.role === "dijkstra" ? "easy" : undefined));
-  if (!difficulty && !fixed) throw new Error(`spawn ${a.id} takes --difficulty <${DIFFICULTIES.join("|")}>, or --model <m> with --effort <e>`);
-  const choice = difficulty ? chooseRung(scaleFor(harness, paths, a.provider, opts.rungs), difficulty, a.raise ?? 0) : undefined;
-  const model = a.model ?? choice?.rung.model;
-  const effort = a.effort ?? choice?.rung.effort;
+  const profile = profileFor(loadModels(paths, opts.rungs), paths, a.profile);
+  const harness = profile.harness;
+  if (a.role === "dijkstra" && (a.difficulty !== undefined || a.raise)) throw new Error(`spawn ${a.id} takes no --difficulty and no --raise: a Dijkstra runs on the dijkstra rung of its profile`);
+  if (a.role === "ken" && a.difficulty === undefined) throw new Error(`spawn ${a.id} takes --difficulty <${DIFFICULTIES.join("|")}>`);
+  const choice = a.role === "ken" && a.difficulty ? chooseRung(profile, a.difficulty, a.raise ?? 0) : undefined;
+  const { model, effort } = choice?.rung ?? profile.dijkstra;
   const session = muxSession(paths);
   const kind = opts.current();
   const mux = muxOf(kind, opts);
@@ -307,19 +302,17 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, harness) };
   const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.id, a.role === "ken" ? choice : undefined);
   if (harness === "claude") trustFolder(a.cwd, opts.claudeConfig);
-  const command = [opts.programs[harness], ...(harness === "pi" ? piArgs({ ...a, model, effort }, systemPrompt) : claudeArgs({ ...a, model, effort }, systemPrompt))];
+  const launch: LaunchArgs = { role: a.role, id: a.id, prompt: a.prompt, model, effort };
+  const command = [opts.programs[harness], ...(harness === "pi" ? piArgs(launch, systemPrompt) : claudeArgs(launch, systemPrompt))];
   const made = mux.open(session, names !== undefined, { name: a.id, cwd: a.cwd, env, command });
   if (!made.ok) throw new Error(`${kind} could not start ${a.id}: ${made.err}`);
   const target = made.out;
 
   const role: SpawnedRole = a.role;
   const record: SessionRecord = {
-    id: a.id, role, harness, mux: kind, target, cwd: a.cwd, spawnedAt: new Date().toISOString(),
-    ...(model ? { model } : {}),
-    ...(effort ? { effort } : {}),
+    id: a.id, role, profile: profile.name, harness, mux: kind, target, cwd: a.cwd, spawnedAt: new Date().toISOString(), model, effort,
     ...(choice ? { difficulty: choice.difficulty, raise: choice.raise, reviewer: rungName(choice.reviewer) } : {}),
   };
-  const on = model && effort ? ` on ${rungName({ model, effort })}` : "";
   // The Pi extension records the context use itself.
   const warnings = harness === "claude" ? opts.statusLineWarnings() : [];
   for (let waited = 0; waited <= opts.spawnTimeoutMs; waited += 250) {
@@ -333,7 +326,7 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
         const typed = mux.paste(target, a.prompt, opts.sleep);
         if (!typed.ok) warnings.push(`${kind} could not type the prompt into ${a.id}: ${typed.err}`);
       }
-      return { ...record, running: true, detail: `runs ${pane.command}${on}`, warnings };
+      return { ...record, running: true, detail: `runs ${pane.command} on ${rungName({ model, effort })}`, warnings };
     }
     if (!pane.exists || pane.dead) break;
     opts.sleep(250);
@@ -381,10 +374,10 @@ export const teardown = (paths: Paths, id: string, opts: SessionOpts = DEFAULT_S
     reg.sessions = reg.sessions.filter((s) => s.id !== id);
   });
   rmSync(join(paths.state, "prompts", `${id}-${record.harness}.md`), { force: true });
-  if (record.role === "ken" && record.model && record.effort) appendOutcome(paths, { ...record, model: record.model, effort: record.effort });
+  if (record.role === "ken") appendOutcome(paths, record);
 };
 
-const OUTCOMES_HEADER = "| Date | Lane | Harness | Difficulty | Raise | Rung | Reviewer | Review rounds | Status |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n";
+const OUTCOMES_HEADER = "| Date | Lane | Profile | Difficulty | Raise | Rung | Reviewer | Review rounds | Status |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n";
 
 /** The text of one cell of a Markdown table: a pipe or a new line in it would end the cell. */
 const cell = (text: string): string => text.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
@@ -394,11 +387,11 @@ const cell = (text: string): string => text.replace(/\|/g, "\\|").replace(/\s*\n
  * and its last status. The registry forgets the session at the teardown, and these rows are the data
  * for a later calibration of the anchors of the ladder.
  */
-const appendOutcome = (paths: Paths, record: SessionRecord & { model: string; effort: string }): void => {
+const appendOutcome = (paths: Paths, record: SessionRecord): void => {
   const lane = join(paths.state, "lanes", record.id);
   const text = (file: string): string => (existsSync(file) ? readFileSync(file, "utf8") : "");
   const rounds = /Review rounds: (\d+), failed: (\d+)/.exec(text(join(lane, "report.md")))?.[0] ?? "-";
-  const row = `| ${new Date().toISOString()} | ${record.id} | ${record.harness} | ${record.difficulty ?? "-"} | ${record.raise ?? 0} | ${rungName({ model: record.model, effort: record.effort })} | ${record.reviewer ?? "-"} | ${rounds} | ${cell(text(join(lane, "status")).trim() || "-")} |`;
+  const row = `| ${new Date().toISOString()} | ${record.id} | ${record.profile} | ${record.difficulty ?? "-"} | ${record.raise ?? 0} | ${rungName(record)} | ${record.reviewer ?? "-"} | ${rounds} | ${cell(text(join(lane, "status")).trim() || "-")} |`;
   const file = join(paths.state, "outcomes.md");
   try {
     // The exclusive create lets only the first teardown of two that run at the same moment write the header, so that the second does not cut the row of the first.
@@ -414,10 +407,9 @@ export const sessionsMarkdown = (paths: Paths, opts: SessionOpts = DEFAULT_SESSI
   const rows = registeredSessions(paths).map((s) => {
     const pane = paneState(s, opts);
     const state = !pane.exists ? "gone" : pane.dead ? "dead" : opts.isAgent(s.harness, pane.command) ? "runs" : `runs ${pane.command}, not ${s.harness}`;
-    const rung = s.model && s.effort ? `${s.model}:${s.effort}` : "-";
-    return `| ${s.id} | ${s.role} | ${s.harness} | ${state} | ${rung} | ${s.cwd} | ${s.spawnedAt} |`;
+    return `| ${s.id} | ${s.role} | ${s.profile} | ${s.harness} | ${state} | ${rungName(s)} | ${s.cwd} | ${s.spawnedAt} |`;
   });
-  return ["| Session | Role | Harness | State | Rung | Folder | Started |", "| --- | --- | --- | --- | --- | --- | --- |", ...rows].join("\n");
+  return ["| Session | Role | Profile | Harness | State | Rung | Folder | Started |", "| --- | --- | --- | --- | --- | --- | --- | --- |", ...rows].join("\n");
 };
 
 /** While this file exists, `spawn` refuses, and Dijkstra takes no action. */

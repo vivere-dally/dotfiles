@@ -61,6 +61,8 @@ const USAGE = `Usage: bell-labs <command>
 
 The home folder is --home, else BELL_LABS_HOME, else the current folder.`;
 
+const SPAWN_FLAGS = ["--home", "--cwd", "--profile", "--difficulty", "--raise", "--prompt"];
+
 const flag = (args: string[], name: string): string | undefined => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -80,6 +82,10 @@ const main = (argv: string[]): unknown => {
   const harnessArg = flag(argv, "--harness");
   const harnessFlag = harnessArg && isHarness(harnessArg) ? harnessArg : undefined;
   if (harnessArg && !harnessFlag) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harnessArg}`);
+  if (command === "spawn") {
+    const unknown = argv.find((a, i) => a.startsWith("--") && !valued.has(argv[i - 1] ?? "") && !SPAWN_FLAGS.includes(a));
+    if (unknown) throw new Error(`spawn takes no ${unknown}. It takes ${SPAWN_FLAGS.join(", ")}`);
+  }
   switch (command) {
     case "init":
       return { made: init(paths), settings: writeLinusSettings(paths) };

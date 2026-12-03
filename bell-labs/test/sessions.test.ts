@@ -413,6 +413,16 @@ describe("spawn on a profile", () => {
     const bad = Bun.spawnSync(["bun", script, "spawn", "ken", "api-264", "--cwd", bin, "--difficulty", "nope"], { env });
     expect(bad.exitCode).toBe(1);
     expect(bad.stderr.toString()).toContain("--difficulty takes easy, medium, hard, or extreme, not nope");
+    // A halted home makes a spawn that gets past the flags stop before it opens a pane.
+    const haltedHome = join(paths.home, "h-home");
+    mkdirSync(join(haltedHome, ".bell-labs"), { recursive: true });
+    writeFileSync(join(haltedHome, ".bell-labs", "halt"), "");
+    const harnessed = Bun.spawnSync(["bun", script, "spawn", "ken", "api-264", "--home", haltedHome, "--cwd", bin, "--difficulty", "easy", "--harness", "pi"], { env });
+    expect(harnessed.exitCode).toBe(1);
+    expect(harnessed.stderr.toString()).toContain("spawn takes no --harness. It takes --home, --cwd, --profile, --difficulty, --raise, --prompt");
+    const modeled = Bun.spawnSync(["bun", script, "spawn", "ken", "api-264", "--home", haltedHome, "--cwd", bin, "--difficulty", "easy", "--model", "opus"], { env });
+    expect(modeled.exitCode).toBe(1);
+    expect(modeled.stderr.toString()).toContain("spawn takes no --model.");
     // The SessionStart hook of the home folder fires for a Dijkstra that starts there on Claude Code. A session with a role records nothing and gets no start text.
     const dijkstraHome = join(paths.home, "d-home");
     mkdirSync(dijkstraHome);

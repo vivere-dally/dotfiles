@@ -72,6 +72,13 @@ describe("a force-push with a lease", () => {
     }
   });
 
+  test("with an output filter at the end gets the same decision as without it", () => {
+    for (const filter of [" 2>&1", " | tail -1", " 2>&1 | tail -2", " 2>&1|tail -2", " | head -n 3", " 2>&1 | head -n5"]) {
+      expect({ filter, decision: judge(`git push -q --force-with-lease=fix/12-thing:0123abc origin fix/12-thing${filter}`) }).toEqual({ filter, decision: "allow" });
+      expect({ filter, decision: judge(`git push --force-with-lease origin trunk${filter}`) }).toEqual({ filter, decision: "deny" });
+    }
+  });
+
   test("gives the reason with the branch", () => {
     expect(judgePush("git push --force-with-lease origin trunk", clone).reason).toContain("the default branch trunk");
   });
@@ -98,6 +105,12 @@ describe("each other push is left to the normal permission flow", () => {
       "git push --force-with-lease origin $(git branch --show-current)",
       "git push --force-with-lease origin fix/12-thing; git push origin main",
       'git push --force-with-lease origin "fix/12-thing"',
+      "git push --force-with-lease origin fix/12-thing 2>&1 | tail -1 | sh",
+      "git push --force-with-lease origin fix/12-thing | tail -1; git push origin main",
+      "git push --force-with-lease origin fix/12-thing 2>&1 | grep -v remote",
+      "git push --force-with-lease origin fix/12-thing > out.txt",
+      "git push --force-with-lease origin fix/12-thing 2>&1 | tail -1 && rm -rf /",
+      "git push --force-with-lease origin fix/12-thing | tail",
       "git status",
       "echo git push --force-with-lease origin fix/12-thing",
     ]) {

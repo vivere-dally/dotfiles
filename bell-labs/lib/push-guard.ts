@@ -9,6 +9,9 @@ const HARMLESS = new Set(["--force-if-includes", "-u", "--set-upstream", "-q", "
 /** A word with shell syntax can hide a second command or a target that only the shell resolves. */
 const PLAIN_WORD = /^[A-Za-z0-9_./:@=,+^~-]+$/;
 
+/** A Ken often cuts the output of a push. A last `tail` or `head` reads only the output, thus it cannot change which ref the push replaces. */
+const OUTPUT_FILTER = /(?:\s+2>&1)?(?:\s*\|\s*(?:tail|head)\s+-n?\s*\d+)?\s*$/;
+
 const ALWAYS_PROTECTED = ["main", "master"];
 
 const none = (reason: string): PushJudgment => ({ reason });
@@ -22,7 +25,7 @@ const none = (reason: string): PushJudgment => ({ reason });
  * command.
  */
 export const judgePush = (command: string, cwd: string): PushJudgment => {
-  const words = command.trim().split(/\s+/);
+  const words = command.trim().replace(OUTPUT_FILTER, "").split(/\s+/);
   if (!words.every((w) => PLAIN_WORD.test(w))) return none("not one plain command");
   if (words[0] !== "git") return none("not git");
   let dir = cwd;

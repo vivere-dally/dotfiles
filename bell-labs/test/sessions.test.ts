@@ -334,6 +334,7 @@ describe("spawn on a profile", () => {
     expect(got).toMatchObject({ profile: "glm", harness: "pi", model: "zai/glm-5.4", effort: "max", reviewer: "zai/glm-5.4:max" });
     expect(peek(paths, "api-503", 20, o)).toContain("--model zai/glm-5.4 --thinking max");
     expect(promptOf("api-503", "pi")).toContain("## Your rung");
+    expect(promptOf("api-503", "pi")).toContain('Pass `model: "zai/glm-5.4:max"` to the `subagent` call of each of them.');
     teardown(paths, "api-503", o);
     expect(readFileSync(join(paths.state, "outcomes.md"), "utf8")).toContain(" | api-503 | glm | extreme | 0 | zai/glm-5.4:max | zai/glm-5.4:max | - | - |\n");
   });

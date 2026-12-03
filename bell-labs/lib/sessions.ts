@@ -96,11 +96,14 @@ export const renderPrompt = (text: string, harness: Harness): string =>
   });
 
 /** The rung of a Ken goes into its prompt at the spawn. Ken passes the model of the reviewers to each of them. */
-const rungSection = (choice: Choice): string =>
+const rungSection = (choice: Choice, harness: Harness): string =>
   [
     "## Your rung",
     "",
-    `Linus judged this lane \`${choice.difficulty}\`${choice.raise ? `, and raised it ${choice.raise} rung${choice.raise > 1 ? "s" : ""}` : ""}. You run on \`${choice.rung.model}\` at \`${choice.rung.effort}\`. Your reviewers \`ken-thompson-review\` and \`michael-stonebraker-review\` run on \`${choice.reviewer.model}\` at \`${choice.reviewer.effort}\`, so that the review sees what you miss. Pass that model and that effort to each of them. Hipp and Stonebraker run on your model.`,
+    `Linus judged this lane \`${choice.difficulty}\`${choice.raise ? `, and raised it ${choice.raise} rung${choice.raise > 1 ? "s" : ""}` : ""}. You run on \`${choice.rung.model}\` at \`${choice.rung.effort}\`. Your reviewers \`ken-thompson-review\` and \`michael-stonebraker-review\` run on \`${choice.reviewer.model}\` at \`${choice.reviewer.effort}\`, so that the review sees what you miss. ${
+      // The `subagent` tool of Pi ignores `thinking` at a launch, and reads the thinking from the suffix of `model`.
+      harness === "pi" ? `Pass \`model: "${rungName(choice.reviewer)}"\` to the \`subagent\` call of each of them.` : "Pass that model and that effort to each of them."
+    } Hipp and Stonebraker run on your model.`,
   ].join("\n");
 
 /**
@@ -111,7 +114,7 @@ const rungSection = (choice: Choice): string =>
 export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness, id: string, rung?: Choice): string => {
   const file = join(paths.state, "prompts", `${id}-${harness}.md`);
   // A respawn of the same session id replaces the file. The atomic write keeps a reader from getting a part of it.
-  const text = [renderPrompt(readFileSync(ROLE_PROMPTS[role], "utf8").trim(), harness), readFileSync(PROTOCOL, "utf8").trim(), ...(rung ? [rungSection(rung)] : [])].join("\n\n");
+  const text = [renderPrompt(readFileSync(ROLE_PROMPTS[role], "utf8").trim(), harness), readFileSync(PROTOCOL, "utf8").trim(), ...(rung ? [rungSection(rung, harness)] : [])].join("\n\n");
   writeFileAtomic(file, `${text}\n`);
   return file;
 };

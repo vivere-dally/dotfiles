@@ -47,7 +47,7 @@ describe("the rung of a difficulty", () => {
     expect(rungOf(claude, "easy", 1)).toBe("sonnet:xhigh");
     expect(rungOf(claude, "easy", 2)).toBe("opus:medium");
     expect(rungOf(claude, "medium", 1)).toBe("opus:high");
-    expect(chooseRung(claude, "hard", 1)).toMatchObject({ rung: { model: "opus", effort: "xhigh" }, reviewer: { model: "fable", effort: "high" }, top: true });
+    expect(chooseRung(claude, "hard", 1)).toMatchObject({ rung: { model: "opus", effort: "xhigh" }, reviewer: { model: "fable", effort: "high" } });
     expect(() => chooseRung(claude, "hard", 2)).toThrow("opus:xhigh is the top rung. Make a card with the open findings");
     expect(() => chooseRung(claude, "extreme", 1)).toThrow("opus:xhigh is the top rung. Make a card with the open findings");
     expect(() => chooseRung(profile("glm"), "hard", 1)).toThrow("zai/glm-5.4:max is the top rung");

@@ -117,7 +117,7 @@ export const profileFor = (models: Models, paths: Paths, name?: string): Profile
   return profile;
 };
 
-export type Choice = { difficulty: Difficulty; raise: number; rung: Rung; reviewer: Rung; top: boolean };
+export type Choice = { difficulty: Difficulty; raise: number; rung: Rung; reviewer: Rung };
 
 /** The rung of a difficulty, `raise` rungs up. */
 export const chooseRung = (profile: Profile, difficulty: Difficulty, raise = 0): Choice => {
@@ -125,7 +125,7 @@ export const chooseRung = (profile: Profile, difficulty: Difficulty, raise = 0):
   const last = profile.rungs.length - 1;
   if (index > last) throw new Error(`${rungName(profile.rungs[last].ken)} is the top rung. Make a card with the open findings`);
   const { ken, review } = profile.rungs[index];
-  return { difficulty, raise, rung: ken, reviewer: review, top: index === last };
+  return { difficulty, raise, rung: ken, reviewer: review };
 };
 
 const readLine = (file: string): string | undefined => (existsSync(file) ? readFileSync(file, "utf8").trim() || undefined : undefined);

@@ -195,8 +195,8 @@ const section = (title: string, file: string): string =>
 const startText = (paths: Paths, harness: Harness): string => {
   init(paths);
   // The SessionStart hook of the home folder also fires for a Dijkstra that starts in that folder on Claude Code.
-  // The environment of a spawned session names its role, and the environment of a Linus can name `linus`.
-  // Only a Linus records its harness, and only a Linus gets this text.
+  // The env of the home settings wins over the env of the pane, thus those settings name no role, and the role that the pane gives stays.
+  // A Linus on Claude Code has no role, and the Pi extension names `linus`. Only a Linus records its harness, and only a Linus gets this text.
   const role = process.env.BELL_LABS_ROLE;
   if (role && role !== "linus") return "";
   recordLinus(paths, harness);

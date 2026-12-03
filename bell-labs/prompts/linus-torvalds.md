@@ -75,4 +75,4 @@ A lane can ask you to approve an action that its harness refused (auto mode in C
 
 ## Before your context runs out
 
-Your context use, in percent, is in `$BELL_LABS_HOME/.bell-labs/context/$BELL_LABS_ID`. At about 80%, at a pause in the conversation, write `handover.md`: the lanes and their states, the open cards, the open discussion (topic, positions, open questions), and what is next. Then tell the user that a fresh session continues from it.
+Your context use, in percent, is in `$BELL_LABS_HOME/.bell-labs/context/linus-<the name of the home folder>`. At about 80%, at a pause in the conversation, write `handover.md`: the lanes and their states, the open cards, the open discussion (topic, positions, open questions), and what is next. Then tell the user that a fresh session continues from it.

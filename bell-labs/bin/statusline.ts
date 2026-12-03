@@ -3,19 +3,22 @@
 // stdin. The context use goes to the state folder, where the supervisor reads it.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { detectSession } from "../pi/bell-labs.ts";
 
 type StatusInput = { model?: { display_name?: string }; context_window?: { used_percentage?: number | null } };
 
 // Claude Code is the only writer of this stdin, and each field is optional in the type.
 const input = JSON.parse((await Bun.stdin.text()) || "{}") as StatusInput;
 const used = input.context_window?.used_percentage;
-const { BELL_LABS_HOME: home, BELL_LABS_ID: id, BELL_LABS_ROLE: role } = process.env;
+const home = process.env.BELL_LABS_HOME;
+// The home settings of Linus name only the home, thus a session with no role in its home is Linus.
+const session = home ? detectSession(process.env, home) : undefined;
 
-if (home && id && typeof used === "number") {
-  const dir = join(home, ".bell-labs", "context");
+if (session && typeof used === "number") {
+  const dir = join(session.home, ".bell-labs", "context");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, id), `${Math.round(used)}\n`);
+  writeFileSync(join(dir, session.id), `${Math.round(used)}\n`);
 }
 
-const parts = [`${role ?? "bell-labs"} ${id ?? ""}`.trim(), input.model?.display_name, typeof used === "number" ? `ctx ${Math.round(used)}%` : undefined];
+const parts = [session ? `${session.role} ${session.id}` : "bell-labs", input.model?.display_name, typeof used === "number" ? `ctx ${Math.round(used)}%` : undefined];
 console.log(parts.filter(Boolean).join(" · "));

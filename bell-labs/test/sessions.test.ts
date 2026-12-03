@@ -121,7 +121,8 @@ describe("Linus settings", () => {
     writeLinusSettings(paths);
     const settings = JSON.parse(readFileSync(settingsFile(), "utf8"));
     expect(settings.agent).toBeUndefined();
-    expect(settings.env).toEqual({ BELL_LABS_ROLE: "linus", BELL_LABS_HOME: paths.home, BELL_LABS_ID: "linus-work" });
+    // A Dijkstra starts in the home folder and loads this file, whose env wins over the env of its pane. A role or an id here would make it Linus.
+    expect(settings.env).toEqual({ BELL_LABS_HOME: paths.home });
     expect(settings.statusLine.command).toContain("bell-labs/bin/statusline.ts");
     expect(settings.permissions.deny).toContain("Bash(gh pr merge *--admin*)");
     expect(settings.hooks.SessionStart[0].hooks[0].command).toContain(`bell-labs.ts" start --home "${paths.home}"`);
@@ -527,6 +528,15 @@ describe("events", () => {
     });
     expect(r.stdout.toString().trim()).toBe("ken api-264 · Opus · ctx 82%");
     expect(readFileSync(join(paths.state, "context", "api-264"), "utf8")).toBe("82\n");
+  });
+
+  test("the status line of a Linus on Claude Code names it from its home, because the home settings name no role and no id", () => {
+    const r = Bun.spawnSync(["bun", join(import.meta.dir, "..", "bin", "statusline.ts")], {
+      stdin: new TextEncoder().encode(JSON.stringify({ model: { display_name: "Opus" }, context_window: { used_percentage: 40 } })),
+      env: { ...process.env, BELL_LABS_HOME: paths.home, BELL_LABS_ID: undefined, BELL_LABS_ROLE: undefined },
+    });
+    expect(r.stdout.toString().trim()).toBe("linus linus-work · Opus · ctx 40%");
+    expect(readFileSync(join(paths.state, "context", "linus-work"), "utf8")).toBe("40\n");
   });
 });
 

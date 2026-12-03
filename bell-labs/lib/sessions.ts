@@ -159,8 +159,7 @@ export const writeLinusSettings = (paths: Paths): string => {
   const file = join(paths.home, ".claude", "settings.json");
   const session = readJson<ClaudeSettings>(SESSION_SETTINGS, {});
   const settings = readJson<ClaudeSettings>(file, {});
-  const id = `linus-${basename(paths.home)}`;
-  settings.env = { ...settings.env, ...sessionEnv(paths, "linus", id) };
+  settings.env = { ...settings.env, BELL_LABS_HOME: paths.home };
   settings.statusLine = session.statusLine;
   settings.autoCompactEnabled = session.autoCompactEnabled;
   settings.claudeMdExcludes = [...new Set([...(settings.claudeMdExcludes ?? []), ...ruleExcludes("linus")])];

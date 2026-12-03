@@ -27,7 +27,7 @@ This is the standard of each test in Bell Labs. Hipp writes the tests to it, and
 - **Independent.** Each test makes its own data and leaves no state for the next test.
 - **Fast.** Keep each test as small as its purpose. Share expensive setup (a database container) across the tests of one package, and isolate the data, not the container.
 - **Not flaky.** Before you hand over a new test, run it 3 times, and a test of timing, order, or concurrency 10 times. A test that fails one time in many is a defect. Find its cause and fix the cause.
-- **Cheap in CI.** Run the tests of the changed packages before each push. CI runs the full suite. Report the CI time that the new tests add.
+- **Cheap in CI.** Run the tests of the changed packages before each push, through `bell-labs permit --`. CI runs the full suite. Report the CI time that the new tests add.
 
 ## Coverage
 

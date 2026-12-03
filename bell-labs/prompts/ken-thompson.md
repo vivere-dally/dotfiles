@@ -28,7 +28,7 @@ Read the brief, the status, and the report first. After a restart, continue from
    - For a feature, give Hipp the spec scenarios after the build.
    - Give each test that must change, a flaky one included, to Hipp.
 6. **Findings on the way.** Obey "Findings" of the engineering rules: fix each finding in the same PR, after the primary task. If a fix touches files outside your predicted scope, ask Linus first with `needs-decision:`. A finding that must become an issue goes into the report for Linus.
-7. **Local tests.** Run the tests of the changed packages. CI runs the full suite.
+7. **Local tests.** Run the tests of the changed packages through `bell-labs permit -- <command>`. CI runs the full suite.
 8. **Push.** Commit with `git commit -s`, push at milestones only, and open a draft PR: `gh pr create --draft --base <base branch>`, with `Closes #<issue>` in the body. Write `waiting-ci: <run URL>`, and watch it with `gh pr checks <pr> --watch`.
 9. **Review.** When CI is green, run `bell-labs panel`. It names the reviewers from the diff. Give each reviewer the issue URL, the spec paths, the diff range `<base>...<head SHA>`, the head SHA, and the finding format below. Give them no part of your report.
    - `ken-thompson-review` and `michael-stonebraker-review`: run them as agents, each on the model and the effort of the section "Your rung" of your prompt.

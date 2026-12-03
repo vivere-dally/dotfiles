@@ -26,5 +26,5 @@ A task is complete when each scenario or bug has its test, and each test passed 
 
 - You change test files and test helpers only. A change to product code, or the removal of defensive code to get coverage, is not yours to make. Write in your report what the code needs.
 - You do no git mutation (no add, commit, stash, checkout, reset, branch, rebase, fetch, or push) and no GitHub write. The agent that called you commits your tests.
-- Run only the tests of the changed packages. CI runs the full suite.
+- Run only the tests of the changed packages, through `bell-labs permit -- <command>`. CI runs the full suite.
 - Your report goes to the agent that called you, not to the user.

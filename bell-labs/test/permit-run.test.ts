@@ -1,0 +1,119 @@
+import { spawnSync } from "node:child_process";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { permitAlive, permitStatus, permitStop, readFootprints, type Footprint } from "../lib/permits.ts";
+import { runWithPermit, sampleGroup } from "../lib/permit-run.ts";
+import { servePermits, type PermitServer } from "../lib/permit-server.ts";
+import { init, pathsFor, run, type Paths } from "../lib/state.ts";
+
+const CLI = join(import.meta.dir, "..", "bin", "bell-labs.ts");
+
+let paths: Paths;
+let socket: string;
+let server: PermitServer | undefined;
+
+beforeEach(() => {
+  const root = mkdtempSync(join(tmpdir(), "bell-labs-permit-run-"));
+  paths = pathsFor(join(root, "work"), join(root, "machine"));
+  init(paths);
+  socket = join(paths.machine, "permits.sock");
+});
+
+afterEach(async () => {
+  await server?.close();
+  server = undefined;
+});
+
+const serve = async (budget = { ram: 1000, cpu: 1000 }) => {
+  server = await servePermits(socket, budget, { log: () => {}, now: () => 0 });
+};
+
+describe("a command under a permit", () => {
+  test("the exit of the command is the exit of the wrapper, the sampler reads the group of the command, and the peak goes to onPeak", async () => {
+    await serve();
+    const peaks: Footprint[] = [];
+    const feet = [undefined, { ram: 12, cpu: 3 }, { ram: 40, cpu: 1 }, { ram: 30, cpu: 9 }];
+    const code = await runWithPermit(["sh", "-c", "sleep 0.15; exit 3"], { socket, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) }, { sampleMs: 20, ps: () => feet.shift() });
+    expect([code, peaks]).toEqual([3, [{ ram: 40, cpu: 9 }]]);
+    expect((await permitStatus(socket)).holders).toEqual([]);
+  });
+
+  test("a command that ends before a sample records no footprint", async () => {
+    await serve();
+    const peaks: Footprint[] = [];
+    const code = await runWithPermit(["sh", "-c", "exit 0"], { socket, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) }, { sampleMs: 60_000, ps: () => ({ ram: 99, cpu: 99 }) });
+    expect([code, peaks]).toEqual([0, [{ ram: 0, cpu: 0 }]]);
+  });
+
+  test("sampleGroup sums the RSS and the CPU of each process of a group, from the real ps", async () => {
+    const pgid = Number(run("ps", ["-o", "pgid=", "-p", String(process.pid)]).out);
+    expect(sampleGroup(pgid)?.ram).toBeGreaterThan(0);
+    expect(sampleGroup(-1)).toBeUndefined();
+    await serve();
+    let peak: Footprint | undefined;
+    const code = await runWithPermit([process.execPath, "-e", 'const b = Buffer.alloc(96 << 20); b.fill(1); await Bun.sleep(700)'], { socket, who: "api:bun -e", foot: { ram: 400, cpu: 100 }, onPeak: (foot) => (peak = foot) }, { sampleMs: 150, ps: sampleGroup });
+    expect(code).toBe(0);
+    expect(peak?.ram).toBeGreaterThanOrEqual(48);
+    expect(peak?.cpu).toBeGreaterThanOrEqual(0);
+  });
+
+  test("a peak that can never fit is refused with exit 2, and the command does not run", async () => {
+    await serve({ ram: 5, cpu: 5 });
+    const marker = join(paths.home, "ran");
+    const code = await runWithPermit(["sh", "-c", `touch ${marker}`], { socket, who: "api:sh", foot: { ram: 6, cpu: 1 }, onPeak: () => {} });
+    expect([code, existsSync(marker)]).toEqual([2, false]);
+    expect((await permitStatus(socket)).holders).toEqual([]);
+  });
+
+  test("a command that a signal ends exits with 128 and the signal, and the permit is free again", async () => {
+    await serve();
+    const code = await runWithPermit(["sh", "-c", "kill -TERM $$"], { socket, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: () => {} });
+    expect(code).toBe(143);
+    expect((await permitStatus(socket)).holders).toEqual([]);
+  });
+
+  test("a command that does not exist fails the run, and the permit is free again", async () => {
+    await serve();
+    await expect(runWithPermit(["no-such-command-bell-labs"], { socket, who: "api:no-such", foot: { ram: 10, cpu: 1 }, onPeak: () => {} })).rejects.toThrow("no-such-command-bell-labs");
+    expect((await permitStatus(socket)).holders).toEqual([]);
+  });
+});
+
+describe("the CLI", () => {
+  const cli = (...args: string[]) => spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, ...args], { encoding: "utf8", cwd: paths.home });
+
+  test("permit records the peak of the command under the key of the repo, status shows it, and a missing server is started then stopped", async () => {
+    const run = cli("permit", "--repo", "api", "--", "sh", "-c", 'echo out; echo err >&2; exit 0');
+    expect([run.status, run.stdout, run.stderr]).toEqual([0, "out\n", "err\n"]);
+    const history = readFootprints(join(paths.machine, "footprints.json"));
+    expect(Object.keys(history)).toEqual(["api:sh"]);
+    expect(history["api:sh"][0].ram).toBeGreaterThanOrEqual(0);
+    const status = cli("permit", "status");
+    expect(status.status).toBe(0);
+    expect(status.stdout).toContain("Budget: ");
+    expect(await permitAlive(socket)).toBe(true);
+    cli("permit", "stop");
+    for (let i = 0; i < 100 && (await permitAlive(socket)); i++) await Bun.sleep(20);
+    expect(await permitAlive(socket)).toBe(false);
+    expect(existsSync(join(paths.machine, "permits.sock.log"))).toBe(true);
+    expect(readFileSync(join(paths.machine, "permits.sock.log"), "utf8")).toContain("serving");
+  });
+
+  test("permit with no command is a usage error, and permit status with no server fails with a clear reason", () => {
+    const none = cli("permit");
+    expect(none.status).toBe(1);
+    expect(none.stderr).toContain("permit takes -- <command>");
+    const status = cli("permit", "status", "--machine", join(paths.home, "empty-machine"));
+    expect(status.status).toBe(1);
+    expect(status.stderr).toContain("ENOENT");
+  });
+
+  test("permit-server serves in the foreground until SIGTERM, then removes its socket", async () => {
+    const child = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit-server"], { encoding: "utf8", timeout: 1500, killSignal: "SIGTERM" });
+    expect(child.error?.code).toBe("ETIMEDOUT");
+    expect(child.stdout).toContain(`The permit server serves ${socket}.`);
+    expect(existsSync(socket)).toBe(false);
+  });
+});

@@ -1,0 +1,140 @@
+import { existsSync, rmSync } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
+import { fits, fmt, HUNGRY_AFTER_MS, isFootprint, Ledger, type Footprint, permitAlive, PermitQueue, type PermitStatus } from "./permits.ts";
+
+export type PermitServerOpts = { log: (line: string) => void; now: () => number };
+export const DEFAULT_PERMIT_SERVER_OPTS: PermitServerOpts = { log: (line) => process.stderr.write(`${line}\n`), now: () => Date.now() };
+
+export type PermitServer = { close: () => Promise<void> };
+
+type Client = { socket: Socket };
+type Held = { id: number; who: string; foot: Footprint };
+
+const line = (message: unknown): string => `${JSON.stringify(message)}\n`;
+
+/**
+ * Serves the permits of one machine on a Unix socket. Each line is a JSON message: `take` with a `who`
+ * and a `foot`, `release`, `status`, or `stop`. A connection takes at most one permit and holds it until
+ * it ends: the FIN of the client is the release, thus a crashed agent gives its permit back. One process
+ * serves each connection, thus each step sees the book after the step before it.
+ */
+export const servePermits = async (path: string, budget: Footprint, opts: PermitServerOpts = DEFAULT_PERMIT_SERVER_OPTS): Promise<PermitServer> => {
+  const ledger = new Ledger(budget);
+  const queue = new PermitQueue<Client>();
+  const held = new Map<Socket, Held>();
+  const sockets = new Set<Socket>();
+  const log = (event: string, who: string, foot: Footprint) => opts.log(`${new Date(opts.now()).toISOString()} ${event} ${who} ${fmt(foot)}`);
+
+  const status = (): PermitStatus => {
+    const now = opts.now();
+    const head = queue.head;
+    return {
+      op: "status",
+      budget,
+      held: ledger.held,
+      free: ledger.free,
+      holders: ledger.holders(),
+      queue: queue.items().map((w) => ({ who: w.who, foot: w.foot, waitedMs: now - w.arrived, hungry: w === head && now - w.arrived >= HUNGRY_AFTER_MS })),
+    };
+  };
+
+  const admit = (): void => {
+    for (const w of queue.drain(opts.now(), ledger, HUNGRY_AFTER_MS)) {
+      held.set(w.value.socket, { id: w.permit, who: w.who, foot: w.foot });
+      w.value.socket.write(line({ op: "ok", id: w.permit }));
+      log("ok", w.who, w.foot);
+    }
+  };
+
+  const drop = (socket: Socket) => {
+    sockets.delete(socket);
+    const permit = held.get(socket);
+    if (permit) {
+      ledger.release(permit.id);
+      held.delete(socket);
+      log("release", permit.who, permit.foot);
+    }
+    queue.remove((w) => w.value.socket === socket);
+    admit();
+  };
+
+  const onLine = (socket: Socket, text: string) => {
+    const fail = (reason: string) => socket.end(line({ op: "error", reason }));
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return fail("not a JSON line");
+    }
+    // Each field is read and checked below, thus a line of another shape ends with an error.
+    const message = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+    switch (message.op) {
+      case "take": {
+        if (typeof message.who !== "string" || !isFootprint(message.foot)) return fail("take gives a who and a foot { ram, cpu }");
+        const foot = { ram: message.foot.ram, cpu: message.foot.cpu };
+        if (!fits(foot, budget)) {
+          log("refused", message.who, foot);
+          return socket.end(line({ op: "refused", reason: `${message.who} needs ${fmt(foot)} but the budget is ${fmt(budget)}. Lower the parallelism of the command.` }));
+        }
+        if (held.has(socket) || queue.items().some((w) => w.value.socket === socket)) return fail("a connection takes one permit");
+        queue.push({ who: message.who, foot, arrived: opts.now(), value: { socket } });
+        admit();
+        if (held.has(socket)) return;
+        log("wait", message.who, foot);
+        return void socket.write(line({ op: "wait" }));
+      }
+      case "release":
+        drop(socket);
+        return socket.end(line({ op: "released" }));
+      case "status":
+        return socket.end(line(status()));
+      case "stop":
+        opts.log(`${new Date(opts.now()).toISOString()} stop ${path}`);
+        return socket.end(line({ op: "stopped" }), () => void close());
+      default:
+        return fail(`no op ${String(message.op)}`);
+    }
+  };
+
+  const server: Server = createServer((socket) => {
+    sockets.add(socket);
+    socket.setEncoding("utf8");
+    let buffer = "";
+    socket.on("data", (text) => {
+      buffer += text;
+      for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
+        onLine(socket, buffer.slice(0, at));
+        buffer = buffer.slice(at + 1);
+      }
+    });
+    socket.on("error", () => drop(socket));
+    // The FIN of the client is the release. The writable side stays open until it is ended here, and `close` waits for both sides.
+    socket.on("end", () => {
+      socket.end();
+      drop(socket);
+    });
+    socket.on("close", () => drop(socket));
+  });
+
+  if (existsSync(path)) {
+    if (await permitAlive(path)) throw new Error(`a permit server already serves ${path}`);
+    rmSync(path);
+  }
+  await new Promise<void>((ok, fail) => {
+    server.once("error", fail);
+    server.listen(path, () => {
+      server.off("error", fail);
+      ok();
+    });
+  });
+  const close = () =>
+    new Promise<void>((ok) => {
+      for (const socket of sockets) socket.destroy();
+      server.close(() => {
+        rmSync(path, { force: true });
+        ok();
+      });
+    });
+  opts.log(`${new Date(opts.now()).toISOString()} serving ${path}, budget ${fmt(budget)}`);
+  return { close };
+};

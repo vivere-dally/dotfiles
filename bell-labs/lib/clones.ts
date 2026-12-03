@@ -252,13 +252,13 @@ const prepare = (paths: Paths, clone: Clone, opts: CloneOpts): { slot: number; b
 const LEASE_ATTEMPTS = 3;
 
 /** A clone for a lane: a free clone, a clone with leftover work (`dirty`), or none (make one). */
-export type Pick = { clone?: Clone; dirty: boolean; skipped: string[] };
+export type ClonePick = { clone?: Clone; dirty: boolean; skipped: string[] };
 
 /**
  * Picks a clone without the lock of the registry. `whyNotFree` fetches, and a fetch can
  * take longer than the lock waits, thus the fetch must not hold the lock.
  */
-export const pickClone = (paths: Paths, repo: string, lane: string): Pick => {
+export const pickClone = (paths: Paths, repo: string, lane: string): ClonePick => {
   const clones = readJson<CloneRegistry>(registryFile(paths), { clones: [] }).clones;
   const held = clones.find((c) => c.lease?.lane === lane);
   if (held) throw new Error(`lane ${lane} already holds ${held.name}`);
@@ -277,7 +277,7 @@ export const pickClone = (paths: Paths, repo: string, lane: string): Pick => {
  * Writes the lease of a pick under the lock. It gives `undefined` when another process
  * leased the picked clone after the pick, so that the caller picks again.
  */
-export const leaseClone = (paths: Paths, repo: string, lane: string, pick: Pick): Clone | undefined => {
+export const leaseClone = (paths: Paths, repo: string, lane: string, pick: ClonePick): Clone | undefined => {
   let leased: Clone | undefined;
   update<CloneRegistry>(registryFile(paths), { clones: [] }, (reg) => {
     const held = reg.clones.find((c) => c.lease?.lane === lane);
@@ -306,7 +306,7 @@ export const acquire = (paths: Paths, repo: string, lane: string, opts: CloneOpt
   const origin = git(base, "remote", "get-url", "origin");
   if (!origin.ok) throw new Error(`${base} is not a clone with an origin remote: ${origin.err}`);
 
-  let pick: Pick | undefined;
+  let pick: ClonePick | undefined;
   let clone: Clone | undefined;
   for (let attempt = 0; attempt < LEASE_ATTEMPTS && !clone; attempt++) {
     pick = pickClone(paths, repo, lane);

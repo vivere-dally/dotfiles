@@ -431,7 +431,7 @@ describe("spawn on a profile", () => {
     expect(hooked.exitCode).toBe(0);
     expect(hooked.stdout.toString().trim()).toBe("");
     expect(existsSync(join(dijkstraHome, ".bell-labs", "harness"))).toBe(false);
-  });
+  }, 20_000); // Each CLI start is a Bun process, and a loaded machine makes them slow.
 
   test("bell-labs start gives the start text to a Linus whose environment names its role", () => {
     const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");

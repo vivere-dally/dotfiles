@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensurePermitServer, permitAlive, permitStatus, permitStop, PermitClient, readFootprints, type Footprint } from "../lib/permits.ts";
+import { ensurePermitServer, permitAlive, permitStatus, permitStop, PermitClient, readFootprints, spawnPermitServer, type Footprint } from "../lib/permits.ts";
 import { runWithPermit, sampleGroup } from "../lib/permit-run.ts";
 import { servePermits, type PermitServer } from "../lib/permit-server.ts";
 import { init, pathsFor, run, writeJson, type Paths } from "../lib/state.ts";
@@ -13,6 +13,8 @@ const CLI = join(import.meta.dir, "..", "bin", "bell-labs.ts");
 let paths: Paths;
 let socket: string;
 let server: PermitServer | undefined;
+let serverPid: number | undefined;
+const clients: PermitClient[] = [];
 
 beforeEach(() => {
   const root = mkdtempSync(join(tmpdir(), "bell-labs-permit-run-"));
@@ -24,21 +26,38 @@ beforeEach(() => {
 afterEach(async () => {
   await server?.close();
   server = undefined;
-  if (await permitAlive(socket)) await permitStop(socket);
+  for (const client of clients.splice(0)) client.close();
+  if (await permitAlive(socket)) {
+    try {
+      await permitStop(socket);
+    } catch {
+      // The server ended between the two calls.
+    }
+  }
+  for (let i = 0; i < 50 && serverPid !== undefined && (await permitAlive(socket)); i++) await Bun.sleep(20);
+  if (serverPid !== undefined && (await permitAlive(socket))) process.kill(serverPid, "SIGTERM");
+  serverPid = undefined;
 });
 
 const serve = async (budget = { ram: 1000, cpu: 1000 }) => {
   server = await servePermits(socket, budget, { log: () => {}, now: () => 0 });
 };
 /** A server in another process, as a lane has it. The CLI runs with spawnSync, which blocks this process. */
-const serveApart = () => ensurePermitServer(socket);
+const serveApart = () => ensurePermitServer(socket, (path) => {
+  serverPid = spawnPermitServer(path);
+});
+const open = async (): Promise<PermitClient> => {
+  const client = await PermitClient.open(socket);
+  clients.push(client);
+  return client;
+};
 
 describe("a command under a permit", () => {
   test("the exit of the command is the exit of the wrapper, the sampler reads the group of the command, and the peak goes to onPeak", async () => {
     await serve();
     const peaks: Footprint[] = [];
     const feet = [undefined, { ram: 12, cpu: 3 }, { ram: 40, cpu: 1 }, { ram: 30, cpu: 9 }];
-    const code = await runWithPermit(["sh", "-c", "sleep 0.15; exit 3"], { socket, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) }, { sampleMs: 20, ps: () => feet.shift() });
+    const code = await runWithPermit(["sh", "-c", "sleep 0.15; exit 3"], { socket, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) }, { sampleMs: 20, firstSampleMs: 20, ps: () => feet.shift() });
     expect([code, peaks]).toEqual([3, [{ ram: 40, cpu: 9 }]]);
     expect((await permitStatus(socket)).holders).toEqual([]);
   });
@@ -46,8 +65,15 @@ describe("a command under a permit", () => {
   test("a command that ends before its first sample records no footprint, so it keeps the default reservation", async () => {
     await serve();
     const peaks: Footprint[] = [];
-    const code = await runWithPermit(["sh", "-c", "exit 0"], { socket, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) }, { sampleMs: 60_000, ps: () => ({ ram: 99, cpu: 99 }) });
+    const code = await runWithPermit(["sh", "-c", "exit 0"], { socket, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) }, { sampleMs: 60_000, firstSampleMs: 60_000, ps: () => ({ ram: 99, cpu: 99 }) });
     expect([code, peaks]).toEqual([0, []]);
+  });
+
+  test("the first sample comes at its own delay", async () => {
+    await serve();
+    const peaks: Footprint[] = [];
+    const code = await runWithPermit(["sh", "-c", "sleep 0.12"], { socket, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) }, { sampleMs: 60_000, firstSampleMs: 20, ps: () => ({ ram: 7, cpu: 2 }) });
+    expect([code, peaks]).toEqual([0, [{ ram: 7, cpu: 2 }]]);
   });
 
   test("sampleGroup sums the RSS and the CPU of each process of a group, from the real ps, also under a locale with a decimal comma", async () => {
@@ -64,19 +90,10 @@ describe("a command under a permit", () => {
     expect(sampleGroup(-1)).toBeUndefined();
     await serve();
     let peak: Footprint | undefined;
-    const code = await runWithPermit([process.execPath, "-e", "const b = Buffer.alloc(96 << 20); b.fill(1); await Bun.sleep(700)"], { socket, who: "api:bun -e", foot: { ram: 400, cpu: 100 }, onPeak: (foot) => (peak = foot) }, { sampleMs: 150, ps: sampleGroup });
+    const code = await runWithPermit([process.execPath, "-e", "const b = Buffer.alloc(96 << 20); b.fill(1); await Bun.sleep(700)"], { socket, who: "api:bun -e", foot: { ram: 400, cpu: 100 }, onPeak: (foot) => (peak = foot) }, { sampleMs: 150, firstSampleMs: 150, ps: sampleGroup });
     expect(code).toBe(0);
     expect(peak?.ram).toBeGreaterThanOrEqual(48);
     expect(peak?.cpu).toBeGreaterThanOrEqual(0);
-  });
-
-  test("a peak that the server refuses exits with 2, and the command does not run", async () => {
-    await serve({ ram: 5, cpu: 5 });
-    const marker = join(paths.home, "ran");
-    const peaks: Footprint[] = [];
-    const code = await runWithPermit(["sh", "-c", `touch ${marker}`], { socket, who: "api:sh", foot: { ram: 6, cpu: 1 }, onPeak: (peak) => peaks.push(peak) });
-    expect([code, existsSync(marker), peaks]).toEqual([2, false, []]);
-    expect((await permitStatus(socket)).holders).toEqual([]);
   });
 
   test("an answer other than ok ends the run before the command starts, with the reason of the server", async () => {
@@ -128,10 +145,11 @@ describe("the CLI", () => {
     expect(log).toContain("serving");
   });
 
-  test("a recorded peak above the budget reserves the budget, so the command runs alone instead of a refusal", async () => {
+  test("a history above the budget of a running server reserves that budget, also after a change of permits.json", async () => {
     writeJson(join(paths.machine, "permits.json"), { budget: { ram: 100, cpu: 100 } });
-    writeJson(join(paths.machine, "footprints.json"), { "api:sh": [{ ram: 5000, cpu: 5000 }] });
     await serveApart();
+    writeJson(join(paths.machine, "permits.json"), { budget: { ram: 1000, cpu: 800 } });
+    writeJson(join(paths.machine, "footprints.json"), { "api:sh": [{ ram: 5000, cpu: 5000 }] });
     const marker = join(paths.home, "ran");
     const run = cli("permit", "--repo", "api", "--", "sh", "-c", `sleep 0.2; touch ${marker}; exit 0`);
     expect([run.status, run.stderr]).toEqual([0, ""]);
@@ -144,7 +162,7 @@ describe("the CLI", () => {
 
   test("permit stop shows the table and exits with 1 while a permit is held", async () => {
     await serveApart();
-    const holder = await PermitClient.open(socket);
+    const holder = await open();
     expect((await holder.take("api-265 api:go test", { ram: 30, cpu: 30 })).op).toBe("ok");
     const refused = cli("permit", "stop");
     expect(refused.status).toBe(1);

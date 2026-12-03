@@ -162,6 +162,20 @@ describe("the footprint history", () => {
     expect(withinBudget({ ram: 10, cpu: 20 }, { ram: 1000, cpu: 960 })).toEqual({ ram: 10, cpu: 20 });
   });
 
+  test("the file keeps the most recent keys, because a filtered run has a key of its own", () => {
+    const file = join(machine, "footprints.json");
+    for (let i = 0; i < 64; i++) recordFootprint(file, `api:vitest run suite-${i}`, f(10));
+    recordFootprint(file, "api:vitest run suite-0", f(20));
+    recordFootprint(file, "api:vitest run suite-64", f(10));
+    const history = readFootprints(file);
+    const keys = Object.keys(history);
+    expect(keys).toHaveLength(64);
+    expect(keys).toContain("api:vitest run suite-0");
+    expect(keys).not.toContain("api:vitest run suite-1");
+    expect(keys[keys.length - 1]).toBe("api:vitest run suite-64");
+    expect(history["api:vitest run suite-0"]).toEqual([f(10), f(20)]);
+  });
+
   test("a command with no runs reserves the default, then the maximum of its last runs, and the runs are bounded", () => {
     const file = join(machine, "footprints.json");
     expect(predictFootprint(readFootprints(file), "api:go test", f(20, 100))).toEqual(f(20, 100));

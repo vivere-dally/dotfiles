@@ -65,12 +65,13 @@ describe("the permit server", () => {
     await until(async () => (await permitStatus(socket)).holders.length === 0);
   });
 
-  test("a peak that can never fit is refused with the reason, and the connection ends", async () => {
-    await serve();
-    const { client, answer } = await open("api:go test", f(200, 20));
-    expect(answer).toEqual({ op: "refused", reason: "api:go test needs 200 MiB, 20% of a core but the budget is 100 MiB, 100% of a core" });
-    await expect(client.lines.next()).rejects.toThrow("the permit server closed the connection");
-    expect((await permitStatus(socket)).queue).toEqual([]);
+  test("a foot above the budget is capped to the budget, so a history that predates a change of permits.json is not refused", async () => {
+    await serve({ ram: 100, cpu: 1000 });
+    const { client, answer } = await open("api:go test", f(200, 2000));
+    expect(answer).toEqual({ op: "ok", id: 1 });
+    expect((await permitStatus(socket)).held).toEqual(f(100, 1000));
+    client.close();
+    await until(async () => (await permitStatus(socket)).holders.length === 0);
   });
 
   test("a run that fits goes past a larger head, unless the head is hungry", async () => {

@@ -136,10 +136,17 @@ export const footprintFile = (paths: Paths): string => join(paths.machine, "foot
 
 export const readFootprints = (file: string): FootprintHistory => readJson<FootprintHistory>(file, {});
 
+/** The file keeps this many keys, the most recent ones: a filtered run (`vitest run ledger`) has a key of its own, and filters have no end. */
+const REMEMBERED_KEYS = 64;
+
 export const recordFootprint = (file: string, key: string, foot: Footprint): FootprintHistory => {
   if (!isFootprint(foot)) throw new Error(`the peak of ${key} is not a footprint: ${JSON.stringify(foot)}`);
   return update<FootprintHistory>(file, {}, (history) => {
-    history[key] = [...(history[key] ?? []), foot].slice(-REMEMBERED_RUNS);
+    // A key that is set again moves to the end, thus the first keys are the ones that no run used for the longest time.
+    const runs = history[key];
+    delete history[key];
+    history[key] = [...(runs ?? []), foot].slice(-REMEMBERED_RUNS);
+    for (const stale of Object.keys(history).slice(0, -REMEMBERED_KEYS)) delete history[stale];
   });
 };
 
@@ -171,10 +178,8 @@ export const repoFor = (paths: Paths, cwd: string): string => {
   return basename(top.ok ? top.out : cwd);
 };
 
-export type PermitAnswer = { op: "ok"; id: number } | { op: "refused"; reason: string };
-
-/** The server ends a request that it cannot serve with an error and a reason. */
-export type PermitReply = PermitAnswer | { op: "error"; reason: string };
+/** The answer of the server to a request: a permit, or an error with a reason. */
+export type PermitReply = { op: "ok"; id: number } | { op: "error"; reason: string };
 
 export type PermitStatus = {
   op: "status";
@@ -256,7 +261,7 @@ export class PermitClient {
     return (await this.lines.next()) as PermitReply | { op: "wait" };
   }
 
-  /** The answer of a request that waits: `ok`, `refused`, or `error`. */
+  /** The answer of a request that waits: `ok` or `error`. */
   granted(): Promise<PermitReply> {
     // The same server writes these lines as the ones of `take` (permit-server.ts).
     return this.lines.next() as Promise<PermitReply>;
@@ -311,13 +316,20 @@ export const ensurePermitServer = async (path: string, start: (path: string) => 
 
 const CLI = join(import.meta.dir, "..", "bin", "bell-labs.ts");
 
-/** The server is a detached process, thus it outlives the lane that started it, and the next lane finds it. Its log starts again with each server, so it cannot grow without end. */
-export const spawnPermitServer = (path: string): void => {
-  const log = openSync(`${path}.log`, "w");
+export const permitLogPath = (path: string): string => `${path}.log`;
+
+/**
+ * The server is a detached process, thus it outlives the lane that started it, and the next lane finds it.
+ * The log is appended here, and the server truncates it once it holds the socket (permit-server.ts),
+ * so a second server that loses the socket leaves the log of the first. Gives the pid of the server.
+ */
+export const spawnPermitServer = (path: string): number | undefined => {
+  const log = openSync(permitLogPath(path), "a");
   const child = spawn(process.execPath, [CLI, "permit-server", "--machine", dirname(path)], { detached: true, stdio: ["ignore", log, log] });
   child.on("error", (error) => console.error(`the permit server did not start: ${error.message}`));
   child.unref();
   closeSync(log);
+  return child.pid;
 };
 
 export const statusMarkdown = (status: PermitStatus): string =>

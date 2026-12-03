@@ -12,7 +12,7 @@ import { checkFindings, reviewTheo } from "../lib/review.ts";
 import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { budgetFor, defaultFootprint, ensurePermitServer, footprintFile, permitKey, permitStatus, permitStop, predictFootprint, readFootprints, recordFootprint, repoFor, statusMarkdown, withinBudget } from "../lib/permits.ts";
+import { budgetFor, defaultFootprint, ensurePermitServer, footprintFile, permitKey, permitStatus, permitStop, predictFootprint, readFootprints, recordFootprint, repoFor, statusMarkdown } from "../lib/permits.ts";
 import { runWithPermit } from "../lib/permit-run.ts";
 import { servePermits } from "../lib/permit-server.ts";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
@@ -268,7 +268,7 @@ const permitCommand = async (paths: Paths, socket: string, argv: string[], repo:
   const key = permitKey(repo, argv);
   const history = footprintFile(paths);
   const budget = budgetFor(paths.machine);
-  const foot = withinBudget(predictFootprint(readFootprints(history), key, defaultFootprint(budget)), budget);
+  const foot = predictFootprint(readFootprints(history), key, defaultFootprint(budget));
   const lane = process.env.BELL_LABS_ID;
   const code = await runWithPermit(argv, { socket, who: `${lane ? `${lane} ` : ""}${key}`, foot, onPeak: (peak) => recordFootprint(history, key, peak) });
   if (code !== 0) process.exitCode = code;

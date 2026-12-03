@@ -1,6 +1,6 @@
-import { existsSync, rmSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
-import { fits, fmt, HUNGRY_AFTER_MS, isFootprint, Ledger, type Footprint, permitAlive, PermitQueue, type PermitStatus } from "./permits.ts";
+import { fmt, HUNGRY_AFTER_MS, isFootprint, Ledger, type Footprint, permitAlive, permitLogPath, PermitQueue, type PermitStatus, withinBudget } from "./permits.ts";
 
 export type PermitServerOpts = { log: (line: string) => void; now: () => number };
 export const DEFAULT_PERMIT_SERVER_OPTS: PermitServerOpts = { log: (line) => process.stderr.write(`${line}\n`), now: () => Date.now() };
@@ -14,9 +14,10 @@ const line = (message: unknown): string => `${JSON.stringify(message)}\n`;
 
 /**
  * Serves the permits of one machine on a Unix socket. Each line is a JSON message: `take` with a `who`
- * and a `foot`, `release`, `status`, or `stop`. A connection takes at most one permit and holds it until
- * it ends: the FIN of the client is the release, thus a crashed agent gives its permit back. One process
- * serves each connection, thus each step sees the book after the step before it.
+ * and a `foot`, `release`, `status`, or `stop`. Each reservation is at most the budget. A connection
+ * takes at most one permit and holds it until it ends: the FIN of the client is the release, thus a
+ * crashed agent gives its permit back. One process serves each connection, thus each step sees the
+ * book after the step before it. The log of the server starts again each time a server takes the socket.
  */
 export const servePermits = async (path: string, budget: Footprint, opts: PermitServerOpts = DEFAULT_PERMIT_SERVER_OPTS): Promise<PermitServer> => {
   const ledger = new Ledger(budget);
@@ -71,11 +72,8 @@ export const servePermits = async (path: string, budget: Footprint, opts: Permit
     switch (message.op) {
       case "take": {
         if (typeof message.who !== "string" || !isFootprint(message.foot)) return fail("take gives a who and a foot { ram, cpu }");
-        const foot = { ram: message.foot.ram, cpu: message.foot.cpu };
-        if (!fits(foot, budget)) {
-          log("refused", message.who, foot);
-          return socket.end(line({ op: "refused", reason: `${message.who} needs ${fmt(foot)} but the budget is ${fmt(budget)}` }));
-        }
+        // The server owns the budget. A reservation above it, from a history that predates a change of permits.json, becomes the budget.
+        const foot = withinBudget({ ram: message.foot.ram, cpu: message.foot.cpu }, budget);
         if (held.has(socket) || queue.items().some((w) => w.value.socket === socket)) return fail("a connection takes one permit");
         queue.push({ who: message.who, foot, arrived: opts.now(), value: { socket } });
         admit();
@@ -132,6 +130,8 @@ export const servePermits = async (path: string, budget: Footprint, opts: Permit
       ok();
     });
   });
+  // The log starts here, with the server that holds the socket. A second server that lost the socket appends its error and ends.
+  closeSync(openSync(permitLogPath(path), "w"));
   const close = () =>
     new Promise<void>((ok) => {
       for (const socket of sockets) socket.destroy();

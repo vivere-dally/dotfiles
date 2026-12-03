@@ -79,7 +79,7 @@ export const servePermits = async (path: string, budget: Footprint, opts: Permit
         admit();
         if (held.has(socket)) return;
         log("wait", message.who, foot);
-        return void socket.write(line({ op: "wait" }));
+        return void socket.write(line({ op: "wait", foot }));
       }
       case "release":
         drop(socket);

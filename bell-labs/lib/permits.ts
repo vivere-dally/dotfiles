@@ -136,8 +136,12 @@ export const footprintFile = (paths: Paths): string => join(paths.machine, "foot
 
 export const readFootprints = (file: string): FootprintHistory => readJson<FootprintHistory>(file, {});
 
-/** The file keeps this many keys, the most recent ones: a filtered run (`vitest run ledger`) has a key of its own, and filters have no end. */
-const REMEMBERED_KEYS = 64;
+/**
+ * The file keeps this many keys, the most recent ones. A lane that filters by test name during test-driven
+ * work makes a key for each filter, and the full suite of a repo runs less often than its filters. A thousand
+ * keys are a few hundred KB, which keeps the full suite of each repo on the machine.
+ */
+export const REMEMBERED_KEYS = 1_000;
 
 export const recordFootprint = (file: string, key: string, foot: Footprint): FootprintHistory => {
   if (!isFootprint(foot)) throw new Error(`the peak of ${key} is not a footprint: ${JSON.stringify(foot)}`);
@@ -180,6 +184,9 @@ export const repoFor = (paths: Paths, cwd: string): string => {
 
 /** The answer of the server to a request: a permit, or an error with a reason. */
 export type PermitReply = { op: "ok"; id: number } | { op: "error"; reason: string };
+
+/** The request is in the queue, and the server reserves `foot` for it: at most the budget. */
+export type PermitWaiting = { op: "wait"; foot: Footprint };
 
 export type PermitStatus = {
   op: "status";
@@ -254,11 +261,11 @@ export class PermitClient {
     return new PermitClient(await connect(path));
   }
 
-  /** Sends the request. `wait` means that the request is in the queue, and `granted` gives the final answer. */
-  async take(who: string, foot: Footprint): Promise<PermitReply | { op: "wait" }> {
+  /** Sends the request. `wait` means that the request is in the queue, and `granted` gives the answer. */
+  async take(who: string, foot: Footprint): Promise<PermitReply | PermitWaiting> {
     this.socket.write(`${JSON.stringify({ op: "take", who, foot })}\n`);
-    // The permit server writes these lines (permit-server.ts), thus each is `wait`, `ok`, `refused`, or `error`.
-    return (await this.lines.next()) as PermitReply | { op: "wait" };
+    // The permit server writes these lines (permit-server.ts), thus each is `wait`, `ok`, or `error`.
+    return (await this.lines.next()) as PermitReply | PermitWaiting;
   }
 
   /** The answer of a request that waits: `ok` or `error`. */

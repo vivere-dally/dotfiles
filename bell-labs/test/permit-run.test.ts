@@ -107,6 +107,24 @@ describe("a command under a permit", () => {
     expect((await permitStatus(socket)).holders).toEqual([]);
   });
 
+  test("the wait line names the share that the server reserves, not the prediction", async () => {
+    await serve({ ram: 100, cpu: 100 });
+    const holder = await open();
+    expect((await holder.take("api-265 api:go test", { ram: 70, cpu: 70 })).op).toBe("ok");
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (line: string) => void lines.push(line);
+    try {
+      const running = runWithPermit(["sh", "-c", "exit 0"], { socket, who: "api:sh", foot: { ram: 5000, cpu: 5000 }, onPeak: () => {} });
+      for (let i = 0; i < 100 && lines.length === 0; i++) await Bun.sleep(20);
+      expect(lines).toEqual(["bell-labs permit: api:sh waits for 100 MiB, 100% of a core. bell-labs permit status shows the queue."]);
+      holder.close();
+      expect(await running).toBe(0);
+    } finally {
+      console.error = original;
+    }
+  });
+
   test("a command that a signal ends exits with 128 and the signal, and the permit is free again", async () => {
     await serve();
     const code = await runWithPermit(["sh", "-c", "kill -TERM $$"], { socket, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: () => {} });

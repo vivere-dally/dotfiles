@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { cpus, totalmem, tmpdir } from "node:os";
 import { join } from "node:path";
-import { budgetFor, BUDGET_SHARE, defaultFootprint, ensurePermitServer, type FootprintHistory, Ledger, machineBudget, permitAlive, permitKey, PermitQueue, predictFootprint, readFootprints, recordFootprint, repoFor, withinBudget } from "../lib/permits.ts";
+import { budgetFor, BUDGET_SHARE, defaultFootprint, ensurePermitServer, type FootprintHistory, Ledger, machineBudget, permitAlive, permitKey, PermitQueue, predictFootprint, readFootprints, recordFootprint, REMEMBERED_KEYS, repoFor, withinBudget } from "../lib/permits.ts";
 import { servePermits, type PermitServer } from "../lib/permit-server.ts";
 import { git, init, pathsFor, writeJson, type Paths } from "../lib/state.ts";
 
@@ -164,15 +164,15 @@ describe("the footprint history", () => {
 
   test("the file keeps the most recent keys, because a filtered run has a key of its own", () => {
     const file = join(machine, "footprints.json");
-    for (let i = 0; i < 64; i++) recordFootprint(file, `api:vitest run suite-${i}`, f(10));
+    for (let i = 0; i < REMEMBERED_KEYS; i++) recordFootprint(file, `api:vitest run suite-${i}`, f(10));
     recordFootprint(file, "api:vitest run suite-0", f(20));
-    recordFootprint(file, "api:vitest run suite-64", f(10));
+    recordFootprint(file, "api:vitest run suite-last", f(10));
     const history = readFootprints(file);
     const keys = Object.keys(history);
-    expect(keys).toHaveLength(64);
+    expect(keys).toHaveLength(REMEMBERED_KEYS);
     expect(keys).toContain("api:vitest run suite-0");
     expect(keys).not.toContain("api:vitest run suite-1");
-    expect(keys[keys.length - 1]).toBe("api:vitest run suite-64");
+    expect(keys[keys.length - 1]).toBe("api:vitest run suite-last");
     expect(history["api:vitest run suite-0"]).toEqual([f(10), f(20)]);
   });
 

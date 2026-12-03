@@ -29,10 +29,12 @@ export const DEFAULT_PERMIT_RUN_OPTS: PermitRunOpts = { sampleMs: 1_000, firstSa
  * samples the group while it runs, and gives the measured peak to `onPeak` when at least one sample
  * came. A run that ends before its first sample keeps the default reservation. Each answer of the
  * server other than `ok` ends the run before the command starts.
- */export const runWithPermit = async (argv: string[], permit: PermitRun, opts: PermitRunOpts = DEFAULT_PERMIT_RUN_OPTS): Promise<number> => {
+ */
+export const runWithPermit = async (argv: string[], permit: PermitRun, opts: PermitRunOpts = DEFAULT_PERMIT_RUN_OPTS): Promise<number> => {
   const client = await PermitClient.open(permit.socket);
   const first = await client.take(permit.who, permit.foot);
-  if (first.op === "wait") console.error(`bell-labs permit: ${permit.who} waits for ${fmt(permit.foot)}. bell-labs permit status shows the queue.`);
+  // The line names the share that the server reserves, which is at most its budget, not the prediction.
+  if (first.op === "wait") console.error(`bell-labs permit: ${permit.who} waits for ${fmt(first.foot)}. bell-labs permit status shows the queue.`);
   const reply: PermitReply = first.op === "wait" ? await client.granted() : first;
   if (reply.op !== "ok") {
     client.close();

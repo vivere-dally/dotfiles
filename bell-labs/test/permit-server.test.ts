@@ -53,7 +53,7 @@ describe("the permit server", () => {
     const a = await open("a", f(70));
     expect(a.answer.op).toBe("ok");
     const b = await open("b", f(50));
-    expect(b.answer).toEqual({ op: "wait" });
+    expect(b.answer).toEqual({ op: "wait", foot: f(50) });
     const waiting = await permitStatus(socket);
     expect(waiting.queue).toEqual([{ who: "b", foot: f(50), waitedMs: 0, hungry: false }]);
     now += 5_000;
@@ -71,6 +71,14 @@ describe("the permit server", () => {
     expect(answer).toEqual({ op: "ok", id: 1 });
     expect((await permitStatus(socket)).held).toEqual(f(100, 1000));
     client.close();
+    await until(async () => (await permitStatus(socket)).holders.length === 0);
+    const holder = await open("holder", f(70, 700));
+    expect(holder.answer.op).toBe("ok");
+    const waiting = await open("api:go test", f(200, 2000));
+    expect(waiting.answer).toEqual({ op: "wait", foot: f(100, 1000) });
+    holder.client.close();
+    expect(await waiting.client.lines.next()).toEqual({ op: "ok", id: 3 });
+    waiting.client.close();
     await until(async () => (await permitStatus(socket)).holders.length === 0);
   });
 

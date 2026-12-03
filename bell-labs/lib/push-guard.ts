@@ -22,7 +22,9 @@ const none = (reason: string): PushJudgment => ({ reason });
  * command.
  */
 export const judgePush = (command: string, cwd: string): PushJudgment => {
-  const words = command.trim().split(/\s+/);
+  let words = command.trim().split(/\s+/);
+  // `bell-labs permit -- ` runs a command under a test permit. The guard looks through the wrapper, else a force-push in it passes the hook and the Pi extension.
+  if (words[0] === "bell-labs" && words[1] === "permit" && words[2] === "--") words = words.slice(3);
   if (!words.every((w) => PLAIN_WORD.test(w))) return none("not one plain command");
   if (words[0] !== "git") return none("not git");
   let dir = cwd;

@@ -25,6 +25,10 @@
       "Bash(bell-labs panel *)",
       "Bash(bell-labs peek)",
       "Bash(bell-labs peek *)",
+      "Bash(bell-labs permit status)",
+      "Bash(bell-labs permit status *)",
+      "Bash(bell-labs permit stop)",
+      "Bash(bell-labs permit stop *)",
       "Bash(bell-labs resume)",
       "Bash(bell-labs resume *)",
       "Bash(bell-labs review theo)",
@@ -65,6 +69,16 @@
           {
             "type": "command",
             "if": "Bash(git *)",
+            "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/bell-labs.ts\" guard-push"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(bell-labs permit -- git *)",
             "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/bell-labs.ts\" guard-push"
           }
         ]

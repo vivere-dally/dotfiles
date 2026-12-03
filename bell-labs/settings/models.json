@@ -1,0 +1,28 @@
+{
+  "default": { "claude": "claude", "pi": "glm" },
+  "profiles": {
+    "claude": {
+      "harness": "claude",
+      "rungs": [
+        { "ken": "sonnet:high", "review": "opus:medium" },
+        { "ken": "sonnet:xhigh", "review": "opus:high" },
+        { "ken": "opus:medium", "review": "opus:xhigh" },
+        { "ken": "opus:high", "review": "opus:xhigh" },
+        { "ken": "opus:xhigh", "review": "fable:high" }
+      ],
+      "difficulty": { "easy": 0, "medium": 2, "hard": 3, "extreme": 4 },
+      "dijkstra": "sonnet:high"
+    },
+    "glm": {
+      "harness": "pi",
+      "rungs": [
+        { "ken": "zai/glm-5.3-flash:high", "review": "zai/glm-5.4:high" },
+        { "ken": "zai/glm-5.3-flash:max", "review": "zai/glm-5.4:high" },
+        { "ken": "zai/glm-5.4:high", "review": "zai/glm-5.4:max" },
+        { "ken": "zai/glm-5.4:max", "review": "zai/glm-5.4:max" }
+      ],
+      "difficulty": { "easy": 0, "medium": 2, "hard": 3, "extreme": 3 },
+      "dijkstra": "zai/glm-5.3-flash:high"
+    }
+  }
+}

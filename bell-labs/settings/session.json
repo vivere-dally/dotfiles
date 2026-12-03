@@ -19,6 +19,8 @@
       "Bash(bell-labs kill *)",
       "Bash(bell-labs land)",
       "Bash(bell-labs land *)",
+      "Bash(bell-labs models)",
+      "Bash(bell-labs models *)",
       "Bash(bell-labs panel)",
       "Bash(bell-labs panel *)",
       "Bash(bell-labs peek)",

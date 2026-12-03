@@ -37,7 +37,7 @@ const allowRules = (): string[] => (JSON.parse(readFileSync(SESSION_SETTINGS, "u
 
 describe("the protocol commands in Claude Code", () => {
   test("the documents name the commands that each role runs", () => {
-    expect(protocolCommands()).toEqual(expect.arrayContaining(["watch", "dijkstra-watch", "review theo", "verify", "land", "revert", "spawn", "findings check", "clone acquire"]));
+    expect(protocolCommands()).toEqual(expect.arrayContaining(["watch", "dijkstra-watch", "review theo", "verify", "land", "models", "revert", "spawn", "findings check", "clone acquire"]));
   });
 
   test("an allow rule of the session settings covers each command, with and without arguments, so auto mode does not ask its classifier", () => {

@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import registerBellLabs, { type BellLabsOpts, deniedBy, denyMatchers, detectSession, eventsMessage, passMessage, type Pi, UNCHANGED_RETRY_MS } from "../pi/bell-labs.ts";
 import { CLAUDE_AGENTS, PI_AGENTS, PI_FRONT_MATTER, piAgent } from "../lib/pi-agents.ts";
-import { HARNESSES, renderPrompt, ROLE_PROMPTS, SESSION_SETTINGS } from "../lib/sessions.ts";
+import { HARNESSES } from "../lib/rungs.ts";
+import { renderPrompt, ROLE_PROMPTS, SESSION_SETTINGS } from "../lib/sessions.ts";
 
 const RULES = (JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions: { deny: string[] } }).permissions.deny;
 

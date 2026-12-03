@@ -1,7 +1,7 @@
 ---
 name: viv-issue-rechecker
 description: Examines corrected review findings for the viv-handle-issue workflow.
-model: claude-haiku-5-5
+model: haiku
 effort: medium
 permissionMode: auto
 disallowedTools:

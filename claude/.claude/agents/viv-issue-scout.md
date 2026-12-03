@@ -1,7 +1,7 @@
 ---
 name: viv-issue-scout
 description: Maps the code that relates to an issue and recommends a size for the viv-handle-issue workflow.
-model: claude-haiku-5-5
+model: haiku
 effort: medium
 permissionMode: auto
 disallowedTools:

@@ -31,7 +31,8 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | `cards.md` | Linus | The open cards |
 | `REPOS.md`, `repos.json` | Linus | The facts of each repo, and its slot keys and deny rules |
 | `handover.md` | Linus | What the next Linus must know |
-| `clones.json`, `sessions.json`, `events/`, `halt` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. |
+| `models.json` | The user | The profiles of this instance (section "The rung"). When it exists, it replaces the shipped profiles whole. |
+| `clones.json`, `sessions.json`, `events/`, `halt`, `harness`, `outcomes.md` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. `start` writes the harness of Linus, and the teardown of a Ken adds a row to `outcomes.md`. |
 | `context/<id>` | The status line | The context use of each session, in percent. No command shows it, thus read the file. |
 
 `bell-labs help` lists the commands.
@@ -62,7 +63,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 - Issue: <URL>
 - Repo: <repo>, clone <clone> (slot <n>), default branch <branch>
 - Branch: <type>/<issue>-<slug>, base <origin/default branch, or the branch of the lane below in a stack>
-- Harness: <claude|pi>, model <model>, effort <level>, because <reason>
+- Profile: <name>, difficulty <easy|medium|hard|extreme>[, raised <n>], because <reason>
 ## Objective
 <what must be true at the end, in the words of the issue>
 ## Inputs
@@ -73,9 +74,21 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 <the properties that the proof must show>
 ```
 
+The `Profile` line keeps a lane on the profile that it started on. A respawn passes what the `Profile` line holds: `--profile <name> --difficulty <level> [--raise <n>]`.
+
 ## The report
 
-Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue).
+Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue). The Proof gives the count of review rounds on one line, because `bell-labs teardown` reads it for `outcomes.md`: `Review rounds: <n>, failed: <m>`.
+
+## The rung
+
+A profile is a ladder of rungs. A rung is a model and an effort, written `<model>:<effort>`. Each rung has a Ken rung and the rung of its reviewers. A profile also names its harness, the rung where each difficulty starts, and the rung of a Dijkstra.
+
+The shipped profiles are in `bell-labs/settings/models.json`. When `models.json` exists in the state folder, it replaces the shipped file whole for this instance. `bell-labs models [--profile <name>]` shows the ladder of a profile and the file that it came from.
+
+The profile of a spawn is `--profile`, else the default profile of the harness that `bell-labs start` recorded for Linus. The difficulty of a Ken selects its rung. `--raise <n>` starts `<n>` rungs higher. A spawn that goes past the top rung stops with a message, and Linus makes a card. A Dijkstra takes no difficulty: it runs on the Dijkstra rung of its profile.
+
+`spawn` writes the rung of the Ken and the rung of its reviewers into the section "Your rung" of the prompt of the Ken. `bell-labs sessions` shows the rung of each session. The teardown of a Ken adds a row to `outcomes.md`, one for each session of the lane. The last row of a lane holds its result.
 
 ## The findings ledger
 

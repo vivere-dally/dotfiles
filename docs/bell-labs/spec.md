@@ -45,7 +45,7 @@ Each Linus keeps one folder in the folder where it starts (for example `~/repos/
 
 | Path in `<parent>/.bell-labs/` | Content |
 | --- | --- |
-| `lanes/<lane>/brief.md` | Objective, inputs, limits, the API contract for a cross-repo feature, the model and its reason |
+| `lanes/<lane>/brief.md` | Objective, inputs, limits, the API contract for a cross-repo feature, the profile, the difficulty, and the reason |
 | `lanes/<lane>/status` | One line (section 4) |
 | `lanes/<lane>/report.md` | Progress, attempts, decisions, findings ledger, proof |
 | `dijkstra/<n>/lanes` | The lanes of each Dijkstra |
@@ -95,12 +95,12 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 2. For an idea, Linus drafts the issues, one for each repo. Linus shows the full list to the user as one card. Linus opens the issues only after the user approves.
 3. For a cross-repo feature, Linus writes the API contract into each brief and records `depends-on` in `PIPELINE.md`. The backend merges first.
 4. Before Linus starts two lanes in the same repo, the scout (`viv-issue-scout`) predicts the files of each issue. Issues that overlap run in sequence or as a PR stack. OpenSpec spec files do not count as overlap.
-5. Linus starts a lane only when the Claude usage limits and the test permits let it. Other work waits in `PIPELINE.md`.
+5. Linus starts a lane only when the test permits let it. Other work waits in `PIPELINE.md`.
 
 ### Start of a lane
 
 6. Linus takes a clone that no lane holds, or makes a new clone (section 8). Linus deletes the `tmp/` folder of the clone. Linus makes sure that the clone is clean and on a fresh `main`. Then Linus resets the slot database and installs the dependencies.
-7. Linus selects the model and the effort (section 13), writes the brief, and runs `bell-labs spawn ken <lane>`. The spawn counts only when the pane runs Claude. If Claude does not start, the window closes and the spawn returns the last output of the pane.
+7. Linus judges the difficulty of the lane (section 13), and writes it with the reason into the brief. Then Linus runs `bell-labs spawn ken <lane> --profile <name> --difficulty <level>`. The profile gives the harness, the model, and the effort. The spawn counts only when the pane runs Claude. If Claude does not start, the window closes and the spawn returns the last output of the pane.
 
 ### Ken
 
@@ -122,7 +122,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
     - `not ok`: the approach is wrong. The change needs a different design.
 
     Each reviewer prompt starts from the goal (find each defect). Its list of points is the minimum of the review, not its limit. Each finding has a severity and a confidence, and Ken sorts them.
-18. After 2 failed review rounds, Linus raises the model one step. After one more failed round, the open findings become a card.
+18. After 2 failed review rounds, Linus raises the lane one rung (`--raise 1`, section 13), and spawns it again. Past the top rung, or after one more failed round, the open findings become a card.
 19. Ken folds the review fixes into the commits that they fix (`git commit --fixup`, `git rebase --autosquash`), because merges are rebases and each commit lands on `main`. After the autosquash, the tree must be the same as the reviewed tree. If it is not, the difference gets a review.
 20. Ken does `opsx sync` and `opsx archive` as the last commit. Each repo ignores `openspec/changes/archive/`.
 21. CI is green again. Ken marks the PR ready, records the accepted findings of each reviewer in its report, and writes `waiting-verify:`.
@@ -276,7 +276,7 @@ Other rules:
 - The Dijkstra watcher runs `bell-labs verify` for each proof that a Ken writes. It runs it again after 15 minutes while a proof waits for an approval or a running check. A proof that holds goes to Linus with no pass of Dijkstra.
 - Else the Dijkstra watcher stops after the longest wait: 5 minutes while a lane works, 15 minutes while the lanes wait, and 30 minutes with no lane that works or waits. While Bell Labs is halted, it waits for the resume.
 - Scripts can type into the panes of Dijkstra and Ken (`bell-labs steer`, a bracketed paste and then Enter). tmux targets each window by its id (`@N`), because a window name is not unique.
-- The user starts Linus with plain `claude` in the home folder, best inside tmux, so that Linus keeps running when the terminal closes. `bell-labs init` writes `<home>/.claude/settings.json` one time: the Bell Labs environment, the status line, the deny rules, and a SessionStart hook. The hook runs `bell-labs start`: the state folder, the weekly cleanup of `tmp/`, and a text that Claude Code adds to the context of Linus (the prompt of Linus, the protocol, the handover, the open cards, the pending events, and the sessions). A plain `pi` in the home folder also starts Linus: the `bell-labs` Pi extension sees `.bell-labs/` and gives Linus the same start text in its system prompt. No role runs as a Claude Code agent (`--agent` or the `agent` setting), because an agent prompt replaces the system prompt of Claude Code. `spawn` writes the role prompt and the protocol into one file, and Claude Code adds it to its system prompt (`--append-system-prompt-file`). `spawn --harness pi` starts `pi` with the same file (`--append-system-prompt`) and `PI_GATE_MODE=unattended`, because nobody answers a confirmation in a Bell Labs pane. `PI_GATE_WRITE_ROOTS` gives the gate the state folder, because a Ken writes its status outside its clone. The brief names the harness of each lane. Each other key of that file stays. A session that starts in a clone reads the settings of that clone, thus it is not Linus. Dijkstra and the Kens run in the tmux session `bell-labs-<folder>`.
+- The user starts Linus with plain `claude` in the home folder, best inside tmux, so that Linus keeps running when the terminal closes. `bell-labs init` writes `<home>/.claude/settings.json` one time: the Bell Labs environment, the status line, the deny rules, and a SessionStart hook. The hook runs `bell-labs start`: the state folder, the weekly cleanup of `tmp/`, and the harness of Linus in the state folder. `start` also gives a text that Claude Code adds to the context of Linus (the prompt of Linus, the protocol, the handover, the open cards, the pending events, and the sessions). A plain `pi` in the home folder also starts Linus: the `bell-labs` Pi extension sees `.bell-labs/` and gives Linus the same start text in its system prompt. No role runs as a Claude Code agent (`--agent` or the `agent` setting), because an agent prompt replaces the system prompt of Claude Code. `spawn` writes the role prompt, the protocol, and the rung of the session into one file for that session. Claude Code adds it to its system prompt (`--append-system-prompt-file`). A spawn on a Pi profile starts `pi` with the same file (`--append-system-prompt`) and `PI_GATE_MODE=unattended`, because nobody answers a confirmation in a Bell Labs pane. `PI_GATE_WRITE_ROOTS` gives the gate the state folder, because a Ken writes its status outside its clone. The brief names the profile of each lane, and the profile names its harness. Each other key of that file stays. A session that starts in a clone reads the settings of that clone, thus it is not Linus. Dijkstra and the Kens run in the tmux session `bell-labs-<folder>`.
 - A launchd supervisor, outside the models:
   - makes sure that each registered pane runs Claude
   - resumes the panes after a usage-limit reset
@@ -291,8 +291,26 @@ Other rules:
 
 ## 13. Models
 
-- No fixed effort flags. Linus selects the model and the effort for each lane from the size and the risk of the issue (database, security, concurrency). Linus writes the choice and its reason in the brief.
-- The user can ask for more in the chat ("this task is difficult"), and Linus adjusts.
+- Linus judges the difficulty of each lane: `easy`, `medium`, `hard`, or `extreme`. Linus writes it with the profile and the reason in the `Profile` line of the brief. The prompt of Linus gives no model name, no ladder, and no table. The difficulty is the judgment, and the profile gives the rest.
+- A profile declares a ladder. Each rung has the rung of a Ken and the rung of its reviewers, each written `<model>:<effort>`. The effort is the text after the last colon, because a Pi model is `<provider>/<id>`. A profile also names its harness, the rung where each difficulty starts, and the rung of a Dijkstra.
+- `bell-labs/settings/models.json` holds the shipped profiles:
+  - `claude`, on Claude Code: `sonnet` at `high` and `xhigh`, then `opus` from `medium` to `xhigh`. `easy` starts at `sonnet:high`, `medium` at `opus:medium`, `hard` at `opus:high`, and `extreme` at `opus:xhigh`. The reviewers run two rungs above the Ken, but not above the top rung, and `fable:high` reviews the top rung. `haiku` is on no rung: the lightest tier skips too much for a lane that nobody steers.
+  - `glm`, on Pi: `zai/glm-5.3-flash` at `high` and `max`, then `zai/glm-5.4` at `high` and `max`. GLM has no `xhigh`, thus `max` takes its place.
+  - A Dijkstra runs on the lowest rung of a Ken in each shipped profile.
+- `low` is on no shipped rung: a Ken at `low` stops early, and nobody corrects the checks that it skips.
+- `default` maps each harness to a profile. The profile of a spawn is `--profile`, else the default profile of the harness that `bell-labs start` recorded for Linus, else the default profile of `claude`.
+- When `<home>/.bell-labs/models.json` exists, it replaces the shipped file whole for that instance. `bell-labs` does not merge the files. A new model is an edit of one line.
+- `bell-labs` validates the file one time, when it loads it. Each error names the file and the fault:
+  - an unknown harness
+  - a `default` entry or a `--profile` that names no profile
+  - a rung that is not `<model>:<effort>`
+  - a profile with no rungs
+  - a missing difficulty, or a difficulty whose rung index is out of range
+  - a missing Dijkstra rung
+- `bell-labs spawn ken <lane> --profile <name> --difficulty <level> [--raise <n>]` starts the Ken on the rung of the difficulty, `<n>` rungs up. A raise past the top rung stops with a message, and Linus makes a card. A respawn passes the flags that the `Profile` line of the brief holds.
+- A Dijkstra takes no difficulty. It supervises lanes, and that work does not grow with their difficulty. It runs on the Dijkstra rung of its profile.
+- `spawn` writes the rung of the Ken and the rung of its reviewers (`ken-thompson-review`, `michael-stonebraker-review`) into the section "Your rung" of the prompt of the Ken. Ken passes that rung to each reviewer. Hipp, Stonebraker, and Theo run as before.
+- `bell-labs models [--profile <name>]` shows the ladder of a profile: each rung, the difficulties that start there, the rung of the reviewers, the rung of a Dijkstra, and the file that the profile came from. `bell-labs sessions` shows the profile and the rung of each session that runs. The teardown of a Ken adds a row to `outcomes.md`: the profile, the difficulty, the raise, the rung, the reviewer rung, the review rounds of the report, and the last status of the lane. A lane has one row for each session that ran on it, and the last row of a lane holds its result. These rows are the data for a later calibration of the anchors.
 - Each lane records the accepted findings of each reviewer. Recurring types of findings go into the prompt of Ken.
 
 ## 14. Changes outside Bell Labs
@@ -325,12 +343,13 @@ Run `scripts/llm-capabilities.sh` after each change to a template.
 
 | Path | Content |
 | --- | --- |
-| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `start`, `clone`, `slot reset`, `memory`, `tmp weekly`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `dijkstra-watch`, `verify`, `events ack`, `panel`, `pi-agents`, `review theo`, `findings check`, `land`, `revert`, `halt`, `kill`, `resume`, `help`. Later: `permit`. |
+| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `start`, `models`, `clone`, `slot reset`, `memory`, `tmp weekly`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `dijkstra-watch`, `verify`, `events ack`, `panel`, `pi-agents`, `review theo`, `findings check`, `land`, `revert`, `halt`, `kill`, `resume`, `help`. Later: `permit`. |
 | `bell-labs/lib/review.ts` | The finding format, `review theo`, and the findings check. A verdict holds for a new head when the commit, the tree, or the own change (by patch, against the default branch) is the same. |
 | `bell-labs/lib/landing.ts` | `verify`, `land`, `land --pr`, and `revert`: the mechanical checks of `landing.md` on the head SHA. `verify` moves a lane to `waiting-merge:`, and `land` merges that SHA only. |
 | `bell-labs/bin/statusline.ts` | The status line of Bell Labs sessions. It writes the context use to `context/<id>`. |
 | `bell-labs/lib/`, `bell-labs/test/` | The code of the CLI and its tests, which use real git repos in a temporary folder |
 | `bell-labs/settings/session.json` | The Claude Code settings that each Bell Labs session starts with: the deny rules |
+| `bell-labs/settings/models.json` | The shipped profiles (section 13). A `models.json` in the state folder replaces it for one instance. |
 | `bell-labs/launchd/` | The supervisor and its launchd plist |
 | `bell-labs/docs/protocol.md` | The shared protocol of Linus, Dijkstra, and Ken: the state files, the status line, the brief, the report, the cards, and restarts. `bell-labs start` gives it to Linus, and `spawn` adds it to the system prompt of Dijkstra and Ken. |
 | `bell-labs/prompts/` | `linus-torvalds.md`, `edsger-dijkstra.md`, `ken-thompson.md`: the prompts of the roles that run as sessions. A `{{key}}` names a line that differs between Claude Code and Pi. `sessions.ts` (`HARNESS_TEXT`) gives the line for each harness. |

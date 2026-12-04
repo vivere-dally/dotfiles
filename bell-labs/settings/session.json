@@ -27,8 +27,6 @@
       "Bash(bell-labs peek *)",
       "Bash(bell-labs permit status)",
       "Bash(bell-labs permit status *)",
-      "Bash(bell-labs permit stop)",
-      "Bash(bell-labs permit stop *)",
       "Bash(bell-labs resume)",
       "Bash(bell-labs resume *)",
       "Bash(bell-labs review theo)",

@@ -8,7 +8,7 @@ import { SESSION_SETTINGS, writeLinusSettings } from "../lib/sessions.ts";
 import { init, pathsFor } from "../lib/state.ts";
 
 const ROOT = join(import.meta.dir, "..");
-const SUBCOMMANDS = new Set(["acquire", "release", "ack", "check", "theo", "status", "stop"]);
+const SUBCOMMANDS = new Set(["acquire", "release", "ack", "check", "theo", "status"]);
 /** `bell-labs permit -- <command>` runs a command under a permit. No allow rule may cover it: auto mode would skip its classifier for each wrapped command, and the wrapper takes any command. */
 const WRAPPER = "permit";
 

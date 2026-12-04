@@ -12,9 +12,9 @@ import { checkFindings, reviewTheo } from "../lib/review.ts";
 import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { budgetFor, defaultFootprint, ensurePermitServer, footprintFile, permitKey, permitStatus, permitStop, predictFootprint, readFootprints, recordFootprint, repoFor, statusMarkdown } from "../lib/permits.ts";
+import { budgetFor, defaultFootprint, permitKey, repoFor, statusMarkdown } from "../lib/permits.ts";
 import { runWithPermit } from "../lib/permit-run.ts";
-import { servePermits } from "../lib/permit-server.ts";
+import { PermitStore } from "../lib/permit-store.ts";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
 const USAGE = `Usage: bell-labs <command>
@@ -48,8 +48,6 @@ const USAGE = `Usage: bell-labs <command>
                                          at most the budget, and waits until the budget of the machine has room. It samples the process
                                          group of the command each second and records the peak for the next run
   permit status                          Show the budget of the machine, each permit, and the queue, as a Markdown table
-  permit stop                            Stop the permit server when no permit is held and no run waits. Run it after a change to permits.json
-  permit-server [--machine <path>]       Serve the permits on the socket of the machine folder, in the foreground
   teardown <id>                          Close the window of a session
   sessions                               Show each session and its state, as a Markdown table
   watch [--timeout <seconds>]            Wait for a lane event for Linus, then print the pending events
@@ -89,7 +87,7 @@ const main = async (argv: string[]): Promise<unknown> => {
     if (!value) throw new Error(`missing ${what}\n\n${USAGE}`);
     return value;
   };
-  const command = ["start", "models", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "verify", "land", "revert", "halt", "kill", "resume", "permit", "permit-server"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  const command = ["start", "models", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "verify", "land", "revert", "halt", "kill", "resume", "permit"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
   const harnessArg = flag(argv, "--harness");
   const harnessFlag = harnessArg && isHarness(harnessArg) ? harnessArg : undefined;
   if (harnessArg && !harnessFlag) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harnessArg}`);
@@ -184,27 +182,19 @@ const main = async (argv: string[]): Promise<unknown> => {
     case "peek":
       return peek(paths, need(action, "<id>"), Number(flag(argv, "--lines") ?? 80));
     case "permit": {
-      const socket = join(paths.machine, "permits.sock");
-      if (action === "status") return statusMarkdown(await permitStatus(socket));
-      if (action === "stop") {
-        const stopped = await permitStop(socket);
-        if (stopped.stopped) return { stopped: socket };
-        process.exitCode = 1;
-        return `${stopped.reason}\n\n${statusMarkdown(await permitStatus(socket))}`;
+      if (action === "status") {
+        const store = PermitStore.open(paths.machine);
+        try {
+          return statusMarkdown(store.status());
+        } finally {
+          store.close();
+        }
       }
       const at = argv.indexOf("--");
       const run = argv.slice(at + 1);
       if (at < 0 || run.length === 0) throw new Error(`permit takes -- <command>\n\n${USAGE}`);
-      await permitCommand(paths, socket, run, flag(argv, "--repo") ?? repoFor(paths, process.cwd()));
+      await permitCommand(paths, run, flag(argv, "--repo") ?? repoFor(paths, process.cwd()));
       return undefined;
-    }
-    case "permit-server": {
-      const socket = join(paths.machine, "permits.sock");
-      const server = await servePermits(socket, budgetFor(paths.machine));
-      const stop = () => void server.close();
-      process.once("SIGINT", stop);
-      process.once("SIGTERM", stop);
-      return `The permit server serves ${socket}.`;
     }
     case "teardown":
       teardown(paths, need(action, "<id>"));
@@ -263,15 +253,17 @@ const defaultPrompt = (paths: Paths, role: Role, id: string): string =>
     : `You are ${id}. Read your lane list at ${join(paths.state, "dijkstra", id, "lanes")} and start your pass.`;
 
 /** Reserves the predicted peak of the command, runs it under the permit, and records the measured peak for the next run. */
-const permitCommand = async (paths: Paths, socket: string, argv: string[], repo: string): Promise<void> => {
-  await ensurePermitServer(socket);
-  const key = permitKey(repo, argv);
-  const history = footprintFile(paths);
-  const budget = budgetFor(paths.machine);
-  const foot = predictFootprint(readFootprints(history), key, defaultFootprint(budget));
-  const lane = process.env.BELL_LABS_ID;
-  const code = await runWithPermit(argv, { socket, who: `${lane ? `${lane} ` : ""}${key}`, foot, onPeak: (peak) => recordFootprint(history, key, peak) });
-  if (code !== 0) process.exitCode = code;
+const permitCommand = async (paths: Paths, argv: string[], repo: string): Promise<void> => {
+  const store = PermitStore.open(paths.machine);
+  try {
+    const key = permitKey(repo, argv);
+    const foot = store.predict(key, defaultFootprint(budgetFor(paths.machine)));
+    const lane = process.env.BELL_LABS_ID;
+    const code = await runWithPermit(argv, { store, who: `${lane ? `${lane} ` : ""}${key}`, foot, onPeak: (peak) => store.record(key, peak) });
+    if (code !== 0) process.exitCode = code;
+  } finally {
+    store.close();
+  }
 };
 
 /**

@@ -1,0 +1,342 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PermitStore, processStarts, REMEMBERED_KEYS, REMEMBERED_RUNS, START_CHECK_MS } from "../lib/permit-store.ts";
+import { type Footprint, HUNGRY_AFTER_MS, statusMarkdown } from "../lib/permits.ts";
+import { writeJson } from "../lib/state.ts";
+
+const f = (ram: number, cpu = ram): Footprint => ({ ram, cpu });
+
+let machine: string;
+let now: number;
+/** The fake machine: the start of each live process, in seconds, and each live process group. */
+let procs: Map<number, number>;
+let groups: Set<number>;
+let psFails: boolean;
+const stores: PermitStore[] = [];
+
+beforeEach(() => {
+  machine = mkdtempSync(join(tmpdir(), "bell-labs-permit-store-"));
+  writeJson(join(machine, "permits.json"), { budget: f(100) });
+  now = 1_000_000;
+  procs = new Map();
+  groups = new Set();
+  psFails = false;
+});
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close();
+});
+
+/** The store of one wrapper process. The process lives until the test removes it from `procs`. */
+const wrapper = (pid: number): PermitStore => {
+  procs.set(pid, 0);
+  const store = PermitStore.open(machine, { pid, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => (psFails ? undefined : new Map(procs)) });
+  stores.push(store);
+  return store;
+};
+
+const budget = (ram: number, cpu = ram) => writeJson(join(machine, "permits.json"), { budget: f(ram, cpu) });
+
+const captureErrors = (fn: () => void): string[] => {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (line: string) => void lines.push(line);
+  try {
+    fn();
+  } finally {
+    console.error = original;
+  }
+  return lines;
+};
+
+describe("the ledger", () => {
+  test("a run that fits is held at once, held + free = budget, and the release frees it", () => {
+    budget(100, 1000);
+    const a = wrapper(101);
+    const taken = a.take("api-264 api:go test", f(30, 300));
+    expect(taken).toEqual({ id: taken.id, state: "held", foot: f(30, 300) });
+    const status = a.status();
+    expect([status.budget, status.held, status.free]).toEqual([f(100, 1000), f(30, 300), f(70, 700)]);
+    expect(status.holders).toEqual([{ id: taken.id, who: "api-264 api:go test", foot: f(30, 300) }]);
+    a.release(taken.id);
+    expect(a.status().holders).toEqual([]);
+  });
+
+  test("a run that does not fit waits, and the release of the holder grants it in the same transaction", () => {
+    const a = wrapper(101);
+    const b = wrapper(102);
+    const held = a.take("a", f(70));
+    const waiting = b.take("b", f(50));
+    expect(waiting.state).toBe("waiting");
+    expect(a.status().queue).toEqual([{ who: "b", foot: f(50), waitedMs: 0, hungry: false }]);
+    now += 5_000;
+    expect(a.status().queue[0].waitedMs).toBe(5_000);
+    a.release(held.id);
+    expect(a.status().holders.map((h) => h.who)).toEqual(["b"]);
+    expect(b.state(waiting.id)).toBe("held");
+  });
+
+  test("each grant debits the free share, so four runs of 30 behind a release admit the first three in the order of arrival", () => {
+    const holder = wrapper(100);
+    const all = holder.take("all", f(100));
+    const runs = [101, 102, 103, 104].map((pid) => wrapper(pid).take(`run-${pid}`, f(30)));
+    expect(runs.map((r) => r.state)).toEqual(["waiting", "waiting", "waiting", "waiting"]);
+    holder.release(all.id);
+    const status = holder.status();
+    expect(status.holders.map((h) => h.who)).toEqual(["run-101", "run-102", "run-103"]);
+    expect(status.queue.map((q) => q.who)).toEqual(["run-104"]);
+    expect(status.held).toEqual(f(90));
+  });
+
+  test("a run that fits goes past a larger head, unless the head is hungry", () => {
+    const a = wrapper(101);
+    const held = a.take("a", f(60));
+    expect(wrapper(102).take("big", f(50)).state).toBe("waiting");
+    expect(wrapper(103).take("small", f(20)).state).toBe("held");
+    now += HUNGRY_AFTER_MS;
+    expect(a.status().queue).toEqual([{ who: "big", foot: f(50), waitedMs: HUNGRY_AFTER_MS, hungry: true }]);
+    expect(wrapper(104).take("later", f(10)).state).toBe("waiting");
+    a.release(held.id);
+    expect(a.status().holders.map((h) => h.who)).toEqual(["big", "small", "later"]);
+  });
+
+  test("a share above the budget is capped at the budget, so a history above the budget waits for a free budget and runs alone", () => {
+    budget(100, 1000);
+    const a = wrapper(101);
+    const alone = a.take("api:go test", f(200, 2000));
+    expect(alone).toEqual({ id: alone.id, state: "held", foot: f(100, 1000) });
+    a.release(alone.id);
+    const holder = a.take("holder", f(70, 700));
+    const b = wrapper(102);
+    const waiting = b.take("api:go test", f(200, 2000));
+    expect(waiting).toEqual({ id: waiting.id, state: "waiting", foot: f(100, 1000) });
+    a.release(holder.id);
+    expect(b.state(waiting.id)).toBe("held");
+    expect(a.status().held).toEqual(f(100, 1000));
+  });
+
+  test("a higher budget in permits.json admits a waiting run at its next poll, with no restart", () => {
+    const a = wrapper(101);
+    const b = wrapper(102);
+    a.take("a", f(70));
+    const waiting = b.take("b", f(50));
+    expect(waiting.state).toBe("waiting");
+    budget(200);
+    expect(b.state(waiting.id)).toBe("held");
+  });
+
+  test("a lower budget admits nothing until the holders release, and the waiting run is capped at the new budget", () => {
+    const a = wrapper(101);
+    const b = wrapper(102);
+    const held = a.take("a", f(70));
+    const waiting = b.take("b", f(80));
+    budget(50);
+    const status = a.status();
+    expect([status.held, status.free]).toEqual([f(70), f(-20)]);
+    expect(status.queue.map((q) => q.foot)).toEqual([f(50)]);
+    expect(b.state(waiting.id)).toBe("waiting");
+    a.release(held.id);
+    expect(b.state(waiting.id)).toBe("held");
+    expect(a.status().holders).toEqual([{ id: waiting.id, who: "b", foot: f(50) }]);
+  });
+
+  test("a permit that the ledger took back is an error at the next poll of its wrapper", () => {
+    const a = wrapper(101);
+    const b = wrapper(102);
+    a.take("a", f(70));
+    const waiting = b.take("b", f(50));
+    procs.delete(102);
+    a.status();
+    expect(() => b.state(waiting.id)).toThrow(`the permit ${waiting.id} is not in the ledger`);
+  });
+});
+
+describe("the liveness of a permit", () => {
+  test("a row stays while its wrapper or its command group lives, and leaves at the next transaction of any run when both are dead", () => {
+    const a = wrapper(101);
+    const held = a.take("a", f(70));
+    a.attach(held.id, 500);
+    groups.add(500);
+    procs.delete(101);
+    const b = wrapper(102);
+    expect(b.status().holders.map((h) => h.who)).toEqual(["a"]);
+    groups.delete(500);
+    expect(b.status().holders).toEqual([]);
+  });
+
+  test("a dead waiting head leaves the queue, so it cannot turn hungry and block the runs behind it", () => {
+    wrapper(101).take("holder", f(60));
+    expect(wrapper(102).take("head", f(50)).state).toBe("waiting");
+    now += HUNGRY_AFTER_MS;
+    procs.delete(102);
+    expect(wrapper(103).take("small", f(10)).state).toBe("held");
+    expect(wrapper(104).status().queue).toEqual([]);
+  });
+
+  test("a pid that the system gives again leaves the ledger when a run waits, and the start check runs at most once per START_CHECK_MS", () => {
+    wrapper(101).take("a", f(60));
+    procs.set(101, 9_000);
+    expect(wrapper(102).take("b", f(50)).state).toBe("held");
+    wrapper(103).take("c", f(40));
+    procs.set(103, 9_000);
+    const d = wrapper(104);
+    const waiting = d.take("d", f(30));
+    expect(waiting.state).toBe("waiting");
+    now += START_CHECK_MS - 1;
+    expect(d.state(waiting.id)).toBe("waiting");
+    now += 1;
+    expect(d.state(waiting.id)).toBe("held");
+    expect(d.status().holders.map((h) => h.who)).toEqual(["b", "d"]);
+  });
+
+  test("the start of the group leader decides for a dead wrapper: a leader with another start is a new group, and a group with no leader is the group of the run", () => {
+    const a = wrapper(101);
+    const held = a.take("a", f(60));
+    procs.set(500, 0);
+    a.attach(held.id, 500);
+    groups.add(500);
+    procs.delete(101);
+    procs.delete(500);
+    expect(wrapper(102).take("b", f(50)).state).toBe("waiting");
+    expect(a.status().holders.map((h) => h.who)).toEqual(["a"]);
+    procs.set(500, 9_000);
+    now += START_CHECK_MS;
+    expect(a.status().holders.map((h) => h.who)).toEqual(["b"]);
+  });
+
+  test("a start within two seconds is the same process, because procs on Linux reads a start that moves with the clock", () => {
+    wrapper(101).take("a", f(60));
+    procs.set(101, 2);
+    expect(wrapper(102).take("b", f(50)).state).toBe("waiting");
+  });
+
+  test("a failed ps keeps the checks by pid, and warns", () => {
+    psFails = true;
+    const warnings = captureErrors(() => {
+      wrapper(101).take("a", f(70));
+      const b = wrapper(102);
+      const waiting = b.take("b", f(50));
+      expect(waiting.state).toBe("waiting");
+      procs.delete(101);
+      expect(b.state(waiting.id)).toBe("held");
+    });
+    expect(warnings).toContain("bell-labs permit: ps failed, thus the ledger checks each permit by its pid only. A pid that the system gives again keeps its permit.");
+  });
+});
+
+describe("the status", () => {
+  test("as Markdown, it shows the budget, each permit, and the queue with its head", () => {
+    wrapper(101).take("api-264 api:go test", f(60));
+    wrapper(102).take("api-265 api:vitest run", f(50));
+    now += HUNGRY_AFTER_MS;
+    const a = wrapper(103);
+    expect(statusMarkdown(a.status()).split("\n")).toEqual([
+      "Budget: 100 MiB, 100% of a core. Held: 60 MiB, 60% of a core. Free: 40 MiB, 40% of a core.",
+      "",
+      "| Permit | Who | Reserved |",
+      "| --- | --- | --- |",
+      "| 1 | api-264 api:go test | 60 MiB, 60% of a core |",
+      "",
+      "| Queue | Who | Reserved | Waited |",
+      "| --- | --- | --- | --- |",
+      "| head, nothing passes it | api-265 api:vitest run | 50 MiB, 50% of a core | 60 s |",
+    ]);
+  });
+});
+
+describe("the footprint history", () => {
+  const rows = (key: string): Footprint[] => {
+    const db = new Database(join(machine, "permits.db"), { readonly: true });
+    try {
+      // The footprints table is STRICT, thus each row has these two integer columns.
+      return db.query<Footprint, [string]>("SELECT ram, cpu FROM footprints WHERE key = ? ORDER BY id").all(key);
+    } finally {
+      db.close();
+    }
+  };
+
+  test("a command with no runs reserves the fallback, then the maximum of its last runs, and the runs are bounded", () => {
+    const store = wrapper(101);
+    expect(store.predict("api:go test", f(20, 100))).toEqual(f(20, 100));
+    for (const ram of [120, 90, 150, 110]) store.record("api:go test", f(ram, 300));
+    store.record("api:vitest run", f(40, 80));
+    expect(rows("api:go test").map((foot) => foot.ram)).toEqual([120, 90, 150, 110]);
+    expect(store.predict("api:go test", f(20, 100))).toEqual(f(150, 300));
+    for (let i = 0; i <= REMEMBERED_RUNS; i++) store.record("api:go test", f(60, 100));
+    expect(rows("api:go test")).toEqual(Array.from({ length: REMEMBERED_RUNS }, () => f(60, 100)));
+    expect(store.predict("api:go test", f(20, 100))).toEqual(f(60, 100));
+    expect(rows("api:vitest run")).toEqual([f(40, 80)]);
+  });
+
+  test("the history keeps the most recent keys, because a filtered run has a key of its own", () => {
+    const store = wrapper(101);
+    for (let i = 0; i < REMEMBERED_KEYS; i++) store.record(`api:vitest run suite-${i}`, f(10));
+    store.record("api:vitest run suite-0", f(20));
+    store.record("api:vitest run suite-last", f(10));
+    const db = new Database(join(machine, "permits.db"), { readonly: true });
+    const keys = db.query<{ keys: number }, []>("SELECT COUNT(DISTINCT key) AS keys FROM footprints").get()?.keys;
+    db.close();
+    expect(keys).toBe(REMEMBERED_KEYS);
+    expect(rows("api:vitest run suite-0")).toEqual([f(10), f(20)]);
+    expect(rows("api:vitest run suite-1")).toEqual([]);
+    expect(rows("api:vitest run suite-last")).toEqual([f(10)]);
+  });
+
+  test("the schema refuses a share that is not a whole number of 0 or more, and records nothing", () => {
+    const store = wrapper(101);
+    expect(() => store.record("api:go test", f(50, Number.NaN))).toThrow("NOT NULL constraint failed: footprints.cpu");
+    expect(() => store.record("api:go test", f(-1, 50))).toThrow("CHECK constraint failed: ram >= 0");
+    expect(() => store.record("api:go test", f(1.5, 50))).toThrow("cannot store REAL value in INTEGER column footprints.ram");
+    expect(() => store.record("api:go test", f(Number.POSITIVE_INFINITY, 50))).toThrow("cannot store REAL value in INTEGER column footprints.ram");
+    expect(rows("api:go test")).toEqual([]);
+  });
+});
+
+describe("with the real machine", () => {
+  test("processStarts reads the start of this process, the same under another TZ", () => {
+    const expected = Math.round((Date.now() - process.uptime() * 1000) / 1000);
+    expect(Math.abs((processStarts()?.get(process.pid) ?? 0) - expected)).toBeLessThanOrEqual(2);
+    const tz = process.env.TZ;
+    process.env.TZ = "Pacific/Auckland";
+    try {
+      expect(Math.abs((processStarts()?.get(process.pid) ?? 0) - expected)).toBeLessThanOrEqual(2);
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
+  });
+
+  test("processes that take and release on one new file never hold more than the budget, and none gets SQLITE_BUSY", async () => {
+    const script = join(machine, "claim.ts");
+    await Bun.write(
+      script,
+      `import { PermitStore } from ${JSON.stringify(join(import.meta.dir, "..", "lib", "permit-store.ts"))};
+const store = PermitStore.open(process.env.MACHINE ?? "");
+let maxHeld = 0;
+let waited = 0;
+for (let i = 0; i < 10; i++) {
+  const taken = store.take("claim", { ram: 25, cpu: 25 });
+  if (taken.state === "waiting") waited++;
+  while (store.state(taken.id) === "waiting") await Bun.sleep(2);
+  maxHeld = Math.max(maxHeld, store.status().held.ram);
+  await Bun.sleep(5);
+  store.release(taken.id);
+}
+store.close();
+console.log(JSON.stringify({ maxHeld, waited }));
+`,
+    );
+    const fresh = join(machine, "fresh");
+    writeJson(join(fresh, "permits.json"), { budget: f(100) });
+    const procs = Array.from({ length: 6 }, () => Bun.spawn([process.execPath, script], { env: { ...process.env, MACHINE: fresh }, stdout: "pipe", stderr: "pipe" }));
+    const results = await Promise.all(procs.map(async (p) => ({ code: await p.exited, out: await new Response(p.stdout).text(), err: await new Response(p.stderr).text() })));
+    expect(results.map((r) => [r.code, r.err])).toEqual(Array.from({ length: 6 }, () => [0, ""]));
+    // Each child prints one JSON line that the script above writes.
+    const counts = results.map((r) => JSON.parse(r.out) as { maxHeld: number; waited: number });
+    expect(Math.max(...counts.map((c) => c.maxHeld))).toBeLessThanOrEqual(100);
+    expect(counts.some((c) => c.waited > 0)).toBe(true);
+  });
+});

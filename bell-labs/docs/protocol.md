@@ -86,7 +86,7 @@ Run each test command through `bell-labs permit --`, for example `bell-labs perm
 
 - Run the tests of the changed packages. CI runs the full suite.
 - A command whose recorded peak is above the budget reserves the whole budget. It waits for a free budget and runs alone.
-- `bell-labs permit status` shows the budget, each permit, and the queue. `bell-labs permit stop` stops the server when no permit is held and no run waits.
+- `bell-labs permit status` shows the budget, each permit, and the queue.
 
 ## The rung
 

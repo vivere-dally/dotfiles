@@ -306,7 +306,7 @@
 - **Hipp, fault injection.** An anomaly test needs a replaceable boundary, but the spec bans mocking libraries.
 - **Ken, quotes.** "When in doubt, use brute force" and the "1000 lines" quote have weak sources.
 - **Dijkstra, quotes.** The astronomy quote and "Simplicity is prerequisite for reliability" have no primary source.
-- **Dijkstra, permits.** The note makes Dijkstra the owner of the permit pool. The spec gives the pool to the permit server, thus this file omits the pool behaviors.
+- **Dijkstra, permits.** The note makes Dijkstra the owner of the permit pool. The spec gives the pool to the permit ledger of `bell-labs permit`, thus this file omits the pool behaviors.
 - **Dijkstra, progress.** The spec does not define "no progress". The note defines it: a named quantity that must decrease.
 - **Linus, sign-off.** The kernel rule says "AI agents MUST NOT add Signed-off-by tags". The spec uses `git commit -s` with the identity of the user.
 - **Linus, diff.** The note says that Linus reads the full diff before a merge. The spec gives deep reading to subagents.

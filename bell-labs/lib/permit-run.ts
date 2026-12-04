@@ -1,11 +1,12 @@
 import { constants } from "node:os";
 import { spawn, type ChildProcess } from "node:child_process";
-import { PermitClient, add, fmt, maxOf, type Footprint, type PermitReply } from "./permits.ts";
+import type { PermitStore } from "./permit-store.ts";
+import { add, fmt, maxOf, type Footprint } from "./permits.ts";
 import { run } from "./state.ts";
 
-export type PermitRunOpts = { sampleMs: number; firstSampleMs: number; ps: (pgid: number) => Footprint | undefined };
+export type PermitRunOpts = { sampleMs: number; firstSampleMs: number; pollMs: number; ps: (pgid: number) => Footprint | undefined };
 
-export type PermitRun = { socket: string; who: string; foot: Footprint; onPeak: (peak: Footprint) => void };
+export type PermitRun = { store: PermitStore; who: string; foot: Footprint; onPeak: (peak: Footprint) => void };
 
 /** Sums the RSS and the CPU of each process of the group. A shared page counts once per process, which errs on the side of the budget. */
 export const sampleGroup = (pgid: number): Footprint | undefined => {
@@ -22,25 +23,28 @@ export const sampleGroup = (pgid: number): Footprint | undefined => {
   return foot && { ram: Math.round(foot.ram), cpu: Math.round(foot.cpu) };
 };
 
-export const DEFAULT_PERMIT_RUN_OPTS: PermitRunOpts = { sampleMs: 1_000, firstSampleMs: 100, ps: sampleGroup };
+export const DEFAULT_PERMIT_RUN_OPTS: PermitRunOpts = { sampleMs: 1_000, firstSampleMs: 100, pollMs: 500, ps: sampleGroup };
 
 /**
- * Runs a command under a permit: takes the reservation, starts the command in its own process group,
- * samples the group while it runs, and gives the measured peak to `onPeak` when at least one sample
- * came. A run that ends before its first sample keeps the default reservation. Each answer of the
- * server other than `ok` ends the run before the command starts.
+ * Runs a command under a permit: takes the reservation, polls the ledger until the permit is held, starts
+ * the command in its own process group, samples the group while it runs, and gives the measured peak to
+ * `onPeak` when at least one sample came. A run that ends before its first sample keeps the default
+ * reservation. A wrapper that dies leaves its row, and the next transaction of any run takes it back.
  */
 export const runWithPermit = async (argv: string[], permit: PermitRun, opts: PermitRunOpts = DEFAULT_PERMIT_RUN_OPTS): Promise<number> => {
-  const client = await PermitClient.open(permit.socket);
-  const first = await client.take(permit.who, permit.foot);
-  // The line names the share that the server reserves, which is at most its budget, not the prediction.
-  if (first.op === "wait") console.error(`bell-labs permit: ${permit.who} waits for ${fmt(first.foot)}. bell-labs permit status shows the queue.`);
-  const reply: PermitReply = first.op === "wait" ? await client.granted() : first;
-  if (reply.op !== "ok") {
-    client.close();
-    throw new Error(`bell-labs permit got no permit for ${permit.who}: ${reply.reason}`);
+  const { store } = permit;
+  const taken = store.take(permit.who, permit.foot);
+  try {
+    // The line names the share that the ledger reserves, which is at most the budget, not the prediction.
+    if (taken.state === "waiting") console.error(`bell-labs permit: ${permit.who} waits for ${fmt(taken.foot)}. bell-labs permit status shows the queue.`);
+    while (store.state(taken.id) === "waiting") await Bun.sleep(opts.pollMs);
+    return await runHeld(argv, permit, taken.id, opts);
+  } finally {
+    store.release(taken.id);
   }
+};
 
+const runHeld = async (argv: string[], permit: PermitRun, id: number, opts: PermitRunOpts): Promise<number> => {
   // The command runs in a new process group, thus one `ps` of the machine gives its whole tree, and a signal to the wrapper reaches the tree and only the tree.
   const child: ChildProcess = spawn(argv[0], argv.slice(1), { detached: true, stdio: "inherit" });
   const exited = new Promise<number>((ok, fail) => {
@@ -53,6 +57,7 @@ export const runWithPermit = async (argv: string[], permit: PermitRun, opts: Per
   let firstSample: NodeJS.Timeout | undefined;
   const pgid = child.pid;
   if (pgid !== undefined) {
+    permit.store.attach(id, pgid);
     const sample = () => {
       const foot = opts.ps(pgid);
       if (foot) peak = peak ? maxOf(peak, foot) : foot;
@@ -81,7 +86,6 @@ export const runWithPermit = async (argv: string[], permit: PermitRun, opts: Per
     process.off("SIGINT", forward);
     process.off("SIGTERM", forward);
     process.off("SIGHUP", forward);
-    client.close();
     if (peak) permit.onPeak(peak);
   }
 };

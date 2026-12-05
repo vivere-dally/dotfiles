@@ -62,7 +62,7 @@ export type PermitStatus = {
   budget: Footprint;
   held: Footprint;
   free: Footprint;
-  holders: { id: number; who: string; foot: Footprint }[];
+  holders: { id: number; who: string; foot: Footprint; group: number | null; ended: boolean }[];
   queue: { who: string; foot: Footprint; waitedMs: number; hungry: boolean }[];
 };
 
@@ -70,9 +70,9 @@ export const statusMarkdown = (status: PermitStatus): string =>
   [
     `Budget: ${fmt(status.budget)}. Held: ${fmt(status.held)}. Free: ${fmt(status.free)}.`,
     "",
-    "| Permit | Who | Reserved |",
-    "| --- | --- | --- |",
-    ...status.holders.map((h) => `| ${h.id} | ${h.who} | ${fmt(h.foot)} |`),
+    "| Permit | Who | Reserved | Group |",
+    "| --- | --- | --- | --- |",
+    ...status.holders.map((h) => `| ${h.id} | ${h.who} | ${fmt(h.foot)} | ${h.group ?? ""}${h.ended ? ", the command ended" : ""} |`),
     ...(status.queue.length
       ? ["", "| Queue | Who | Reserved | Waited |", "| --- | --- | --- | --- |", ...status.queue.map((q) => `| ${q.hungry ? "head, nothing passes it" : "waiting"} | ${q.who} | ${fmt(q.foot)} | ${Math.round(q.waitedMs / 1000)} s |`)]
       : []),

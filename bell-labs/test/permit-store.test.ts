@@ -60,7 +60,7 @@ describe("the ledger", () => {
     expect(taken).toEqual({ id: taken.id, state: "held", foot: f(30, 300) });
     const status = a.status();
     expect([status.budget, status.held, status.free]).toEqual([f(100, 1000), f(30, 300), f(70, 700)]);
-    expect(status.holders).toEqual([{ id: taken.id, who: "api-264 api:go test", foot: f(30, 300) }]);
+    expect(status.holders).toEqual([{ id: taken.id, who: "api-264 api:go test", foot: f(30, 300), group: null, ended: false }]);
     a.release(taken.id);
     expect(a.status().holders).toEqual([]);
   });
@@ -140,7 +140,7 @@ describe("the ledger", () => {
     expect(b.state(waiting.id)).toBe("waiting");
     a.release(held.id);
     expect(b.state(waiting.id)).toBe("held");
-    expect(a.status().holders).toEqual([{ id: waiting.id, who: "b", foot: f(50) }]);
+    expect(a.status().holders).toEqual([{ id: waiting.id, who: "b", foot: f(50), group: null, ended: false }]);
   });
 
   test("a permit that the ledger took back is an error at the next poll of its wrapper", () => {
@@ -193,17 +193,20 @@ describe("the liveness of a permit", () => {
     expect(other.status().holders.map((h) => h.who)).toEqual(["a"]);
   });
 
-  test("a release while the command group still runs keeps the share until the group ends", () => {
+  test("a release with a leftover keeps only that load, also while its wrapper lives, until the group ends", () => {
     const a = wrapper(101);
     const held = a.take("a", f(70));
     a.attach(held.id, 500);
     groups.add(500);
-    a.release(held.id);
-    procs.delete(101);
+    a.release(held.id, f(5));
     const b = wrapper(102);
-    expect(b.status().holders.map((h) => h.who)).toEqual(["a"]);
+    expect(b.take("b", f(90)).state).toBe("held");
+    expect(b.status().holders).toEqual([
+      { id: held.id, who: "a", foot: f(5), group: 500, ended: true },
+      { id: held.id + 1, who: "b", foot: f(90), group: null, ended: false },
+    ]);
     groups.delete(500);
-    expect(b.status().holders).toEqual([]);
+    expect(b.status().holders.map((h) => h.who)).toEqual(["b"]);
   });
 
   test("a dead waiting head leaves the queue, so it cannot turn hungry and block the runs behind it", () => {
@@ -275,9 +278,9 @@ describe("the status", () => {
     expect(statusMarkdown(a.status()).split("\n")).toEqual([
       "Budget: 100 MiB, 100% of a core. Held: 60 MiB, 60% of a core. Free: 40 MiB, 40% of a core.",
       "",
-      "| Permit | Who | Reserved |",
-      "| --- | --- | --- |",
-      "| 1 | api-264 api:go test | 60 MiB, 60% of a core |",
+      "| Permit | Who | Reserved | Group |",
+      "| --- | --- | --- | --- |",
+      "| 1 | api-264 api:go test | 60 MiB, 60% of a core |  |",
       "",
       "| Queue | Who | Reserved | Waited |",
       "| --- | --- | --- | --- |",

@@ -23,6 +23,12 @@ export const sampleGroup = (pgid: number): Footprint | undefined => {
   return foot && { ram: Math.round(foot.ram), cpu: Math.round(foot.cpu) };
 };
 
+/** The process group of a process, from `ps`, because Node has no getpgid. */
+export const groupOf = (pid: number): number | undefined => {
+  const pgid = Number(run("ps", ["-o", "pgid=", "-p", String(pid)]).out);
+  return Number.isInteger(pgid) && pgid > 0 ? pgid : undefined;
+};
+
 export const DEFAULT_PERMIT_RUN_OPTS: PermitRunOpts = { sampleMs: 1_000, firstSampleMs: 100, pollMs: 500, ps: sampleGroup };
 
 /** The command of a permit gets the id of the permit in this variable, so that a permit inside it knows that it runs under one. */
@@ -51,14 +57,17 @@ export const runInOuterPermit = (argv: string[]): Promise<number> =>
 export const runWithPermit = async (argv: string[], permit: PermitRun, opts: PermitRunOpts = DEFAULT_PERMIT_RUN_OPTS): Promise<number> => {
   const { store } = permit;
   const taken = store.take(permit.who, permit.foot);
+  let leftover: Footprint | undefined;
   try {
     // The line names the share that the ledger reserves, which is at most the budget, not the prediction.
     if (taken.state === "waiting") console.error(`bell-labs permit: ${permit.who} waits for ${fmt(taken.foot)}. bell-labs permit status shows the queue.`);
     while (store.state(taken.id) === "waiting") await Bun.sleep(opts.pollMs);
-    return await runHeld(argv, permit, taken.id, opts);
+    const ran = await runHeld(argv, permit, taken.id, opts);
+    leftover = ran.leftover;
+    return ran.code;
   } finally {
     try {
-      store.release(taken.id);
+      store.release(taken.id, leftover);
     } catch (error) {
       // The exit of the command is the result of the run. The row of a wrapper that ends goes at a later transaction of the ledger.
       console.error(`bell-labs permit: the release failed, and the ledger takes the permit back when this process ends: ${error instanceof Error ? error.message : String(error)}`);
@@ -66,7 +75,8 @@ export const runWithPermit = async (argv: string[], permit: PermitRun, opts: Per
   }
 };
 
-const runHeld = async (argv: string[], permit: PermitRun, id: number, opts: PermitRunOpts): Promise<number> => {
+/** The exit of the command, and the load of the processes that it left in its group, if any. */
+const runHeld = async (argv: string[], permit: PermitRun, id: number, opts: PermitRunOpts): Promise<{ code: number; leftover?: Footprint }> => {
   // The command runs in a new process group, thus one `ps` of the machine gives its whole tree, and a signal to the wrapper reaches the tree and only the tree.
   const child: ChildProcess = spawn(argv[0], argv.slice(1), { detached: true, stdio: "inherit", env: { ...process.env, [OUTER_PERMIT]: String(id) } });
   const exited = new Promise<number>((ok, fail) => {
@@ -101,7 +111,8 @@ const runHeld = async (argv: string[], permit: PermitRun, id: number, opts: Perm
   process.on("SIGTERM", forward);
   process.on("SIGHUP", forward);
   try {
-    return await exited;
+    const code = await exited;
+    return { code, leftover: pgid === undefined ? undefined : opts.ps(pgid) };
   } finally {
     if (sampler !== undefined) clearInterval(sampler);
     if (firstSample !== undefined) clearTimeout(firstSample);

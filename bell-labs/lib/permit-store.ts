@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import { budgetFor, type Footprint, HUNGRY_AFTER_MS, type PermitStatus } from "./permits.ts";
 import { run } from "./state.ts";
 
-export type PermitState = "waiting" | "held";
+/** `leftover`: the command ended, and processes that it left in its group hold the load that they use. */
+export type PermitState = "waiting" | "held" | "leftover";
 
 export type PermitStoreOpts = {
   /** The wrapper process whose permits this store takes. */
@@ -83,7 +84,7 @@ CREATE TABLE permits (
   who        TEXT    NOT NULL,
   ram        INTEGER NOT NULL CHECK (ram >= 0),
   cpu        INTEGER NOT NULL CHECK (cpu >= 0),
-  state      TEXT    NOT NULL CHECK (state IN ('waiting', 'held')),
+  state      TEXT    NOT NULL CHECK (state IN ('waiting', 'held', 'leftover')),
   pid        INTEGER NOT NULL,
   pid_start  INTEGER NOT NULL,
   pgid       INTEGER,
@@ -120,7 +121,7 @@ UPDATE permits SET state = 'held', granted_ms = $now, ram = MIN(ram, $ram), cpu 
 WHERE id = (
   SELECT w.id
   FROM permits AS w,
-    (SELECT $ram - COALESCE(SUM(ram), 0) AS ram, $cpu - COALESCE(SUM(cpu), 0) AS cpu FROM permits WHERE state = 'held') AS free,
+    (SELECT $ram - COALESCE(SUM(ram), 0) AS ram, $cpu - COALESCE(SUM(cpu), 0) AS cpu FROM permits WHERE state <> 'waiting') AS free,
     (SELECT id, arrived_ms FROM permits WHERE state = 'waiting' ORDER BY id LIMIT 1) AS head
   WHERE w.state = 'waiting'
     AND MIN(w.ram, $ram) <= free.ram AND MIN(w.cpu, $cpu) <= free.cpu
@@ -130,12 +131,12 @@ WHERE id = (
 )
 RETURNING id`;
 
-type Holder = { id: number; pid: number; pid_start: number; pgid: number | null; pgid_start: number | null };
+type Holder = { id: number; state: PermitState; pid: number; pid_start: number; pgid: number | null; pgid_start: number | null };
 
 /** A run is live while its wrapper lives, or while the process group of its command lives: a wrapper that a SIGKILL ends leaves the command running on its share. */
 const live = (row: Holder, opts: PermitStoreOpts, starts?: Map<number, number>): boolean => {
   const same = (pid: number, start: number) => !starts || Math.abs((starts.get(pid) ?? -Infinity) - start) <= START_SLACK_S;
-  const wrapper = opts.alive(row.pid) && same(row.pid, row.pid_start);
+  const wrapper = row.state !== "leftover" && opts.alive(row.pid) && same(row.pid, row.pid_start);
   // POSIX gives no pid again while a process group of that id exists, thus a live group whose leader is gone is the group of the run.
   const group = row.pgid !== null && row.pgid_start !== null && opts.aliveGroup(row.pgid) && (!starts?.has(row.pgid) || same(row.pgid, row.pgid_start));
   return wrapper || group;
@@ -233,17 +234,23 @@ export class PermitStore {
 
   /**
    * The release admits the runs that fit, in the same transaction: a waiting run sees its grant at its next poll. A
-   * command can end and leave processes in its group. The machine still carries their load, thus the row stays, and
-   * it goes with the group.
+   * command can end and leave processes in its group. Then `leftover` is their measured load: the row keeps only that
+   * load, and it goes with the group.
    */
-  release(id: number): void {
+  release(id: number, leftover?: Footprint): void {
     this.#db
       .transaction(() => {
-        const pgid = this.#db.query<{ pgid: number | null }, { id: number }>("SELECT pgid FROM permits WHERE id = $id").get({ id })?.pgid ?? null;
-        if (pgid === null || !this.#opts.aliveGroup(pgid)) this.#db.query("DELETE FROM permits WHERE id = $id").run({ id });
+        if (leftover) this.#db.query("UPDATE permits SET state = 'leftover', ram = $ram, cpu = $cpu WHERE id = $id").run({ id, ram: leftover.ram, cpu: leftover.cpu });
+        else this.#db.query("DELETE FROM permits WHERE id = $id").run({ id });
         this.#settle(this.#opts.now(), budgetFor(this.#machine));
       })
       .immediate();
+  }
+
+  /** A permit inside a permit trusts the variable of the outer permit only when this ledger holds that permit for the process group of the inner wrapper. */
+  holds(id: number, pgid: number): boolean {
+    const row = this.#db.query<{ state: PermitState; pgid: number | null }, { id: number }>("SELECT state, pgid FROM permits WHERE id = $id").get({ id });
+    return row?.state === "held" && row.pgid === pgid;
   }
 
   /** Takes back the permits of dead runs first, thus the status shows only live runs. */
@@ -255,10 +262,12 @@ export class PermitStore {
         this.#settle(now, budget);
         const sums = this.#db
           .query<{ held_ram: number; held_cpu: number; free_ram: number; free_cpu: number }, { ram: number; cpu: number }>(
-            "SELECT COALESCE(SUM(ram), 0) AS held_ram, COALESCE(SUM(cpu), 0) AS held_cpu, $ram - COALESCE(SUM(ram), 0) AS free_ram, $cpu - COALESCE(SUM(cpu), 0) AS free_cpu FROM permits WHERE state = 'held'",
+            "SELECT COALESCE(SUM(ram), 0) AS held_ram, COALESCE(SUM(cpu), 0) AS held_cpu, $ram - COALESCE(SUM(ram), 0) AS free_ram, $cpu - COALESCE(SUM(cpu), 0) AS free_cpu FROM permits WHERE state <> 'waiting'",
           )
           .get({ ram: budget.ram, cpu: budget.cpu });
-        const holders = this.#db.query<{ id: number; who: string; ram: number; cpu: number }, []>("SELECT id, who, ram, cpu FROM permits WHERE state = 'held' ORDER BY id").all();
+        const holders = this.#db
+          .query<{ id: number; who: string; ram: number; cpu: number; pgid: number | null; state: PermitState }, []>("SELECT id, who, ram, cpu, pgid, state FROM permits WHERE state <> 'waiting' ORDER BY id")
+          .all();
         const queue = this.#db
           .query<{ who: string; ram: number; cpu: number; waited_ms: number; hungry: number }, { ram: number; cpu: number; now: number; hungry: number }>(
             `SELECT who, MIN(ram, $ram) AS ram, MIN(cpu, $cpu) AS cpu, $now - arrived_ms AS waited_ms,
@@ -270,7 +279,7 @@ export class PermitStore {
           budget,
           held: { ram: sums?.held_ram ?? 0, cpu: sums?.held_cpu ?? 0 },
           free: { ram: sums?.free_ram ?? budget.ram, cpu: sums?.free_cpu ?? budget.cpu },
-          holders: holders.map((h) => ({ id: h.id, who: h.who, foot: { ram: h.ram, cpu: h.cpu } })),
+          holders: holders.map((h) => ({ id: h.id, who: h.who, foot: { ram: h.ram, cpu: h.cpu }, group: h.pgid, ended: h.state === "leftover" })),
           queue: queue.map((q) => ({ who: q.who, foot: { ram: q.ram, cpu: q.cpu }, waitedMs: q.waited_ms, hungry: q.hungry === 1 })),
         };
       })
@@ -319,7 +328,7 @@ export class PermitStore {
 
   #dead(starts?: Map<number, number>): number[] {
     return this.#db
-      .query<Holder, []>("SELECT id, pid, pid_start, pgid, pgid_start FROM permits")
+      .query<Holder, []>("SELECT id, state, pid, pid_start, pgid, pgid_start FROM permits")
       .all()
       .filter((row) => !live(row, this.#opts, starts))
       .map((row) => row.id);

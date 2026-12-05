@@ -14,7 +14,7 @@ import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { budgetFor, defaultFootprint, permitKey, repoFor, statusMarkdown } from "../lib/permits.ts";
-import { OUTER_PERMIT, runInOuterPermit, runWithPermit } from "../lib/permit-run.ts";
+import { groupOf, OUTER_PERMIT, runInOuterPermit, runWithPermit } from "../lib/permit-run.ts";
 import { PermitStore } from "../lib/permit-store.ts";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
@@ -258,13 +258,15 @@ const defaultPrompt = (paths: Paths, role: Role, id: string): string =>
 /** Reserves the predicted peak of the command, runs it under the permit, and records the measured peak for the next run. */
 const permitCommand = async (paths: Paths, argv: string[], repo: string): Promise<void> => {
   if (["git", "gh"].includes(basename(unwrap(argv)[0] ?? ""))) throw new Error("bell-labs permit runs no git or gh command: a test needs neither, and their deny rules must see the command.");
-  if (process.env[OUTER_PERMIT]) {
-    const code = await runInOuterPermit(argv);
-    if (code !== 0) process.exitCode = code;
-    return;
-  }
   const store = PermitStore.open(paths.machine);
   try {
+    const outer = process.env[OUTER_PERMIT];
+    const group = outer ? groupOf(process.pid) : undefined;
+    if (outer && group !== undefined && store.holds(Number(outer), group)) {
+      const code = await runInOuterPermit(argv);
+      if (code !== 0) process.exitCode = code;
+      return;
+    }
     const key = permitKey(repo, argv);
     const foot = store.predict(key, defaultFootprint(budgetFor(paths.machine)));
     const lane = process.env.BELL_LABS_ID;

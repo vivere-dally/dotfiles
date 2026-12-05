@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_PERMIT_RUN_OPTS, runWithPermit, sampleGroup } from "../lib/permit-run.ts";
 import { PermitStore } from "../lib/permit-store.ts";
-import { type Footprint } from "../lib/permits.ts";
+import { type Footprint, statusMarkdown } from "../lib/permits.ts";
 import { init, pathsFor, run, writeJson, type Paths } from "../lib/state.ts";
 
 const CLI = join(import.meta.dir, "..", "bin", "bell-labs.ts");
@@ -132,6 +132,16 @@ describe("a command under a permit", () => {
     expect(lines).toEqual([expect.stringMatching(/^bell-labs permit: the release failed, and the ledger takes the permit back when this process ends: .* both whole numbers above 0$/)]);
   });
 
+  test("a command that leaves a process in its group keeps only the load of that process, and the status shows the group", async () => {
+    const code = await runWithPermit(["sh", "-c", "sleep 1 & exit 0"], { store, who: "api:sh", foot: { ram: 400, cpu: 100 }, onPeak: () => {} }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 60_000, firstSampleMs: 60_000 });
+    expect(code).toBe(0);
+    const status = store.status();
+    expect(status.holders).toHaveLength(1);
+    expect(status.holders[0].foot.ram).toBeLessThan(400);
+    expect(statusMarkdown(status)).toContain(`| ${status.holders[0].group}, the command ended |`);
+    await until(() => store.status().holders.length === 0, "the end of the group");
+  });
+
   test("a command that does not exist fails the run, records no footprint, and the permit is free again", async () => {
     const peaks: Footprint[] = [];
     await expect(runWithPermit(["no-such-command-bell-labs"], { store, who: "api:no-such", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) })).rejects.toThrow("no-such-command-bell-labs");
@@ -227,6 +237,24 @@ describe("the CLI", () => {
     const end = await Promise.race([outer.exited, Bun.sleep(5_000).then(() => "still waiting after 5 s")]);
     if (end !== 0) outer.kill("SIGKILL");
     expect([end, existsSync(marker)]).toEqual([0, true]);
+  });
+
+  test("a permit variable that names no held permit of the process group of the wrapper takes a normal permit, so a test suite under a permit still reaches its own ledger", () => {
+    const holder = open();
+    const held = holder.take("api-265 api:go test", { ram: 10, cpu: 10 });
+    for (const variable of ["999", String(held.id)]) {
+      const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--repo", "api", "--", "sh", "-c", "sleep 0.2"], {
+        encoding: "utf8",
+        cwd: paths.home,
+        env: { ...process.env, BELL_LABS_PERMIT: variable },
+      });
+      expect({ variable, status: ran.status, stderr: ran.stderr }).toEqual({ variable, status: 0, stderr: "" });
+    }
+    const db = new Database(join(paths.machine, "permits.db"), { readonly: true });
+    // The footprints table is STRICT, thus the count is an integer.
+    const runs = db.query<{ runs: number }, []>("SELECT COUNT(*) AS runs FROM footprints WHERE key = 'api:sh'").get()?.runs;
+    db.close();
+    expect(runs).toBe(2);
   });
 
   test("permit refuses git and gh, so that their deny rules see each such command", () => {

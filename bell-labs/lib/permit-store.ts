@@ -9,6 +9,8 @@ export type PermitState = "waiting" | "held";
 export type PermitStoreOpts = {
   /** The wrapper process whose permits this store takes. */
   pid: number;
+  /** The start of that process, in seconds since the epoch. */
+  pidStart: number;
   now: () => number;
   alive: (pid: number) => boolean;
   aliveGroup: (pgid: number) => boolean;
@@ -43,12 +45,23 @@ export const processStarts = (): Map<number, number> | undefined => {
   return starts;
 };
 
-export const DEFAULT_PERMIT_STORE_OPTS: PermitStoreOpts = { pid: process.pid, now: () => Date.now(), alive: (pid) => exists(pid), aliveGroup: (pgid) => exists(-pgid), starts: processStarts };
+export const DEFAULT_PERMIT_STORE_OPTS: PermitStoreOpts = {
+  pid: process.pid,
+  pidStart: Math.floor((Date.now() - process.uptime() * 1000) / 1000),
+  now: () => Date.now(),
+  alive: (pid) => exists(pid),
+  aliveGroup: (pgid) => exists(-pgid),
+  starts: processStarts,
+};
 
 /** The start check runs one `ps` of the machine, thus it runs at most once in this time for all the runs of the machine. */
 export const START_CHECK_MS = 5_000;
 
-/** procps on Linux derives a start from the boot time, which moves with the clock, thus two reads of one process can differ by a second. A pid that the system gives again starts much later. */
+/**
+ * A start that the clock of a process gives and the start that `ps` reads can differ by a second: `ps` drops the
+ * fraction, and procps on Linux derives a start from the boot time, which moves with the clock. A pid that the
+ * system gives again starts much later.
+ */
 const START_SLACK_S = 2;
 
 /** The peak stays reserved for this many runs, so one large run holds its reservation until it scrolls out. */
@@ -72,12 +85,12 @@ CREATE TABLE permits (
   cpu        INTEGER NOT NULL CHECK (cpu >= 0),
   state      TEXT    NOT NULL CHECK (state IN ('waiting', 'held')),
   pid        INTEGER NOT NULL,
-  -- NULL when ps failed: the start check then skips the process.
-  pid_start  INTEGER,
+  pid_start  INTEGER NOT NULL,
   pgid       INTEGER,
   pgid_start INTEGER,
   arrived_ms INTEGER NOT NULL,
-  granted_ms INTEGER
+  granted_ms INTEGER,
+  CHECK ((pgid IS NULL) = (pgid_start IS NULL))
 ) STRICT;
 
 CREATE TABLE footprints (
@@ -117,14 +130,14 @@ WHERE id = (
 )
 RETURNING id`;
 
-type Holder = { id: number; pid: number; pid_start: number | null; pgid: number | null; pgid_start: number | null };
+type Holder = { id: number; pid: number; pid_start: number; pgid: number | null; pgid_start: number | null };
 
 /** A run is live while its wrapper lives, or while the process group of its command lives: a wrapper that a SIGKILL ends leaves the command running on its share. */
 const live = (row: Holder, opts: PermitStoreOpts, starts?: Map<number, number>): boolean => {
-  const same = (pid: number, start: number | null) => !starts || start === null || Math.abs((starts.get(pid) ?? -Infinity) - start) <= START_SLACK_S;
+  const same = (pid: number, start: number) => !starts || Math.abs((starts.get(pid) ?? -Infinity) - start) <= START_SLACK_S;
   const wrapper = opts.alive(row.pid) && same(row.pid, row.pid_start);
   // POSIX gives no pid again while a process group of that id exists, thus a live group whose leader is gone is the group of the run.
-  const group = row.pgid !== null && opts.aliveGroup(row.pgid) && (!starts?.has(row.pgid) || same(row.pgid, row.pgid_start));
+  const group = row.pgid !== null && row.pgid_start !== null && opts.aliveGroup(row.pgid) && (!starts?.has(row.pgid) || same(row.pgid, row.pgid_start));
   return wrapper || group;
 };
 
@@ -183,14 +196,13 @@ export class PermitStore {
 
   /** Puts the run in the queue and admits what fits. The share of the answer is the reservation: at most the budget. */
   take(who: string, foot: Footprint): { id: number; state: PermitState; foot: Footprint } {
-    const start = this.#startOf(this.#opts.pid);
     return this.#db
       .transaction(() => {
         const now = this.#opts.now();
         const budget = budgetFor(this.#machine);
         const { lastInsertRowid } = this.#db
           .query("INSERT INTO permits (who, ram, cpu, state, pid, pid_start, arrived_ms) VALUES ($who, $ram, $cpu, 'waiting', $pid, $start, $now)")
-          .run({ who, ram: foot.ram, cpu: foot.cpu, pid: this.#opts.pid, start, now });
+          .run({ who, ram: foot.ram, cpu: foot.cpu, pid: this.#opts.pid, start: this.#opts.pidStart, now });
         const id = Number(lastInsertRowid);
         this.#settle(now, budget);
         return this.#permit(id, budget);
@@ -210,16 +222,25 @@ export class PermitStore {
       .immediate();
   }
 
-  /** Records the process group of the command, so that the permit stays held while the command runs, also after its wrapper ends. */
+  /**
+   * Records the process group of the command, so that the permit stays held while the command runs, also after its
+   * wrapper ends. The wrapper calls it right after the spawn, thus its clock gives the start of the group leader, and
+   * no `ps` delays the write.
+   */
   attach(id: number, pgid: number): void {
-    this.#db.query("UPDATE permits SET pgid = $pgid, pgid_start = $start WHERE id = $id").run({ id, pgid, start: this.#startOf(pgid) });
+    this.#db.query("UPDATE permits SET pgid = $pgid, pgid_start = $start WHERE id = $id").run({ id, pgid, start: Math.floor(this.#opts.now() / 1000) });
   }
 
-  /** The release admits the runs that fit, in the same transaction: a waiting run sees its grant at its next poll. */
+  /**
+   * The release admits the runs that fit, in the same transaction: a waiting run sees its grant at its next poll. A
+   * command can end and leave processes in its group. The machine still carries their load, thus the row stays, and
+   * it goes with the group.
+   */
   release(id: number): void {
     this.#db
       .transaction(() => {
-        this.#db.query("DELETE FROM permits WHERE id = $id").run({ id });
+        const pgid = this.#db.query<{ pgid: number | null }, { id: number }>("SELECT pgid FROM permits WHERE id = $id").get({ id })?.pgid ?? null;
+        if (pgid === null || !this.#opts.aliveGroup(pgid)) this.#db.query("DELETE FROM permits WHERE id = $id").run({ id });
         this.#settle(this.#opts.now(), budgetFor(this.#machine));
       })
       .immediate();
@@ -329,12 +350,6 @@ export class PermitStore {
         )
         .get({ now, every: START_CHECK_MS }) !== null
     );
-  }
-
-  #startOf(pid: number): number | null {
-    const starts = this.#opts.starts();
-    if (!starts) console.error(PS_FAILED);
-    return starts?.get(pid) ?? null;
   }
 
   #permit(id: number, budget: Footprint): { id: number; state: PermitState; foot: Footprint } {

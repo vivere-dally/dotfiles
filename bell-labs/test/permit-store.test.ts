@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PermitStore, processStarts, REMEMBERED_KEYS, REMEMBERED_RUNS, START_CHECK_MS } from "../lib/permit-store.ts";
+import { DEFAULT_PERMIT_STORE_OPTS, PermitStore, processStarts, REMEMBERED_KEYS, REMEMBERED_RUNS, START_CHECK_MS } from "../lib/permit-store.ts";
 import { type Footprint, HUNGRY_AFTER_MS, statusMarkdown } from "../lib/permits.ts";
 import { writeJson } from "../lib/state.ts";
 
@@ -33,7 +33,7 @@ afterEach(() => {
 /** The store of one wrapper process. The process lives until the test removes it from `procs`. */
 const wrapper = (pid: number): PermitStore => {
   procs.set(pid, 0);
-  const store = PermitStore.open(machine, { pid, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => (psFails ? undefined : new Map(procs)) });
+  const store = PermitStore.open(machine, { pid, pidStart: 0, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => (psFails ? undefined : new Map(procs)) });
   stores.push(store);
   return store;
 };
@@ -160,6 +160,45 @@ describe("the liveness of a permit", () => {
     const held = a.take("a", f(70));
     a.attach(held.id, 500);
     groups.add(500);
+    procs.delete(101);
+    const b = wrapper(102);
+    expect(b.status().holders.map((h) => h.who)).toEqual(["a"]);
+    groups.delete(500);
+    expect(b.status().holders).toEqual([]);
+  });
+
+  test("attach runs no ps before its write, so a wrapper that dies during a ps leaves its share to the group", () => {
+    const other = wrapper(102);
+    let dying = false;
+    procs.set(101, 0);
+    const a = PermitStore.open(machine, {
+      pid: 101,
+      pidStart: 0,
+      now: () => now,
+      alive: (p) => procs.has(p),
+      aliveGroup: (g) => groups.has(g),
+      starts: () => {
+        if (dying) {
+          procs.delete(101);
+          other.status();
+        }
+        return new Map(procs);
+      },
+    });
+    stores.push(a);
+    const held = a.take("a", f(70));
+    groups.add(500);
+    dying = true;
+    a.attach(held.id, 500);
+    expect(other.status().holders.map((h) => h.who)).toEqual(["a"]);
+  });
+
+  test("a release while the command group still runs keeps the share until the group ends", () => {
+    const a = wrapper(101);
+    const held = a.take("a", f(70));
+    a.attach(held.id, 500);
+    groups.add(500);
+    a.release(held.id);
     procs.delete(101);
     const b = wrapper(102);
     expect(b.status().holders.map((h) => h.who)).toEqual(["a"]);
@@ -296,6 +335,16 @@ describe("the footprint history", () => {
 });
 
 describe("with the real machine", () => {
+  test("the clock gives the start that ps reads, for this process and for a child at its spawn", async () => {
+    const child = Bun.spawn(["sleep", "1"]);
+    const spawned = Math.floor(Date.now() / 1000);
+    const starts = processStarts();
+    child.kill();
+    await child.exited;
+    expect(Math.abs((starts?.get(process.pid) ?? 0) - DEFAULT_PERMIT_STORE_OPTS.pidStart)).toBeLessThanOrEqual(2);
+    expect(Math.abs((starts?.get(child.pid) ?? 0) - spawned)).toBeLessThanOrEqual(2);
+  });
+
   test("processStarts reads the start of this process, the same under another TZ", () => {
     const expected = Math.round((Date.now() - process.uptime() * 1000) / 1000);
     expect(Math.abs((processStarts()?.get(process.pid) ?? 0) - expected)).toBeLessThanOrEqual(2);

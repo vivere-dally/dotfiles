@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { unwrap } from "../../llm-capabilities/ste/shell.ts";
 import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, dijkstraWatch, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
@@ -13,7 +14,7 @@ import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { budgetFor, defaultFootprint, permitKey, repoFor, statusMarkdown } from "../lib/permits.ts";
-import { runWithPermit } from "../lib/permit-run.ts";
+import { OUTER_PERMIT, runInOuterPermit, runWithPermit } from "../lib/permit-run.ts";
 import { PermitStore } from "../lib/permit-store.ts";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
@@ -77,7 +78,9 @@ const flag = (args: string[], name: string): string | undefined => {
   return at >= 0 ? args[at + 1] : undefined;
 };
 
-const main = async (argv: string[]): Promise<unknown> => {
+const main = async (all: string[]): Promise<unknown> => {
+  // `--` ends the words of bell-labs: `permit` runs each word after it as the command, with the flags of that command.
+  const argv = all.includes("--") ? all.slice(0, all.indexOf("--")) : all;
   const home = flag(argv, "--home") ?? process.env.BELL_LABS_HOME ?? process.cwd();
   const valued = new Set(["--home", "--lane", "--cwd", "--profile", "--prompt", "--lines", "--timeout", "--harness", "--issue", "--base", "--head", "--pr", "--difficulty", "--raise", "--repo", "--machine"]);
   const args = argv.filter((a, i) => !a.startsWith("--") && !valued.has(argv[i - 1] ?? ""));
@@ -190,8 +193,8 @@ const main = async (argv: string[]): Promise<unknown> => {
           store.close();
         }
       }
-      const at = argv.indexOf("--");
-      const run = argv.slice(at + 1);
+      const at = all.indexOf("--");
+      const run = all.slice(at + 1);
       if (at < 0 || run.length === 0) throw new Error(`permit takes -- <command>\n\n${USAGE}`);
       await permitCommand(paths, run, flag(argv, "--repo") ?? repoFor(paths, process.cwd()));
       return undefined;
@@ -254,6 +257,12 @@ const defaultPrompt = (paths: Paths, role: Role, id: string): string =>
 
 /** Reserves the predicted peak of the command, runs it under the permit, and records the measured peak for the next run. */
 const permitCommand = async (paths: Paths, argv: string[], repo: string): Promise<void> => {
+  if (["git", "gh"].includes(basename(unwrap(argv)[0] ?? ""))) throw new Error("bell-labs permit runs no git or gh command: a test needs neither, and their deny rules must see the command.");
+  if (process.env[OUTER_PERMIT]) {
+    const code = await runInOuterPermit(argv);
+    if (code !== 0) process.exitCode = code;
+    return;
+  }
   const store = PermitStore.open(paths.machine);
   try {
     const key = permitKey(repo, argv);

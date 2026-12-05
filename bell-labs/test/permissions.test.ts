@@ -77,12 +77,12 @@ describe("the push guard hook", () => {
   type Hooks = Record<string, { matcher?: string; hooks: { command: string; if?: string }[] }[]>;
   const guard = (hooks: Hooks | undefined) => (hooks?.PreToolUse ?? []).flatMap((group) => group.hooks.filter((h) => h.command.endsWith(" guard-push")).map((h) => ({ ...h, matcher: group.matcher })));
 
-  test("each Ken and Dijkstra runs the push guard before each git command, also one under the permit wrapper", () => {
+  test("each Ken and Dijkstra runs the push guard before each git command", () => {
     const hooks = (JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { hooks: Hooks }).hooks;
-    expect(guard(hooks).map((h) => h.if)).toEqual(["Bash(git *)", "Bash(bell-labs permit -- git *)"]);
+    expect(guard(hooks).map((h) => h.if)).toEqual(["Bash(git *)"]);
   });
 
-  test("Linus gets both next to its own hooks", () => {
+  test("Linus gets the push guard next to its own hooks", () => {
     const root = mkdtempSync(join(tmpdir(), "bell-labs-guard-"));
     mkdirSync(join(root, "work"));
     const paths = pathsFor(join(root, "work"), join(root, "machine"));
@@ -92,7 +92,7 @@ describe("the push guard hook", () => {
     writeLinusSettings(paths);
     writeLinusSettings(paths);
     const hooks = (JSON.parse(readFileSync(join(paths.home, ".claude", "settings.json"), "utf8")) as { hooks: Hooks }).hooks;
-    expect(guard(hooks)).toHaveLength(2);
+    expect(guard(hooks)).toHaveLength(1);
     expect(hooks.PreToolUse[0].hooks[0].command).toBe("mine");
     expect(hooks.SessionStart).toHaveLength(1);
   });
@@ -122,6 +122,24 @@ describe("the protocol commands in Pi", () => {
       }
     });
   }
+
+  test("the permission gate judges the command inside the permit wrapper as it judges the bare command", async () => {
+    process.env.PI_GATE_MODE = "unattended";
+    try {
+      const toolCall = gate();
+      const judge = (command: string) => toolCall({ toolName: "bash", input: { command } }, ctx);
+      for (const bare of ["git push --force origin main", "rm -rf /", "git reset --hard", "touch /etc/bell-labs-gate"]) {
+        const decision = await judge(bare);
+        expect({ bare, block: decision?.block }).toEqual({ bare, block: true });
+        for (const wrapped of [`bell-labs permit -- ${bare}`, `bell-labs permit --repo api -- ${bare}`]) {
+          expect({ wrapped, decision: await judge(wrapped) }).toEqual({ wrapped, decision });
+        }
+      }
+      expect(await judge("bell-labs permit --repo api -- bun test")).toBeUndefined();
+    } finally {
+      delete process.env.PI_GATE_MODE;
+    }
+  });
 
   test("the deny rules of the Bell Labs extension block no command", () => {
     const matchers = denyMatchers((JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions: { deny: string[] } }).permissions.deny);

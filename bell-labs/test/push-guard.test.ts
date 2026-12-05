@@ -44,7 +44,6 @@ describe("a force-push with a lease", () => {
       "git push --force-with-lease origin refs/heads/fix/12-thing",
       "git push --force-with-lease",
       `git -C ${clone} push --force-with-lease origin fix/12-thing`,
-      "bell-labs permit -- git push --force-with-lease origin fix/12-thing",
     ]) {
       expect({ command, decision: judge(command) }).toEqual({ command, decision: "allow" });
     }
@@ -58,8 +57,6 @@ describe("a force-push with a lease", () => {
       "git push --force-with-lease origin HEAD:refs/heads/trunk",
       "git push --force-with-lease origin main",
       "git push --force-with-lease origin fix/12-thing master",
-      "bell-labs permit -- git push --force-with-lease origin trunk",
-      "bell-labs permit -- git push --force-with-lease origin fix/12-thing:trunk",
     ]) {
       expect({ command, decision: judge(command) }).toEqual({ command, decision: "deny" });
     }
@@ -103,6 +100,8 @@ describe("each other push is left to the normal permission flow", () => {
       'git push --force-with-lease origin "fix/12-thing"',
       "git status",
       "echo git push --force-with-lease origin fix/12-thing",
+      "env GIT_SSH_COMMAND=/tmp/x git push --force-with-lease origin fix/12-thing",
+      "bell-labs permit -- git push --force-with-lease origin fix/12-thing",
     ]) {
       expect({ command, decision: judge(command) }).toEqual({ command, decision: undefined });
     }

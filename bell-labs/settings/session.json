@@ -70,16 +70,6 @@
             "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/bell-labs.ts\" guard-push"
           }
         ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "if": "Bash(bell-labs permit -- git *)",
-            "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/bell-labs.ts\" guard-push"
-          }
-        ]
       }
     ]
   },

@@ -25,6 +25,23 @@ export const sampleGroup = (pgid: number): Footprint | undefined => {
 
 export const DEFAULT_PERMIT_RUN_OPTS: PermitRunOpts = { sampleMs: 1_000, firstSampleMs: 100, pollMs: 500, ps: sampleGroup };
 
+/** The command of a permit gets the id of the permit in this variable, so that a permit inside it knows that it runs under one. */
+export const OUTER_PERMIT = "BELL_LABS_PERMIT";
+
+const exitOf = (code: number | null, signal: NodeJS.Signals | null): number => code ?? (signal ? 128 + constants.signals[signal] : 1);
+
+/**
+ * A permit inside a permit, for example a recipe that wraps its own test command, runs its command in the process
+ * group of the outer command. The outer permit covers it, and the outer sampler measures it. A second permit would
+ * wait for a share that the outer run holds, and the outer run waits for the command.
+ */
+export const runInOuterPermit = (argv: string[]): Promise<number> =>
+  new Promise((ok, fail) => {
+    const child = spawn(argv[0], argv.slice(1), { stdio: "inherit" });
+    child.once("error", fail);
+    child.once("exit", (code, signal) => ok(exitOf(code, signal)));
+  });
+
 /**
  * Runs a command under a permit: takes the reservation, polls the ledger until the permit is held, starts
  * the command in its own process group, samples the group while it runs, and gives the measured peak to
@@ -40,16 +57,21 @@ export const runWithPermit = async (argv: string[], permit: PermitRun, opts: Per
     while (store.state(taken.id) === "waiting") await Bun.sleep(opts.pollMs);
     return await runHeld(argv, permit, taken.id, opts);
   } finally {
-    store.release(taken.id);
+    try {
+      store.release(taken.id);
+    } catch (error) {
+      // The exit of the command is the result of the run. The row of a wrapper that ends goes at a later transaction of the ledger.
+      console.error(`bell-labs permit: the release failed, and the ledger takes the permit back when this process ends: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 };
 
 const runHeld = async (argv: string[], permit: PermitRun, id: number, opts: PermitRunOpts): Promise<number> => {
   // The command runs in a new process group, thus one `ps` of the machine gives its whole tree, and a signal to the wrapper reaches the tree and only the tree.
-  const child: ChildProcess = spawn(argv[0], argv.slice(1), { detached: true, stdio: "inherit" });
+  const child: ChildProcess = spawn(argv[0], argv.slice(1), { detached: true, stdio: "inherit", env: { ...process.env, [OUTER_PERMIT]: String(id) } });
   const exited = new Promise<number>((ok, fail) => {
     child.once("error", fail);
-    child.once("exit", (code, signal) => ok(code ?? (signal ? 128 + constants.signals[signal] : 1)));
+    child.once("exit", (code, signal) => ok(exitOf(code, signal)));
   });
 
   let peak: Footprint | undefined;

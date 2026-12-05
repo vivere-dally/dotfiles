@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_PERMIT_RUN_OPTS, runWithPermit, sampleGroup } from "../lib/permit-run.ts";
@@ -118,6 +118,20 @@ describe("a command under a permit", () => {
     expect(store.status().holders).toEqual([]);
   });
 
+  test("a ledger error at the release keeps the exit of the command, and warns", async () => {
+    const file = join(paths.machine, "permits.json");
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (line: string) => void lines.push(line);
+    try {
+      const code = await runWithPermit(["sh", "-c", `printf '{"budget":{"ram":-1,"cpu":1}}' > ${file}; exit 3`], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: () => {} });
+      expect(code).toBe(3);
+    } finally {
+      console.error = original;
+    }
+    expect(lines).toEqual([expect.stringMatching(/^bell-labs permit: the release failed, and the ledger takes the permit back when this process ends: .* both whole numbers above 0$/)]);
+  });
+
   test("a command that does not exist fails the run, records no footprint, and the permit is free again", async () => {
     const peaks: Footprint[] = [];
     await expect(runWithPermit(["no-such-command-bell-labs"], { store, who: "api:no-such", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) })).rejects.toThrow("no-such-command-bell-labs");
@@ -183,6 +197,43 @@ describe("the CLI", () => {
     expect(store.status().holders.map((h) => h.who)).toEqual(["api:sh"]);
     await until(() => existsSync(marker), "the end of the command");
     await until(() => store.status().holders.length === 0, "the release of the share");
+  });
+
+  test("the wrapper reads its own flags and words only before --, so the wrapped command keeps them", () => {
+    const user = join(paths.home, "user");
+    const other = join(paths.home, "other");
+    const bin = join(paths.home, "bin");
+    mkdirSync(user);
+    mkdirSync(bin);
+    writeFileSync(join(bin, "status"), "#!/bin/sh\nsleep 0.2\necho ran \"$@\"\n", { mode: 0o755 });
+    const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "permit", "--", "status", "--machine", other, "--repo", "owner/name", "--harness", "nope"], {
+      encoding: "utf8",
+      cwd: paths.home,
+      env: { ...process.env, HOME: user, PATH: `${bin}:${process.env.PATH}` },
+    });
+    expect([ran.status, ran.stdout, ran.stderr]).toEqual([0, `ran --machine ${other} --repo owner/name --harness nope\n`, ""]);
+    expect(existsSync(other)).toBe(false);
+    const own = PermitStore.open(join(user, ".bell-labs"));
+    opened.push(own);
+    expect(own.predict("work:status", { ram: -1, cpu: -1 }).ram).toBeGreaterThanOrEqual(0);
+  });
+
+  test("a permit inside a permit runs its command under the outer permit, so the inner run cannot wait for a share that the outer run holds", async () => {
+    writeJson(join(paths.machine, "permits.json"), { budget: { ram: 100, cpu: 100 } });
+    store.record("api:sh", { ram: 5000, cpu: 5000 });
+    const marker = join(paths.home, "inner");
+    const inner = [process.execPath, CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--repo", "api", "--", "sh", "-c", `touch ${marker}`];
+    const outer = cliApart("permit", "--repo", "api", "--", ...inner);
+    const end = await Promise.race([outer.exited, Bun.sleep(5_000).then(() => "still waiting after 5 s")]);
+    if (end !== 0) outer.kill("SIGKILL");
+    expect([end, existsSync(marker)]).toEqual([0, true]);
+  });
+
+  test("permit refuses git and gh, so that their deny rules see each such command", () => {
+    for (const command of [["git", "status"], ["/usr/bin/git", "status"], ["env", "GIT_TRACE=1", "git", "status"], ["gh", "pr", "merge", "5", "--admin"]]) {
+      const refused = cli("permit", "--repo", "api", "--", ...command);
+      expect({ command, status: refused.status, stderr: refused.stderr.split("\n")[0] }).toEqual({ command, status: 1, stderr: "bell-labs permit runs no git or gh command: a test needs neither, and their deny rules must see the command." });
+    }
   });
 
   test("permit stop and permit-server are not commands, permit with no command is a usage error, and permit status works with no permits.db", () => {

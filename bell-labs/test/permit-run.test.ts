@@ -261,7 +261,7 @@ describe("the CLI", () => {
     expect([end, existsSync(marker)]).toEqual([0, true]);
   });
 
-  test("a permit variable that names no held permit of the process group of the wrapper takes a normal permit, so a test suite under a permit still reaches its own ledger", () => {
+  test("a permit variable that names no held permit, or has a wrong token, takes a normal permit, so a test suite under a permit still reaches its own ledger", () => {
     const holder = open();
     const held = holder.take("api-265 api:go test", { ram: 10, cpu: 10 });
     for (const variable of ["999", String(held.id), `${held.id}:not-the-token`]) {

@@ -207,6 +207,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 - `bell-labs permit` refuses a plain `git` or `gh` command, because a test needs neither, and their deny rules must see the command.
 - A permit inside a permit runs its command under the outer permit, with no second permit. A second permit would wait for a share that the outer run holds. `BELL_LABS_PERMIT` gives the command of a permit the id and a random token of that permit. The inner wrapper trusts the variable only when its ledger holds that permit with that token. Thus `setsid` or a shell with job control between the two wrappers does not matter.
 - A tool that clears the environment, for example `env -i`, hides the outer permit from the inner wrapper. Then the inner run can wait for a share that the outer run holds, and the queue stops.
+- A process that leaves the process group of the command, for example under `setsid` or as a daemon, counts while the command runs. After the command ends, the ledger does not count it.
 - `--` ends the flags of `bell-labs permit`. A flag after it, for example `--repo`, belongs to the command.
 - Each test run uses limited parallelism (`go test -p`, vitest `--maxWorkers`), because that lowers its real peak. Lint runs do not take a permit.
 - The test entry point of each repo (for example `just test`) goes through `bell-labs permit`. The prompts tell lanes to use it.

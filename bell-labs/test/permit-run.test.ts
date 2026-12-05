@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_PERMIT_RUN_OPTS, runWithPermit, sampleGroup } from "../lib/permit-run.ts";
+import { DEFAULT_PERMIT_RUN_OPTS, runWithPermit, sampleRun } from "../lib/permit-run.ts";
 import { PermitStore } from "../lib/permit-store.ts";
 import { type Footprint, statusMarkdown } from "../lib/permits.ts";
 import { init, pathsFor, run, writeJson, type Paths } from "../lib/state.ts";
@@ -31,6 +31,20 @@ const open = (): PermitStore => {
   const s = PermitStore.open(paths.machine);
   opened.push(s);
   return s;
+};
+
+/** Starts its command in a new session and process group, as `setsid` does. macOS has no setsid command. */
+const writeApart = (): string => {
+  const file = join(paths.home, "apart.ts");
+  writeFileSync(
+    file,
+    `import { spawn } from "node:child_process";
+const [command, ...args] = process.argv.slice(2);
+const child = spawn(command, args, { detached: true, stdio: "inherit" });
+child.on("exit", (code) => process.exit(code ?? 1));
+`,
+  );
+  return file;
 };
 
 /** Waits on the condition itself, with a deadline. */
@@ -63,18 +77,18 @@ describe("a command under a permit", () => {
     expect([code, peaks]).toEqual([0, [{ ram: 7, cpu: 2 }]]);
   });
 
-  test("sampleGroup sums the RSS and the CPU of each process of a group, from the real ps, also under a locale with a decimal comma", async () => {
+  test("sampleRun sums the RSS and the CPU of each process of a group, from the real ps, also under a locale with a decimal comma", async () => {
     const pgid = Number(run("ps", ["-o", "pgid=", "-p", String(process.pid)]).out);
     process.env.LC_ALL = "de_DE.UTF-8";
     try {
-      const own = sampleGroup(pgid);
+      const own = sampleRun(pgid);
       expect(own?.ram).toBeGreaterThan(0);
       expect(Number.isFinite(own?.ram)).toBe(true);
       expect(Number.isFinite(own?.cpu)).toBe(true);
     } finally {
       delete process.env.LC_ALL;
     }
-    expect(sampleGroup(-1)).toBeUndefined();
+    expect(sampleRun(-1)).toBeUndefined();
     let peak: Footprint | undefined;
     const code = await runWithPermit([process.execPath, "-e", "const b = Buffer.alloc(96 << 20); b.fill(1); await Bun.sleep(700)"], { store, who: "api:bun -e", foot: { ram: 400, cpu: 100 }, onPeak: (foot) => (peak = foot) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 150, firstSampleMs: 150 });
     expect(code).toBe(0);
@@ -116,6 +130,14 @@ describe("a command under a permit", () => {
     const code = await runWithPermit(["sh", "-c", "kill -TERM $$"], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: () => {} });
     expect(code).toBe(143);
     expect(store.status().holders).toEqual([]);
+  });
+
+  test("the sampler counts a descendant of the command that runs in a new process group", async () => {
+    let peak: Footprint | undefined;
+    const alloc = "const b = Buffer.alloc(256 << 20); b.fill(1); await Bun.sleep(700)";
+    const code = await runWithPermit([process.execPath, writeApart(), process.execPath, "-e", alloc], { store, who: "api:bun", foot: { ram: 400, cpu: 100 }, onPeak: (foot) => (peak = foot) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 150, firstSampleMs: 150 });
+    expect(code).toBe(0);
+    expect(peak?.ram).toBeGreaterThanOrEqual(200);
   });
 
   test("a ledger error at the release keeps the exit of the command, and warns", async () => {
@@ -242,7 +264,7 @@ describe("the CLI", () => {
   test("a permit variable that names no held permit of the process group of the wrapper takes a normal permit, so a test suite under a permit still reaches its own ledger", () => {
     const holder = open();
     const held = holder.take("api-265 api:go test", { ram: 10, cpu: 10 });
-    for (const variable of ["999", String(held.id)]) {
+    for (const variable of ["999", String(held.id), `${held.id}:not-the-token`]) {
       const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--repo", "api", "--", "sh", "-c", "sleep 0.2"], {
         encoding: "utf8",
         cwd: paths.home,
@@ -254,7 +276,23 @@ describe("the CLI", () => {
     // The footprints table is STRICT, thus the count is an integer.
     const runs = db.query<{ runs: number }, []>("SELECT COUNT(*) AS runs FROM footprints WHERE key = 'api:sh'").get()?.runs;
     db.close();
-    expect(runs).toBe(2);
+    expect(runs).toBe(3);
+  });
+
+  test("a permit inside a permit that runs in a new process group, as under setsid, still runs under the outer permit", async () => {
+    writeJson(join(paths.machine, "permits.json"), { budget: { ram: 100, cpu: 100 } });
+    store.record("api:sh", { ram: 5000, cpu: 5000 });
+    const marker = join(paths.home, "inner-apart");
+    const inner = [process.execPath, CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--repo", "api", "--", "sh", "-c", `touch ${marker}`];
+    const outer = cliApart("permit", "--repo", "api", "--", process.execPath, writeApart(), ...inner);
+    try {
+      const end = await Promise.race([outer.exited, Bun.sleep(5_000).then(() => "still waiting after 5 s")]);
+      expect([end, existsSync(marker)]).toEqual([0, true]);
+    } finally {
+      outer.kill("SIGKILL");
+      // A failed run leaves the inner wrapper in its own session, where it waits for ever.
+      run("pkill", ["-f", marker]);
+    }
   });
 
   test("permit refuses git and gh, so that their deny rules see each such command", () => {

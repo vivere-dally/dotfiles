@@ -14,7 +14,7 @@ import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { budgetFor, defaultFootprint, permitKey, repoFor, statusMarkdown } from "../lib/permits.ts";
-import { groupOf, OUTER_PERMIT, runInOuterPermit, runWithPermit } from "../lib/permit-run.ts";
+import { OUTER_PERMIT, runInOuterPermit, runWithPermit } from "../lib/permit-run.ts";
 import { PermitStore } from "../lib/permit-store.ts";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
@@ -260,9 +260,8 @@ const permitCommand = async (paths: Paths, argv: string[], repo: string): Promis
   if (["git", "gh"].includes(basename(unwrap(argv)[0] ?? ""))) throw new Error("bell-labs permit runs no git or gh command: a test needs neither, and their deny rules must see the command.");
   const store = PermitStore.open(paths.machine);
   try {
-    const outer = process.env[OUTER_PERMIT];
-    const group = outer ? groupOf(process.pid) : undefined;
-    if (outer && group !== undefined && store.holds(Number(outer), group)) {
+    const [outerId, outerToken] = (process.env[OUTER_PERMIT] ?? "").split(":");
+    if (outerToken && store.holds(Number(outerId), outerToken)) {
       const code = await runInOuterPermit(argv);
       if (code !== 0) process.exitCode = code;
       return;

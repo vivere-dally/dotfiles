@@ -8,38 +8,48 @@ export type PermitRunOpts = { sampleMs: number; firstSampleMs: number; pollMs: n
 
 export type PermitRun = { store: PermitStore; who: string; foot: Footprint; onPeak: (peak: Footprint) => void };
 
-/** Sums the RSS and the CPU of each process of the group. A shared page counts once per process, which errs on the side of the budget. */
-export const sampleGroup = (pgid: number): Footprint | undefined => {
+/**
+ * Sums the RSS and the CPU of each process of the run: the process group of the command, and each descendant of a
+ * process of that group, also one in a new group, for example under `setsid` or a shell with job control. A shared
+ * page counts once per process, which errs on the side of the budget.
+ */
+export const sampleRun = (pgid: number): Footprint | undefined => {
   // A locale with a decimal comma makes ps print "3,2", thus ps runs in the C locale.
-  const r = run("ps", ["-axo", "pgid=,rss=,pcpu="], undefined, undefined, { ...process.env, LC_ALL: "C" });
+  const r = run("ps", ["-axo", "pid=,ppid=,pgid=,rss=,pcpu="], undefined, undefined, { ...process.env, LC_ALL: "C" });
+  const rows: { pid: number; ppid: number; pgid: number; foot: Footprint }[] = [];
+  for (const line of r.out.split("\n")) {
+    const [pid, ppid, group, rss, cpu] = line.trim().split(/\s+/).map(Number);
+    if ([pid, ppid, group, rss, cpu].every(Number.isFinite)) rows.push({ pid, ppid, pgid: group, foot: { ram: rss / 1024, cpu } });
+  }
+  const children = new Map<number, typeof rows>();
+  for (const row of rows) {
+    const siblings = children.get(row.ppid);
+    if (siblings) siblings.push(row);
+    else children.set(row.ppid, [row]);
+  }
+  const queue = rows.filter((row) => row.pgid === pgid);
+  const seen = new Set<number>();
   let foot: Footprint | undefined;
-  for (const row of r.out.split("\n")) {
-    const [group, rss, cpu] = row.trim().split(/\s+/);
-    const ram = Number(rss) / 1024;
-    const core = Number(cpu);
-    if (group !== String(pgid) || !Number.isFinite(ram) || !Number.isFinite(core)) continue;
-    foot = add(foot ?? { ram: 0, cpu: 0 }, { ram, cpu: core });
+  for (let row = queue.pop(); row; row = queue.pop()) {
+    if (seen.has(row.pid)) continue;
+    seen.add(row.pid);
+    foot = add(foot ?? { ram: 0, cpu: 0 }, row.foot);
+    queue.push(...(children.get(row.pid) ?? []));
   }
   return foot && { ram: Math.round(foot.ram), cpu: Math.round(foot.cpu) };
 };
 
-/** The process group of a process, from `ps`, because Node has no getpgid. */
-export const groupOf = (pid: number): number | undefined => {
-  const pgid = Number(run("ps", ["-o", "pgid=", "-p", String(pid)]).out);
-  return Number.isInteger(pgid) && pgid > 0 ? pgid : undefined;
-};
+export const DEFAULT_PERMIT_RUN_OPTS: PermitRunOpts = { sampleMs: 1_000, firstSampleMs: 100, pollMs: 500, ps: sampleRun };
 
-export const DEFAULT_PERMIT_RUN_OPTS: PermitRunOpts = { sampleMs: 1_000, firstSampleMs: 100, pollMs: 500, ps: sampleGroup };
-
-/** The command of a permit gets the id of the permit in this variable, so that a permit inside it knows that it runs under one. */
+/** The command of a permit gets `<id>:<token>` of the permit in this variable, so that a permit inside it can prove that it runs under that permit. */
 export const OUTER_PERMIT = "BELL_LABS_PERMIT";
 
 const exitOf = (code: number | null, signal: NodeJS.Signals | null): number => code ?? (signal ? 128 + constants.signals[signal] : 1);
 
 /**
- * A permit inside a permit, for example a recipe that wraps its own test command, runs its command in the process
- * group of the outer command. The outer permit covers it, and the outer sampler measures it. A second permit would
- * wait for a share that the outer run holds, and the outer run waits for the command.
+ * A permit inside a permit, for example a recipe that wraps its own test command, runs its command under the outer
+ * permit. The outer sampler measures it as a descendant of the outer command. A second permit would wait for a share
+ * that the outer run holds, and the outer run waits for the command.
  */
 export const runInOuterPermit = (argv: string[]): Promise<number> =>
   new Promise((ok, fail) => {
@@ -62,7 +72,7 @@ export const runWithPermit = async (argv: string[], permit: PermitRun, opts: Per
     // The line names the share that the ledger reserves, which is at most the budget, not the prediction.
     if (taken.state === "waiting") console.error(`bell-labs permit: ${permit.who} waits for ${fmt(taken.foot)}. bell-labs permit status shows the queue.`);
     while (store.state(taken.id) === "waiting") await Bun.sleep(opts.pollMs);
-    const ran = await runHeld(argv, permit, taken.id, opts);
+    const ran = await runHeld(argv, permit, taken.id, taken.token, opts);
     leftover = ran.leftover;
     return ran.code;
   } finally {
@@ -76,9 +86,9 @@ export const runWithPermit = async (argv: string[], permit: PermitRun, opts: Per
 };
 
 /** The exit of the command, and the load of the processes that it left in its group, if any. */
-const runHeld = async (argv: string[], permit: PermitRun, id: number, opts: PermitRunOpts): Promise<{ code: number; leftover?: Footprint }> => {
+const runHeld = async (argv: string[], permit: PermitRun, id: number, token: string, opts: PermitRunOpts): Promise<{ code: number; leftover?: Footprint }> => {
   // The command runs in a new process group, thus one `ps` of the machine gives its whole tree, and a signal to the wrapper reaches the tree and only the tree.
-  const child: ChildProcess = spawn(argv[0], argv.slice(1), { detached: true, stdio: "inherit", env: { ...process.env, [OUTER_PERMIT]: String(id) } });
+  const child: ChildProcess = spawn(argv[0], argv.slice(1), { detached: true, stdio: "inherit", env: { ...process.env, [OUTER_PERMIT]: `${id}:${token}` } });
   const exited = new Promise<number>((ok, fail) => {
     child.once("error", fail);
     child.once("exit", (code, signal) => ok(exitOf(code, signal)));

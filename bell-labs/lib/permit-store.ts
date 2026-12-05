@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { budgetFor, type Footprint, HUNGRY_AFTER_MS, type PermitStatus } from "./permits.ts";
@@ -87,6 +88,7 @@ CREATE TABLE permits (
   state      TEXT    NOT NULL CHECK (state IN ('waiting', 'held', 'leftover')),
   pid        INTEGER NOT NULL,
   pid_start  INTEGER NOT NULL,
+  token      TEXT    NOT NULL,
   pgid       INTEGER,
   pgid_start INTEGER,
   arrived_ms INTEGER NOT NULL,
@@ -196,17 +198,18 @@ export class PermitStore {
   }
 
   /** Puts the run in the queue and admits what fits. The share of the answer is the reservation: at most the budget. */
-  take(who: string, foot: Footprint): { id: number; state: PermitState; foot: Footprint } {
+  take(who: string, foot: Footprint): { id: number; token: string; state: PermitState; foot: Footprint } {
+    const token = randomUUID();
     return this.#db
       .transaction(() => {
         const now = this.#opts.now();
         const budget = budgetFor(this.#machine);
         const { lastInsertRowid } = this.#db
-          .query("INSERT INTO permits (who, ram, cpu, state, pid, pid_start, arrived_ms) VALUES ($who, $ram, $cpu, 'waiting', $pid, $start, $now)")
-          .run({ who, ram: foot.ram, cpu: foot.cpu, pid: this.#opts.pid, start: this.#opts.pidStart, now });
+          .query("INSERT INTO permits (who, ram, cpu, state, pid, pid_start, token, arrived_ms) VALUES ($who, $ram, $cpu, 'waiting', $pid, $start, $token, $now)")
+          .run({ who, ram: foot.ram, cpu: foot.cpu, pid: this.#opts.pid, start: this.#opts.pidStart, token, now });
         const id = Number(lastInsertRowid);
         this.#settle(now, budget);
-        return this.#permit(id, budget);
+        return { ...this.#permit(id, budget), token };
       })
       .immediate();
   }
@@ -247,10 +250,10 @@ export class PermitStore {
       .immediate();
   }
 
-  /** A permit inside a permit trusts the variable of the outer permit only when this ledger holds that permit for the process group of the inner wrapper. */
-  holds(id: number, pgid: number): boolean {
-    const row = this.#db.query<{ state: PermitState; pgid: number | null }, { id: number }>("SELECT state, pgid FROM permits WHERE id = $id").get({ id });
-    return row?.state === "held" && row.pgid === pgid;
+  /** Only the command of a permit gets its token, thus a held permit with the same token proves that the caller runs under that permit. */
+  holds(id: number, token: string): boolean {
+    const row = this.#db.query<{ state: PermitState; token: string }, { id: number }>("SELECT state, token FROM permits WHERE id = $id").get({ id });
+    return row?.state === "held" && row.token === token;
   }
 
   /** Takes back the permits of dead runs first, thus the status shows only live runs. */

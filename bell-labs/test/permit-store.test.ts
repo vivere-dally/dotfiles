@@ -57,7 +57,7 @@ describe("the ledger", () => {
     budget(100, 1000);
     const a = wrapper(101);
     const taken = a.take("api-264 api:go test", f(30, 300));
-    expect(taken).toEqual({ id: taken.id, state: "held", foot: f(30, 300) });
+    expect(taken).toEqual({ id: taken.id, token: expect.stringMatching(/^[0-9a-f-]{36}$/), state: "held", foot: f(30, 300) });
     const status = a.status();
     expect([status.budget, status.held, status.free]).toEqual([f(100, 1000), f(30, 300), f(70, 700)]);
     expect(status.holders).toEqual([{ id: taken.id, who: "api-264 api:go test", foot: f(30, 300), group: null, ended: false }]);
@@ -107,12 +107,12 @@ describe("the ledger", () => {
     budget(100, 1000);
     const a = wrapper(101);
     const alone = a.take("api:go test", f(200, 2000));
-    expect(alone).toEqual({ id: alone.id, state: "held", foot: f(100, 1000) });
+    expect(alone).toMatchObject({ state: "held", foot: f(100, 1000) });
     a.release(alone.id);
     const holder = a.take("holder", f(70, 700));
     const b = wrapper(102);
     const waiting = b.take("api:go test", f(200, 2000));
-    expect(waiting).toEqual({ id: waiting.id, state: "waiting", foot: f(100, 1000) });
+    expect(waiting).toMatchObject({ state: "waiting", foot: f(100, 1000) });
     a.release(holder.id);
     expect(b.state(waiting.id)).toBe("held");
     expect(a.status().held).toEqual(f(100, 1000));

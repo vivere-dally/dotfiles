@@ -67,7 +67,8 @@ Each Linus keeps one folder in the folder where it starts (for example `~/repos/
 The machine owns the resources that all Linuses share, in `~/.bell-labs/`:
 
 - `slots.json`: the slot of each clone path. A slot number is unique on the machine, and a clone keeps its slot for its full life.
-- The permit server and its socket (section 9).
+- `permits.json`: the budget of the test permits, when the user sets it (section 9).
+- `permits.db`: the SQLite ledger of the test permits, and the peak RAM and CPU of the last runs of each test command of each repo (section 9).
 - The supervisor configuration (section 12).
 
 ## 4. Lane states
@@ -95,7 +96,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 2. For an idea, Linus drafts the issues, one for each repo. Linus shows the full list to the user as one card. Linus opens the issues only after the user approves.
 3. For a cross-repo feature, Linus writes the API contract into each brief and records `depends-on` in `PIPELINE.md`. The backend merges first.
 4. Before Linus starts two lanes in the same repo, the scout (`viv-issue-scout`) predicts the files of each issue. Issues that overlap run in sequence or as a PR stack. OpenSpec spec files do not count as overlap.
-5. Linus starts a lane only when the test permits let it. Other work waits in `PIPELINE.md`.
+5. Linus starts a lane when a clone is free. Each test run takes its share of the budget of the machine (section 9), thus the count of lanes does not bound the load.
 
 ### Start of a lane
 
@@ -194,10 +195,21 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 
 ## 9. Test permits
 
-- A pool of 4 to 8 test permits for the full machine. An agent takes one permit for a test run and gives it back after the run. Other agents wait in a first-come queue.
-- `bell-labs permit` connects to the permit server. A permit is an open connection, thus the permit of a crashed agent comes back.
-- Each test run uses limited parallelism (`go test -p`, vitest `--maxWorkers`).
-- Lint runs do not take a permit.
+- The budget of the machine is a share of its RAM and of its cores: 80% of each by default. `~/.bell-labs/permits.json` can set the budget, with `ram` in MiB and `cpu` in percent of one core, both whole numbers. Each transaction of the ledger reads the file again, thus a change applies at the next transaction.
+- A test run reserves its predicted peak: the maximum RAM and CPU of its last runs of the same command in the same repo (the `footprints` table of `~/.bell-labs/permits.db`). The key of a command is its words up to the first option or path. Thus a filtered run has a key of its own. The table keeps the most recent keys. A command with no history reserves a quarter of the budget.
+- `bell-labs permit -- <command>` takes the reservation and waits in a first-come queue until it fits in the free budget. A run that fits goes past the head of the queue, unless the head waited for 60 seconds. Then nothing passes it, so a stream of small runs cannot starve a large one.
+- The ledger is the SQLite file `~/.bell-labs/permits.db`, and no process serves it. Each `bell-labs permit` changes the file in `BEGIN IMMEDIATE` transactions. Thus the read, the decision, and the write are one step for the machine. A release admits the runs that fit, in the same transaction. A waiting run polls the file each 500 ms. `bell-labs permit status` shows the budget, each permit, and the queue.
+- Each row holds the pid of its wrapper, the process group of its command, and the start time of each. Each transaction removes the rows whose wrapper and command group are both dead. Thus the permit of a crashed agent comes back at the next transaction of any run. A wrapper that a SIGKILL ends keeps its share until its command group ends, because the command still uses the machine. A command that ends and leaves processes in its group keeps only their measured load, until the group ends. `bell-labs permit status` shows the group, so that a person can end it.
+- A pid that the system gives again looks alive. Thus, when runs wait, one `ps` of the machine compares the start times, at most once each 5 seconds. A pid with a different start belongs to a new process, and its row goes. If `ps` fails, the check by pid continues, and `bell-labs permit` writes a warning.
+- While the command runs, `bell-labs permit` samples its process group and each descendant of that group each second. It records the peak after the run. A wrong prediction passes the budget once. The record corrects the next run. A run that ends before its first sample records nothing and keeps the default reservation.
+- The ledger caps each reservation at the budget that it reads. A command whose recorded peak is above the budget waits for a free budget and runs alone. The prediction is the maximum of the last 10 runs, thus that peak holds the whole budget until 10 smaller runs replace it. After a change to a lower budget, the ledger admits no run until the holders release.
+- `bell-labs permit --` has no entry in `permissions.allow` of `session.json`: the wrapper takes any command, and auto mode judges each wrapped command. In Pi, the permission gate judges the command inside the wrapper. Only `permit status` has an entry.
+- `bell-labs permit` refuses a plain `git` or `gh` command, because a test needs neither, and their deny rules must see the command.
+- A permit inside a permit runs its command under the outer permit, with no second permit. A second permit would wait for a share that the outer run holds. `BELL_LABS_PERMIT` gives the command of a permit the id and a random token of that permit. The inner wrapper trusts the variable only when its ledger holds that permit with that token. Thus `setsid` or a shell with job control between the two wrappers does not matter.
+- A tool that clears the environment, for example `env -i`, hides the outer permit from the inner wrapper. Then the inner run can wait for a share that the outer run holds, and the queue stops.
+- A process that leaves the process group of the command, for example under `setsid` or as a daemon, counts while the command runs. After the command ends, the ledger does not count it.
+- `--` ends the flags of `bell-labs permit`. A flag after it, for example `--repo`, belongs to the command.
+- Each test run uses limited parallelism (`go test -p`, vitest `--maxWorkers`), because that lowers its real peak. Lint runs do not take a permit.
 - The test entry point of each repo (for example `just test`) goes through `bell-labs permit`. The prompts tell lanes to use it.
 
 ## 10. Git, GitHub, and the landing queue
@@ -219,7 +231,7 @@ Each Bell Labs session starts with `--settings bell-labs/settings/session.json`.
 
 Each repo can add deny rules in `repos.json` (`deny`), for example a reset recipe that reaches outside the slot. `bell-labs clone acquire` writes them into the `.claude/settings.local.json` of the clone. `REPOS.md` records the server rules of each repo, for example its rulesets and push protection.
 
-The deny rules see only the plain forms of a command, for example not `git -C <path> push origin main`. The guarantee is a server rule: a ruleset that requires a pull request, with no bypass for the user. `bell-labs clone acquire` warns when GitHub does not stop a direct push to the default branch, and Linus tells the user.
+The deny rules see only the plain forms of a command, for example not `git -C <path> push origin main`. The guarantee is a server rule: a ruleset that requires a pull request, with no bypass for the user. `bell-labs permit` refuses a plain `git` or `gh` command. A script, for example `sh -c`, can still hide one, thus the guarantee stays the server rule. `bell-labs clone acquire` warns when GitHub does not stop a direct push to the default branch, and Linus tells the user.
 
 ### The landing queue
 
@@ -343,7 +355,8 @@ Run `scripts/llm-capabilities.sh` after each change to a template.
 
 | Path | Content |
 | --- | --- |
-| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `start`, `models`, `clone`, `slot reset`, `memory`, `tmp weekly`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `dijkstra-watch`, `verify`, `events ack`, `panel`, `pi-agents`, `review theo`, `findings check`, `land`, `revert`, `halt`, `kill`, `resume`, `help`. Later: `permit`. |
+| `bell-labs/bin/bell-labs.ts` | The CLI. Done: `init`, `start`, `models`, `clone`, `slot reset`, `memory`, `tmp weekly`, `spawn`, `steer`, `peek`, `teardown`, `sessions`, `watch`, `dijkstra-watch`, `verify`, `events ack`, `panel`, `pi-agents`, `review theo`, `findings check`, `land`, `revert`, `halt`, `kill`, `resume`, `permit`, `permit status`, `help`. |
+| `bell-labs/lib/permits.ts`, `permit-store.ts`, `permit-run.ts` | The budget, the key of a command, and the status table. The SQLite ledger: the queue, the liveness of each permit, and the footprint history. The command under a permit: its process group, the samples, and the record. |
 | `bell-labs/lib/review.ts` | The finding format, `review theo`, and the findings check. A verdict holds for a new head when the commit, the tree, or the own change (by patch, against the default branch) is the same. |
 | `bell-labs/lib/landing.ts` | `verify`, `land`, `land --pr`, and `revert`: the mechanical checks of `landing.md` on the head SHA. `verify` moves a lane to `waiting-merge:`, and `land` merges that SHA only. |
 | `bell-labs/bin/statusline.ts` | The status line of Bell Labs sessions. It writes the context use to `context/<id>`. |
@@ -361,7 +374,7 @@ Run `scripts/llm-capabilities.sh` after each change to a template.
 | `claude/.claude/agents/` | The subagents of Ken: `ken-thompson-review.md`, `richard-hipp.md`, `michael-stonebraker.md`, `michael-stonebraker-review.md`, `theo-de-raadt.md`. Each has a list of allowed tools, thus no subagent gets the MCP tools of the session. Pi runs Theo with the same file, through `--append-system-prompt`. |
 | `llm-capabilities/skills/` | Skills for the flows that more than one role uses (for example the landing queue and the card format) |
 
-Proposed language for the CLI and the permit server: TypeScript on Bun, because `llm-capabilities/` already uses Bun.
+Proposed language for the CLI: TypeScript on Bun, because `llm-capabilities/` already uses Bun.
 
 ### Order
 
@@ -371,7 +384,7 @@ Proposed language for the CLI and the permit server: TypeScript on Bun, because 
 4. Personas: the agent prompts from the persona research, and the testing philosophy.
 5. Flow: the Ken flow, the Codex audit, the panel script, Theo through Pi, and the findings ledger. Done.
 6. Landing: the landing queue, the merge policy, the revert, and stacks (one lane for each PR, linked with `gh stack link`). Done.
-7. Operations: Dijkstra, the context restarts, `halt`, and `kill` are done. The permit server, the supervisor, and the digest come after the first lanes, because their design needs data from real lanes: the pane of a session after a usage-limit stop, and the load of the machine.
+7. Operations: Dijkstra, the context restarts, `halt`, `kill`, and the test permits are done. The supervisor and the digest come after the first lanes, because their design needs data from real lanes: the pane of a session after a usage-limit stop, and the load of the machine.
 
 ### Acceptance checks
 
@@ -381,7 +394,7 @@ Proposed language for the CLI and the permit server: TypeScript on Bun, because 
 | Slots | Two clones of one repo run their dev stacks at the same time with no conflict. `bell-labs slot reset` changes only its own slot. |
 | `.env` | A slot edit changes only the slot keys. A diff of the other keys shows no change. |
 | Memory | A memory that one clone saves shows in a second clone of the same repo. |
-| Permits | An agent that crashes with a permit gives it back. With all permits in use, the next agent waits and then runs. |
+| Permits | A run reserves its predicted peak and enters only when it fits. An agent that crashes with a permit gives it back. A run that fits goes past a larger head of the queue, unless the head is hungry. (Done on 2026-12-04, with a real SQLite file and real processes in `bell-labs/test/permit-store.test.ts` and `permit-run.test.ts`.) |
 | Spawn | A spawn that does not start Claude is reported, not counted. |
 | Watcher | A status change wakes an idle Linus, and no event is lost across a Linus restart. |
 | Landing | A rebase that changes the tree triggers a review. A red `main` after a merge leads to a revert. |
@@ -393,5 +406,5 @@ Proposed language for the CLI and the permit server: TypeScript on Bun, because 
 
 - The persona prompts, after the persona research.
 - The text of the testing philosophy.
-- The rule against a direct full-suite run is a prompt rule. A deny rule for it can come with the permit server (build step 7).
+- The rule against a direct full-suite run is a prompt rule, and `bell-labs permit --` is the permitted form. A deny rule for the direct form is per repo (`deny` in `repos.json`, section 10). A wrapper hides the inner command from a deny rule, thus the guarantee stays the server rule.
 - The second machine (a later update).

@@ -128,7 +128,7 @@ function restoresWorkingTree(args: string[]): boolean {
 }
 
 const filesystemMutation =
-  /(?:^|[;&|\n]\s*)(?:command\s+|env(?:\s+-[^\s]+|\s+[A-Za-z_][A-Za-z0-9_]*=[^\s]+)*\s+)?(?:chmod|chown|cp|dd|install|ln|mkdir|mktemp|mv|rm|tee|touch|truncate)\b/;
+  /(?:^|[;&|\n]\s*)(?:command\s+|env(?:\s+-[^\s]+|\s+[A-Za-z_][A-Za-z0-9_]*=[^\s]+)*\s+|bell-labs\s+permit\b[^;&|\n]*?\s--\s+)?(?:chmod|chown|cp|dd|install|ln|mkdir|mktemp|mv|rm|tee|touch|truncate)\b/;
 const mutationCommands = new Set(["chmod", "chown", "cp", "dd", "install", "ln", "mkdir", "mktemp", "mv", "rm", "tee", "touch", "truncate"]);
 const pathPrefix = /^(?:\/|~(?:\/|$)|\$HOME(?:\/|$)|\$\{HOME\}(?:\/|$)|\.\.?(?:\/|$))/;
 // These commands write only their destination: the last operand, or the folder of `-t`.

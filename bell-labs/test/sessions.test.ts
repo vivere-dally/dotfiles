@@ -411,6 +411,11 @@ describe("spawn on a profile", () => {
     const unknown = Bun.spawnSync(["bun", script, "models", "--home", paths.home, "--profile", "kimi"], { env });
     expect(unknown.exitCode).toBe(1);
     expect(unknown.stderr.toString()).toContain("has no profile kimi. It has claude, glm");
+  });
+
+  test("bell-labs spawn refuses a bad difficulty, --harness, and --model before it opens a pane", () => {
+    const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");
+    const env = { ...process.env, BELL_LABS_ROLE: undefined, BELL_LABS_HOME: "", HOME: dirname(paths.home) };
     const bad = Bun.spawnSync(["bun", script, "spawn", "ken", "api-264", "--cwd", bin, "--difficulty", "nope"], { env });
     expect(bad.exitCode).toBe(1);
     expect(bad.stderr.toString()).toContain("--difficulty takes easy, medium, hard, or extreme, not nope");
@@ -424,6 +429,11 @@ describe("spawn on a profile", () => {
     const modeled = Bun.spawnSync(["bun", script, "spawn", "ken", "api-264", "--home", haltedHome, "--cwd", bin, "--difficulty", "easy", "--model", "opus"], { env });
     expect(modeled.exitCode).toBe(1);
     expect(modeled.stderr.toString()).toContain("spawn takes no --model.");
+  });
+
+  test("bell-labs start of a Dijkstra on Claude Code records nothing and gives no start text", () => {
+    const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");
+    const env = { ...process.env, BELL_LABS_ROLE: undefined, BELL_LABS_HOME: "", HOME: dirname(paths.home) };
     // The SessionStart hook of the home folder fires for a Dijkstra that starts there on Claude Code. A session with a role records nothing and gets no start text.
     const dijkstraHome = join(paths.home, "d-home");
     mkdirSync(dijkstraHome);

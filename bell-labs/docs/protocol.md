@@ -80,6 +80,14 @@ The `Profile` line keeps a lane on the profile that it started on. A respawn pas
 
 Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue). The Proof gives the count of review rounds on one line, because `bell-labs teardown` reads it for `outcomes.md`: `Review rounds: <n>, failed: <m>`.
 
+## Tests
+
+Run each test command through `bell-labs permit --`, for example `bell-labs permit -- go test ./pkg/...` or `bell-labs permit -- just test`. The command reserves the peak of its last runs in RAM and CPU. It waits until the budget of the machine has room. It records its real peak after the run. Lint takes no permit.
+
+- Run the tests of the changed packages. CI runs the full suite.
+- A command whose recorded peak is above the budget reserves the whole budget. It waits for a free budget and runs alone.
+- `bell-labs permit status` shows the budget, each permit, and the queue.
+
 ## The rung
 
 A profile is a ladder of rungs. A rung is a model and an effort, written `<model>:<effort>`. Each rung has a Ken rung and the rung of its reviewers. A profile also names its harness, the rung where each difficulty starts, and the rung of a Dijkstra.

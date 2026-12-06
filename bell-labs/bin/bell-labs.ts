@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { unwrap } from "../../llm-capabilities/ste/shell.ts";
 import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, dijkstraWatch, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
@@ -11,6 +12,10 @@ import { judgePush } from "../lib/push-guard.ts";
 import { checkFindings, reviewTheo } from "../lib/review.ts";
 import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.ts";
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { budgetFor, defaultFootprint, permitKey, repoFor, statusMarkdown } from "../lib/permits.ts";
+import { OUTER_PERMIT, runInOuterPermit, runWithPermit } from "../lib/permit-run.ts";
+import { PermitStore } from "../lib/permit-store.ts";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
 const USAGE = `Usage: bell-labs <command>
@@ -39,6 +44,11 @@ const USAGE = `Usage: bell-labs <command>
                                          A Dijkstra takes no difficulty: it runs on the dijkstra rung of the profile.
   steer <id> <message>                   Type a message into the pane of a Dijkstra or a Ken
   peek <id> [--lines <n>]                Show the last lines of the pane
+  permit [--repo <repo>] -- <command> [args...]
+                                         Run the command under a test permit. It reserves the predicted peak of the command in RAM and CPU,
+                                         at most the budget, and waits until the budget of the machine has room. It samples the process
+                                         group of the command each second and records the peak for the next run
+  permit status                          Show the budget of the machine, each permit, and the queue, as a Markdown table
   teardown <id>                          Close the window of a session
   sessions                               Show each session and its state, as a Markdown table
   watch [--timeout <seconds>]            Wait for a lane event for Linus, then print the pending events
@@ -59,7 +69,7 @@ const USAGE = `Usage: bell-labs <command>
   kill                                   Stop each pane at once
   resume                                 End a halt, so that spawn runs again
 
-The home folder is --home, else BELL_LABS_HOME, else the current folder.`;
+The home folder is --home, else BELL_LABS_HOME, else the current folder. The machine folder is --machine, else ~/.bell-labs.`;
 
 const SPAWN_FLAGS = ["--home", "--cwd", "--profile", "--difficulty", "--raise", "--prompt"];
 
@@ -68,17 +78,19 @@ const flag = (args: string[], name: string): string | undefined => {
   return at >= 0 ? args[at + 1] : undefined;
 };
 
-const main = (argv: string[]): unknown => {
+const main = async (all: string[]): Promise<unknown> => {
+  // `--` ends the words of bell-labs: `permit` runs each word after it as the command, with the flags of that command.
+  const argv = all.includes("--") ? all.slice(0, all.indexOf("--")) : all;
   const home = flag(argv, "--home") ?? process.env.BELL_LABS_HOME ?? process.cwd();
-  const valued = new Set(["--home", "--lane", "--cwd", "--profile", "--prompt", "--lines", "--timeout", "--harness", "--issue", "--base", "--head", "--pr", "--difficulty", "--raise"]);
+  const valued = new Set(["--home", "--lane", "--cwd", "--profile", "--prompt", "--lines", "--timeout", "--harness", "--issue", "--base", "--head", "--pr", "--difficulty", "--raise", "--repo", "--machine"]);
   const args = argv.filter((a, i) => !a.startsWith("--") && !valued.has(argv[i - 1] ?? ""));
-  const paths = pathsFor(home);
+  const paths = pathsFor(home, flag(argv, "--machine") ?? join(homedir(), ".bell-labs"));
   const [group, action, target, extra] = args;
   const need = (value: string | undefined, what: string): string => {
     if (!value) throw new Error(`missing ${what}\n\n${USAGE}`);
     return value;
   };
-  const command = ["start", "models", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "verify", "land", "revert", "halt", "kill", "resume"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  const command = ["start", "models", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "verify", "land", "revert", "halt", "kill", "resume", "permit"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
   const harnessArg = flag(argv, "--harness");
   const harnessFlag = harnessArg && isHarness(harnessArg) ? harnessArg : undefined;
   if (harnessArg && !harnessFlag) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harnessArg}`);
@@ -172,6 +184,21 @@ const main = (argv: string[]): unknown => {
       return { steered: action };
     case "peek":
       return peek(paths, need(action, "<id>"), Number(flag(argv, "--lines") ?? 80));
+    case "permit": {
+      if (action === "status") {
+        const store = PermitStore.open(paths.machine);
+        try {
+          return statusMarkdown(store.status());
+        } finally {
+          store.close();
+        }
+      }
+      const at = all.indexOf("--");
+      const run = all.slice(at + 1);
+      if (at < 0 || run.length === 0) throw new Error(`permit takes -- <command>\n\n${USAGE}`);
+      await permitCommand(paths, run, flag(argv, "--repo") ?? repoFor(paths, process.cwd()));
+      return undefined;
+    }
     case "teardown":
       teardown(paths, need(action, "<id>"));
       return { closed: action };
@@ -228,6 +255,27 @@ const defaultPrompt = (paths: Paths, role: Role, id: string): string =>
     ? `You are the Ken of lane ${id}. Read your brief at ${join(paths.state, "lanes", id, "brief.md")}, then your status and report in the same folder, and continue.`
     : `You are ${id}. Read your lane list at ${join(paths.state, "dijkstra", id, "lanes")} and start your pass.`;
 
+/** Reserves the predicted peak of the command, runs it under the permit, and records the measured peak for the next run. */
+const permitCommand = async (paths: Paths, argv: string[], repo: string): Promise<void> => {
+  if (["git", "gh"].includes(basename(unwrap(argv)[0] ?? ""))) throw new Error("bell-labs permit runs no git or gh command: a test needs neither, and their deny rules must see the command.");
+  const store = PermitStore.open(paths.machine);
+  try {
+    const [outerId, outerToken] = (process.env[OUTER_PERMIT] ?? "").split(":");
+    if (outerToken && store.holds(Number(outerId), outerToken)) {
+      const code = await runInOuterPermit(argv);
+      if (code !== 0) process.exitCode = code;
+      return;
+    }
+    const key = permitKey(repo, argv);
+    const foot = store.predict(key, defaultFootprint(budgetFor(paths.machine)));
+    const lane = process.env.BELL_LABS_ID;
+    const code = await runWithPermit(argv, { store, who: `${lane ? `${lane} ` : ""}${key}`, foot, onPeak: (peak) => store.record(key, peak) });
+    if (code !== 0) process.exitCode = code;
+  } finally {
+    store.close();
+  }
+};
+
 /**
  * The PreToolUse hook prints a decision only for a force-push with a lease. With no output, the call
  * goes through the normal permission flow. An error must not block a tool call, thus it gives no output.
@@ -249,8 +297,8 @@ if (process.argv[2] === "guard-push") {
 }
 
 try {
-  const out = main(process.argv.slice(2));
-  console.log(typeof out === "string" ? out : JSON.stringify(out, null, 2));
+  const out = await main(process.argv.slice(2));
+  if (out !== undefined) console.log(typeof out === "string" ? out : JSON.stringify(out, null, 2));
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);

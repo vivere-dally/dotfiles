@@ -113,6 +113,8 @@ describe("each other push is left to the normal permission flow", () => {
       "git push --force-with-lease origin fix/12-thing | tail",
       "git status",
       "echo git push --force-with-lease origin fix/12-thing",
+      "env GIT_SSH_COMMAND=/tmp/x git push --force-with-lease origin fix/12-thing",
+      "bell-labs permit -- git push --force-with-lease origin fix/12-thing",
     ]) {
       expect({ command, decision: judge(command) }).toEqual({ command, decision: undefined });
     }

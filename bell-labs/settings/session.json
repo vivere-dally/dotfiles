@@ -25,6 +25,8 @@
       "Bash(bell-labs panel *)",
       "Bash(bell-labs peek)",
       "Bash(bell-labs peek *)",
+      "Bash(bell-labs permit status)",
+      "Bash(bell-labs permit status *)",
       "Bash(bell-labs resume)",
       "Bash(bell-labs resume *)",
       "Bash(bell-labs review theo)",

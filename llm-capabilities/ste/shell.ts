@@ -59,11 +59,17 @@ export const parseCommands = async (command: string): Promise<string[][] | undef
   return simpleCommands(tree.rootNode);
 };
 
-/** `env VAR=value` and `command` only start the real command. */
+/** `bell-labs permit [--repo <repo>] -- <command>` runs the command under a test permit of Bell Labs. Undefined for other words. */
+const unwrapPermit = (words: string[]): string[] | undefined =>
+  words[0] === "bell-labs" && words[1] === "permit" && words.includes("--") ? words.slice(words.indexOf("--") + 1) : undefined;
+
+/** `env VAR=value`, `command`, and `bell-labs permit --` only start the real command. */
 export const unwrap = (words: string[]): string[] => {
   let rest = words;
   for (;;) {
-    if (rest[0] === "command") rest = rest.slice(1);
+    const permitted = unwrapPermit(rest);
+    if (permitted) rest = permitted;
+    else if (rest[0] === "command") rest = rest.slice(1);
     else if (rest[0] === "env") {
       rest = rest.slice(1);
       while (rest[0] && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0]) || rest[0].startsWith("-"))) rest = rest.slice(1);

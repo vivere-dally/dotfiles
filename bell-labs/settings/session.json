@@ -46,7 +46,9 @@
       "Bash(bell-labs verify)",
       "Bash(bell-labs verify *)",
       "Bash(bell-labs watch)",
-      "Bash(bell-labs watch *)"
+      "Bash(bell-labs watch *)",
+      "Bash(bell-labs wrap)",
+      "Bash(bell-labs wrap *)"
     ],
     "deny": [
       "Bash(git push * main)",

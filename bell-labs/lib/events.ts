@@ -103,12 +103,15 @@ export const watch = (paths: Paths, opts: { pollMs: number; timeoutMs?: number; 
 
 /**
  * The longest wait between two passes of a Dijkstra, in seconds. A working lane needs the
- * stall check. A lane that waits needs only a look now and then. With no lane that works or
- * waits, the wait is 30 minutes: a Dijkstra with an empty list then stops.
+ * stall check. A lane that waits for CI or for its proof needs only a look now and then. A lane
+ * that waits for the user or for Linus gets no timed pass: a pass has nothing to do there, and
+ * each one reads the whole context of the Dijkstra. An empty list waits 30 minutes: a Dijkstra
+ * with an empty list then stops.
  */
-export const DIJKSTRA_WAIT_S = { working: 300, waiting: 900, idle: 1800 };
+export const DIJKSTRA_WAIT_S = { working: 300, waiting: 900, idle: 1800, user: Number.POSITIVE_INFINITY };
 type WaitTier = keyof typeof DIJKSTRA_WAIT_S;
-const WAIT_KINDS = new Set(["waiting-ci", "waiting-user", "waiting-verify", "waiting-merge", "needs-decision"]);
+const WAIT_KINDS = new Set(["waiting-ci", "waiting-verify"]);
+const USER_KINDS = new Set(["waiting-user", "waiting-merge", "needs-decision", "parked", "done"]);
 
 type LaneLook = { status: string; written: number; pane: "runs" | "down" | "none"; context: number };
 /** The last `verify` of each lane: the time of the status file that it saw, and its own time. */
@@ -126,7 +129,7 @@ export type DijkstraWatchOpts = {
 export const DEFAULT_DIJKSTRA_WATCH_OPTS: DijkstraWatchOpts = {
   pollMs: 2000,
   sleep: Bun.sleepSync,
-  waitMs: { working: DIJKSTRA_WAIT_S.working * 1000, waiting: DIJKSTRA_WAIT_S.waiting * 1000, idle: DIJKSTRA_WAIT_S.idle * 1000 },
+  waitMs: { working: DIJKSTRA_WAIT_S.working * 1000, waiting: DIJKSTRA_WAIT_S.waiting * 1000, idle: DIJKSTRA_WAIT_S.idle * 1000, user: DIJKSTRA_WAIT_S.user },
   session: DEFAULT_SESSION_OPTS,
   verify: (paths, lane) => verify(paths, lane),
   now: Date.now,
@@ -155,8 +158,9 @@ const lookAt = (paths: Paths, id: string, opts: SessionOpts): DijkstraLook => {
 
 const tierOf = (now: DijkstraLook): WaitTier => {
   const kinds = Object.values(now.look).map((l) => l.status.split(":")[0]);
-  if (kinds.some((k) => !WAIT_KINDS.has(k) && k !== "parked" && k !== "done")) return "working";
-  return kinds.some((k) => WAIT_KINDS.has(k)) ? "waiting" : "idle";
+  if (kinds.length === 0) return "idle";
+  if (kinds.some((k) => !WAIT_KINDS.has(k) && !USER_KINDS.has(k))) return "working";
+  return kinds.some((k) => WAIT_KINDS.has(k)) ? "waiting" : "user";
 };
 
 /** What needs the Dijkstra now: a pane that stopped, a context that reached 80%, a change of its lanes. */

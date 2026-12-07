@@ -451,6 +451,50 @@ export const kill = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): { 
   return { killed };
 };
 
+export type WrapOpts = { pollMs: number; timeoutMs: number; sleep: (ms: number) => void };
+export const DEFAULT_WRAP_OPTS: WrapOpts = { pollMs: 2000, timeoutMs: 5 * 60_000, sleep: (ms) => Bun.sleepSync(ms) };
+
+const PARKED = ["parked:", "done:"];
+const laneStatus = (paths: Paths, id: string): string => {
+  const file = join(paths.state, "lanes", id, "status");
+  return existsSync(file) ? readFileSync(file, "utf8").split("\n")[0].trim() : "";
+};
+
+/**
+ * Ends the day: halts, waits until each Ken parks, then closes each Ken and Dijkstra. A Ken that does not park in
+ * time stays open, and so does each Dijkstra, so that the lane keeps its supervisor. The halt file stays.
+ */
+export const wrap = (paths: Paths, wrapOpts: WrapOpts = DEFAULT_WRAP_OPTS, opts: SessionOpts = DEFAULT_SESSION_OPTS): { closed: string[]; open: string[] } => {
+  halt(paths, opts);
+  const unparked = () =>
+    registeredSessions(paths)
+      .filter((s) => s.role === "ken" && !PARKED.some((p) => laneStatus(paths, s.id).startsWith(p)))
+      .map((s) => s.id);
+  for (let waited = 0; unparked().length > 0 && waited < wrapOpts.timeoutMs; waited += wrapOpts.pollMs) wrapOpts.sleep(wrapOpts.pollMs);
+  const open = unparked();
+  const closed = registeredSessions(paths)
+    .filter((s) => !open.includes(s.id) && (s.role === "ken" || open.length === 0))
+    .map((s) => s.id);
+  for (const id of closed) teardown(paths, id, opts);
+  return { closed, open };
+};
+
+/** The nearest ancestor of `pid` that runs `claude` or `pi`: the harness of the session whose tool runs this process. Pi sets the title of its process to `pi`. */
+export const harnessAncestor = (pid: number, ps: (pid: number) => { ppid: number; args: string } | undefined): number | undefined => {
+  for (let at = ps(pid); at && at.ppid > 1; ) {
+    const parent = ps(at.ppid);
+    if (parent && ["claude", "pi"].includes(basename(parent.args.trim().split(/\s+/)[0] ?? ""))) return at.ppid;
+    at = parent;
+  }
+  return undefined;
+};
+
+export const psRow = (pid: number): { ppid: number; args: string } | undefined => {
+  const r = run("ps", ["-o", "ppid=,args=", "-p", String(pid)]);
+  const m = /^\s*(\d+)\s+(.*)$/.exec(r.out);
+  return r.ok && m ? { ppid: Number(m[1]), args: m[2] } : undefined;
+};
+
 export const resume = (paths: Paths): { resumed: boolean } => {
   const halted = isHalted(paths);
   rmSync(haltFile(paths), { force: true });

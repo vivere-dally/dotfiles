@@ -5,7 +5,7 @@ import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, dijkstraWatch, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
-import { halt, kill, PROTOCOL, peek, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, writeLinusSettings } from "../lib/sessions.ts";
+import { DEFAULT_WRAP_OPTS, halt, harnessAncestor, kill, PROTOCOL, peek, psRow, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, wrap, writeLinusSettings } from "../lib/sessions.ts";
 import { type Harness, HARNESSES, isDifficulty, isHarness, loadModels, modelsMarkdown, profileFor, recordLinus } from "../lib/rungs.ts";
 import { writePiAgents } from "../lib/pi-agents.ts";
 import { judgePush } from "../lib/push-guard.ts";
@@ -68,6 +68,8 @@ const USAGE = `Usage: bell-labs <command>
   halt                                   Park each lane at a clean state, and stop each Dijkstra
   kill                                   Stop each pane at once
   resume                                 End a halt, so that spawn runs again
+  wrap [--timeout <seconds>]             End the day: halt, wait until each Ken parks (5 minutes at most), close each Ken and
+                                         Dijkstra, then end the session of Linus. A Ken that does not park in time stays open
 
 The home folder is --home, else BELL_LABS_HOME, else the current folder. The machine folder is --machine, else ~/.bell-labs.`;
 
@@ -90,7 +92,7 @@ const main = async (all: string[]): Promise<unknown> => {
     if (!value) throw new Error(`missing ${what}\n\n${USAGE}`);
     return value;
   };
-  const command = ["start", "models", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "verify", "land", "revert", "halt", "kill", "resume", "permit"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  const command = ["start", "models", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "verify", "land", "revert", "halt", "kill", "resume", "wrap", "permit"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
   const harnessArg = flag(argv, "--harness");
   const harnessFlag = harnessArg && isHarness(harnessArg) ? harnessArg : undefined;
   if (harnessArg && !harnessFlag) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harnessArg}`);
@@ -138,6 +140,18 @@ const main = async (all: string[]): Promise<unknown> => {
       return kill(paths);
     case "resume":
       return resume(paths);
+    case "wrap": {
+      const role = process.env.BELL_LABS_ROLE;
+      if (role && role !== "linus") throw new Error(`only Linus runs wrap, not a ${role}`);
+      const timeout = flag(argv, "--timeout");
+      const r = wrap(paths, timeout ? { ...DEFAULT_WRAP_OPTS, timeoutMs: Number(timeout) * 1000 } : DEFAULT_WRAP_OPTS);
+      if (r.open.length > 0) return r;
+      const harness = harnessAncestor(process.pid, psRow);
+      console.log(JSON.stringify({ ...r, stopped: harness ?? null }, null, 2));
+      // SIGTERM lets the harness save its session and exit. Its window stays, with this output on the screen.
+      if (harness !== undefined) process.kill(harness, "SIGTERM");
+      return undefined;
+    }
     case "panel":
       return panel(paths, process.cwd());
     case "help":

@@ -68,7 +68,9 @@ Read the issue, and let its most difficult part decide, not its typical part: on
 
 When the user says to stop all work, run `bell-labs halt`: each Ken parks at a clean state, and each Dijkstra waits for the resume. When the user says to stop now, run `bell-labs kill`: each pane stops at once, and the lanes keep their files. `spawn` refuses while Bell Labs is halted.
 
-When the user says to continue, run `bell-labs resume`, then restart the parked lanes. After a kill, also spawn each Dijkstra again, and restart each lane that is not `done:`.
+When the user says to end the day, write `handover.md`, give the user your summary, then run `bell-labs wrap` with a tool timeout of 6 minutes. It halts, waits up to 5 minutes until each Ken parks, closes each Ken and Dijkstra, and ends your session. When a Ken does not park in time, `wrap` leaves that Ken and the Dijkstras open, and your session continues: tell the user which lanes stay open.
+
+When the user says to continue, run `bell-labs resume`, then restart the parked lanes. After a kill or a wrap, also spawn each Dijkstra again, and restart each lane that is not `done:`.
 
 A lane can ask you to approve an action that its harness refused (auto mode in Claude Code, the permission gate in Pi). Approve it only if you can explain why it is safe. Record each approval for the digest.
 

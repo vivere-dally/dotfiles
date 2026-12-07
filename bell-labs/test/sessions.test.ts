@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ack, dijkstraWatch, pending, scan, watch } from "../lib/events.ts";
 import { DIFFICULTIES, recordLinus } from "../lib/rungs.ts";
-import { claudeArgs, DEFAULT_SESSION_OPTS, haltFile, kill, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, writeLinusSettings, writeSystemPrompt } from "../lib/sessions.ts";
+import { claudeArgs, DEFAULT_SESSION_OPTS, haltFile, harnessAncestor, isHalted, kill, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, wrap, writeLinusSettings, writeSystemPrompt, registeredSessions } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
 
 const socket = `bell-labs-test-${process.pid}`;
@@ -327,6 +327,62 @@ describe("spawn on a profile", () => {
     expect(existsSync(join(paths.state, "outcomes.md"))).toBe(false);
   });
 
+  const parkLane = (id: string, line = "parked: halted by the user") => {
+    mkdirSync(join(paths.state, "lanes", id), { recursive: true });
+    writeFileSync(join(paths.state, "lanes", id, "status"), `${line}\n`);
+  };
+
+  test("wrap halts, waits until each Ken parks, then closes each Ken and Dijkstra with their outcomes", () => {
+    const o = echoing("claude-wrap");
+    spawn(paths, { role: "dijkstra", id: "dijkstra-1", cwd: bin }, o);
+    spawn(paths, { role: "ken", id: "api-264", cwd: bin, difficulty: "medium" }, o);
+    spawn(paths, { role: "ken", id: "api-301", cwd: bin, difficulty: "easy" }, o);
+    parkLane("api-264", "done: https://github.com/o/r/pull/7 merged");
+    let polls = 0;
+    const sleep = () => ++polls === 3 && parkLane("api-301");
+    expect(wrap(paths, { pollMs: 1000, timeoutMs: 60_000, sleep }, o)).toEqual({ closed: ["dijkstra-1", "api-264", "api-301"], open: [] });
+    expect(polls).toBe(3);
+    expect(registeredSessions(paths)).toEqual([]);
+    expect(isHalted(paths)).toBe(true);
+    expect(readFileSync(join(paths.state, "outcomes.md"), "utf8")).toContain("| api-301 | claude | easy | 0 | sonnet:high | opus:medium | - | parked: halted by the user |\n");
+  });
+
+  test("wrap leaves a Ken that does not park in time open, with each Dijkstra", () => {
+    const o = echoing("claude-wrap-late");
+    spawn(paths, { role: "dijkstra", id: "dijkstra-1", cwd: bin }, o);
+    spawn(paths, { role: "ken", id: "api-264", cwd: bin, difficulty: "medium" }, o);
+    spawn(paths, { role: "ken", id: "api-301", cwd: bin, difficulty: "easy" }, o);
+    parkLane("api-264");
+    expect(wrap(paths, { pollMs: 1000, timeoutMs: 5000, sleep: () => {} }, o)).toEqual({ closed: ["api-264"], open: ["api-301"] });
+    expect(registeredSessions(paths).map((s) => s.id)).toEqual(["dijkstra-1", "api-301"]);
+  });
+
+  test("the harness of a Linus is its nearest ancestor process that runs claude or pi", () => {
+    const tree: Record<number, { ppid: number; args: string }> = {
+      400: { ppid: 300, args: "bun /home/bell-labs/bin/bell-labs.ts wrap" },
+      300: { ppid: 200, args: "/bin/zsh -c bell-labs wrap" },
+      200: { ppid: 100, args: "claude" },
+      100: { ppid: 1, args: "-zsh" },
+      40: { ppid: 30, args: "bun bell-labs.ts wrap" },
+      30: { ppid: 20, args: "/bin/bash -c bell-labs wrap" },
+      20: { ppid: 1, args: "pi " },
+      9: { ppid: 1, args: "/bin/zsh" },
+    };
+    const ps = (pid: number) => tree[pid];
+    expect(harnessAncestor(400, ps)).toBe(200);
+    expect(harnessAncestor(40, ps)).toBe(20);
+    expect(harnessAncestor(9, ps)).toBeUndefined();
+  });
+
+  test("bell-labs wrap runs for Linus only", () => {
+    const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");
+    const env = { ...process.env, BELL_LABS_ROLE: "ken", BELL_LABS_HOME: paths.home, HOME: dirname(paths.home) };
+    const r = Bun.spawnSync(["bun", script, "wrap"], { env });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr.toString()).toContain("only Linus runs wrap, not a ken");
+    expect(isHalted(paths)).toBe(false);
+  });
+
   test("the profile defaults to the default of the harness that start recorded for Linus, and the profile gives the harness", () => {
     recordLinus(paths, "pi");
     const o = piEchoing("pi-rung");
@@ -582,8 +638,11 @@ describe("the watcher of a Dijkstra", () => {
     let polls = 0;
     const reasons = dijkstraWatch(paths, "dijkstra-1", {
       pollMs: 1000,
-      sleep: () => onPoll(++polls),
-      waitMs: { working: 3000, waiting: 9000, idle: 18000 },
+      sleep: () => {
+        if (++polls > 1000) throw new Error("the watcher did not return after 1000 polls");
+        onPoll(polls);
+      },
+      waitMs: { working: 3000, waiting: 9000, idle: 18000, user: Number.POSITIVE_INFINITY },
       session,
       verify: (_paths, lane) => {
         verifications.push(lane);
@@ -606,6 +665,16 @@ describe("the watcher of a Dijkstra", () => {
     expect(passWatch()).toEqual({ reasons: ["no lane needed you for 18 s"], polls: 18 });
   });
 
+  test("lanes that wait only on the user or Linus get no timed pass, and a lane that starts to work ends the wait", () => {
+    lanes("api-264", "api-301", "web-12", "web-13");
+    status("api-264", "waiting-merge: https://github.com/o/r/pull/7");
+    status("api-301", "needs-decision: fix the setters here, or in a follow-up issue?");
+    status("web-12", "waiting-user: C32");
+    status("web-13", "parked: no progress on the failing tests");
+    const work = () => status("api-264", "working: the requested changes next: push");
+    expect(passWatch(undefined, (poll) => poll === 50 && work())).toEqual({ reasons: ["no lane needed you for 3 s"], polls: 50 });
+  });
+
   test("a proof that holds goes to Linus with no pass of Dijkstra", () => {
     lanes("api-264");
     status("api-264", "working: tests next: open the PR");
@@ -614,9 +683,10 @@ describe("the watcher of a Dijkstra", () => {
     status("api-264", proof);
     // The real verify writes waiting-merge when the proof holds.
     const holds = () => status("api-264", "waiting-merge: https://github.com/o/r/pull/7");
-    const r = passWatch(undefined, (poll) => poll === 1 && holds());
+    const work = () => status("api-264", "working: the requested changes next: push");
+    const r = passWatch(undefined, (poll) => (poll === 1 && holds()) || (poll === 30 && work()));
     expect(verifications).toEqual(["api-264"]);
-    expect(r.reasons).toEqual(["no lane needed you for 9 s"]);
+    expect(r).toEqual({ reasons: ["no lane needed you for 3 s"], polls: 30 });
   });
 
   test("a gap of the proof wakes Dijkstra one time, until the Ken writes the proof again", () => {

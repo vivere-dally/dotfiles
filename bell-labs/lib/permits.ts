@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { cpus, totalmem } from "node:os";
 import { basename, join, sep } from "node:path";
+import { unwrap } from "../../llm-capabilities/ste/shell.ts";
 import { list } from "./clones.ts";
 import { git, type Paths } from "./state.ts";
 
@@ -40,14 +41,19 @@ export const budgetFor = (machine: string): Footprint => {
 /** A command with no history reserves a quarter of the budget: most suites fit in it, and one that needs more waits for its first measure. */
 export const defaultFootprint = (budget: Footprint): Footprint => ({ ram: Math.round(budget.ram / 4), cpu: Math.round(budget.cpu / 4) });
 
-/** The words of the command up to its first option or path keep `go test` apart from `go build`, and `npm run test:unit` from `npm run test:e2e`. */
+/**
+ * The words of the command inside `env` keep `go test` apart from `go build`, and `npm run test:unit` from `npm run test:e2e`.
+ * They end at a short option, `--`, or a path. A long option such as `--silent` names no other command, thus the key skips it.
+ */
 export const permitKey = (repo: string, argv: string[]): string => {
+  const command = unwrap(argv);
   const words: string[] = [];
-  for (const word of argv) {
+  for (const word of command) {
+    if (word.startsWith("--") && word !== "--") continue;
     if (word.includes("/") || word.includes(".") || word.startsWith("-")) break;
     words.push(word);
   }
-  return `${repo}:${words.join(" ") || argv[0]}`;
+  return `${repo}:${words.join(" ") || command[0] || argv[0]}`;
 };
 
 /** The repo of a folder: the clone that holds it, else the name of the folder of its git root. */

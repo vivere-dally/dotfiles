@@ -134,6 +134,10 @@ describe("the protocol commands in Pi", () => {
         for (const wrapped of [`bell-labs permit -- ${bare}`, `bell-labs permit --repo api -- ${bare}`]) {
           expect({ wrapped, decision: await judge(wrapped) }).toEqual({ wrapped, decision });
         }
+        // An option of `env` with a value must not hide the command from the gate.
+        for (const wrapped of [`env -u CLAUDECODE ${bare}`, `bell-labs permit -- env -u CLAUDECODE -C /tmp ${bare}`, `env -S '${bare}'`]) {
+          expect({ wrapped, block: (await judge(wrapped))?.block }).toEqual({ wrapped, block: true });
+        }
       }
       expect(await judge("bell-labs permit --repo api -- bun test")).toBeUndefined();
     } finally {

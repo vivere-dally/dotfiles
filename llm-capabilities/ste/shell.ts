@@ -63,6 +63,24 @@ export const parseCommands = async (command: string): Promise<string[][] | undef
 const unwrapPermit = (words: string[]): string[] | undefined =>
   words[0] === "bell-labs" && words[1] === "permit" && words.includes("--") ? words.slice(words.indexOf("--") + 1) : undefined;
 
+/** The options of `env` (GNU and BSD) whose value is the next word. */
+const ENV_VALUED = new Set(["-u", "--unset", "-C", "--chdir", "-P"]);
+
+/** The words after `env`, without its options and assignments. `-S` gives a string that `env` splits into the command, thus its words come first. */
+const unwrapEnv = (words: string[]): string[] => {
+  let rest = words;
+  for (;;) {
+    const [word, value] = rest;
+    if (word === undefined) return rest;
+    if (word === "--") return rest.slice(1);
+    if (word === "-S" || word === "--split-string") rest = [...(value ?? "").split(/\s+/).filter(Boolean), ...rest.slice(2)];
+    else if (word.startsWith("--split-string=")) rest = [...word.slice("--split-string=".length).split(/\s+/).filter(Boolean), ...rest.slice(1)];
+    else if (ENV_VALUED.has(word)) rest = rest.slice(2);
+    else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) || word.startsWith("-")) rest = rest.slice(1);
+    else return rest;
+  }
+};
+
 /** `env VAR=value`, `command`, and `bell-labs permit --` only start the real command. */
 export const unwrap = (words: string[]): string[] => {
   let rest = words;
@@ -70,10 +88,8 @@ export const unwrap = (words: string[]): string[] => {
     const permitted = unwrapPermit(rest);
     if (permitted) rest = permitted;
     else if (rest[0] === "command") rest = rest.slice(1);
-    else if (rest[0] === "env") {
-      rest = rest.slice(1);
-      while (rest[0] && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0]) || rest[0].startsWith("-"))) rest = rest.slice(1);
-    } else return rest;
+    else if (rest[0] === "env") rest = unwrapEnv(rest.slice(1));
+    else return rest;
   }
 };
 

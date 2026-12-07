@@ -41,7 +41,7 @@ describe("the budget", () => {
 });
 
 describe("the key and the repo of a command", () => {
-  test("the key of a command is the repo, then its words up to the first option or path", () => {
+  test("the key of a command is the repo, then the words of the command inside `env`, up to the first short option, `--`, or path", () => {
     expect([
       permitKey("api", ["go", "test", "./..."]),
       permitKey("api", ["vitest", "run", "packages/foo"]),
@@ -54,6 +54,9 @@ describe("the key and the repo of a command", () => {
       permitKey("api", ["uv", "run", "pytest", "tests/x.py"]),
       permitKey("api", ["./scripts/test.sh"]),
       permitKey("api", ["bun", "test", "--coverage"]),
+      permitKey("api", ["env", "-u", "CLAUDECODE", "-u", "AI_AGENT", "npm", "run", "test:stress", "--", "a.test.ts"]),
+      permitKey("api", ["env", "CI=1", "-i", "go", "test", "./..."]),
+      permitKey("api", ["npm", "run", "--silent", "knip"]),
     ]).toEqual([
       "api:go test",
       "api:vitest run",
@@ -66,6 +69,9 @@ describe("the key and the repo of a command", () => {
       "api:uv run pytest",
       "api:./scripts/test.sh",
       "api:bun test",
+      "api:npm run test:stress",
+      "api:go test",
+      "api:npm run knip",
     ]);
   });
 

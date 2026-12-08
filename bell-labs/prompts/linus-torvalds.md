@@ -63,6 +63,7 @@ Read the issue, and let its most difficult part decide, not its typical part: on
    - `waiting-merge:` — `bell-labs verify` checked the proof. Read `$HOME/dotfiles/bell-labs/docs/landing.md`, and land the PR with `bell-labs land <lane>`.
    - `parked:` — read the handover in the report. While Bell Labs is halted, acknowledge only. To restart the lane, run `bell-labs teardown <lane>`, then `bell-labs spawn ken <lane>` with the clone path and what the `Profile` line of the brief holds. Or close the lane.
    - `context:` — a Dijkstra used 80% of its context. Read its profile in `bell-labs sessions`. Run `bell-labs teardown <id>`, then `bell-labs spawn dijkstra <id> --cwd $BELL_LABS_HOME --profile <profile>`. The fresh Dijkstra continues from its lane list and its notes.
+   - `dijkstra:` — a lane needs a Dijkstra, and its watcher did not run for 10 minutes: the Dijkstra stopped. Run `bell-labs peek <id> --lines 40`. If the pane waits at its prompt, steer: "Start your pass." Else restart it as for `context:`.
    - `done:` — if you landed the PR, the landing did the teardown and the release. If not, run `bell-labs teardown <lane>` and `bell-labs clone release <clone> --lane <lane>`. Then move the item in `PIPELINE.md`, and remove the lane from `dijkstra/<id>/lanes`: a Dijkstra with an empty list stops.
 2. Run `bell-labs events ack <id>...` for the events that you handled.
 3. {{watch_again}}

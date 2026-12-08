@@ -764,4 +764,65 @@ describe("the watcher of a Dijkstra", () => {
     writeFileSync(haltFile(paths), "halted\n");
     expect(passWatch(undefined, (poll) => poll === 20 && resume(paths))).toEqual({ reasons: ["Bell Labs resumed"], polls: 20 });
   });
+
+  test("the watcher records its pid while it waits, and the time of its end after", () => {
+    lanes("api-264");
+    status("api-264", "working: tests next: open the PR");
+    const file = join(paths.state, "dijkstra", "dijkstra-1", "watcher");
+    let during: unknown;
+    passWatch(undefined, (poll) => poll === 1 && (during = JSON.parse(readFileSync(file, "utf8"))));
+    expect(during).toMatchObject({ pid: process.pid });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ pid: null, at: expect.any(Number) });
+  });
+
+  describe("a Dijkstra with no watcher", () => {
+    const spawnedAt = new Date("2026-12-07T19:00:00Z");
+    const minutes = (n: number) => new Date(spawnedAt.getTime() + n * 60_000);
+    const watcher = (record: { pid: number | null; at: number }) => writeFileSync(join(paths.state, "dijkstra", "dijkstra-1", "watcher"), JSON.stringify(record));
+    const watcherEvents = () => pending(paths).filter((e) => e.status.startsWith("dijkstra:"));
+    // A process that ended: its pid names no live process.
+    const deadPid = () => Bun.spawnSync(["true"]).pid;
+
+    beforeEach(() => {
+      writeFileSync(
+        join(paths.state, "sessions.json"),
+        JSON.stringify({ sessions: [{ id: "dijkstra-1", role: "dijkstra", profile: "claude", harness: "claude", mux: "tmux", target: "@1", cwd: paths.home, spawnedAt: spawnedAt.toISOString(), model: "sonnet", effort: "high" }] }),
+      );
+      lanes("api-264");
+      status("api-264", "working: tests next: open the PR");
+    });
+
+    test("wakes Linus one time when a lane works and no watcher ran for 10 minutes", () => {
+      scan(paths, minutes(9));
+      expect(watcherEvents()).toEqual([]);
+      scan(paths, minutes(10));
+      expect(watcherEvents()).toMatchObject([{ lane: "dijkstra-1", status: "dijkstra: no watcher runs while a lane needs dijkstra-1" }]);
+      scan(paths, minutes(30));
+      expect(watcherEvents()).toHaveLength(1);
+    });
+
+    test("with no record, the last look of the watcher counts as its end", () => {
+      const look = join(paths.state, "dijkstra", "dijkstra-1", "watch.json");
+      writeFileSync(look, "{}");
+      utimesSync(look, minutes(25), minutes(25));
+      scan(paths, minutes(30));
+      expect(watcherEvents()).toEqual([]);
+      scan(paths, minutes(35));
+      expect(watcherEvents()).toHaveLength(1);
+    });
+
+    test("is not an event while its watcher lives, in the grace after the watcher ended, or while each lane waits on the user", () => {
+      watcher({ pid: process.pid, at: spawnedAt.getTime() });
+      scan(paths, minutes(60));
+      watcher({ pid: null, at: minutes(55).getTime() });
+      scan(paths, minutes(60));
+      watcher({ pid: deadPid(), at: minutes(5).getTime() });
+      status("api-264", "waiting-merge: https://github.com/o/r/pull/7");
+      scan(paths, minutes(60));
+      expect(watcherEvents()).toEqual([]);
+      status("api-264", "working: the requested changes next: push");
+      scan(paths, minutes(61));
+      expect(watcherEvents()).toHaveLength(1);
+    });
+  });
 });

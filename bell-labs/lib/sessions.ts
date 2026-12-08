@@ -70,7 +70,7 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
     agent_tool: "the Agent tool",
     opsx: "An `opsx:<name>` step is the `/opsx:<name>` command of the repo.",
     next_pass:
-      "When the pass is complete, start `bell-labs dijkstra-watch $BELL_LABS_ID` as a background task. It ends when a lane needs you, or when its longest wait runs out, and its end starts your next pass with the reasons.",
+      "When the pass is complete, start `bell-labs dijkstra-watch $BELL_LABS_ID` as a background task. It ends when a lane needs you, or when its longest wait runs out, and its end starts your next pass with the reasons. Start it only as that background task. A watcher that a command starts with `&` wakes nobody, and Linus gets a `dijkstra:` event after 10 minutes.",
     watch_start: 'If no `bell-labs watch` task runs in this session, start it as a background task (section "Events").',
     watch: "`bell-labs watch` waits for a lane state that needs you, prints the pending events, and stops. Run it as a background task, so that its end starts your next turn. Then:",
     watch_again: "Start `bell-labs watch` again.",

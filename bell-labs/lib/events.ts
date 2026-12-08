@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { verify } from "./landing.ts";
-import { DEFAULT_SESSION_OPTS, isHalted, paneStates, registeredSessions, type SessionOpts } from "./sessions.ts";
+import { DEFAULT_SESSION_OPTS, isHalted, paneStates, registeredSessions, type SessionOpts, type SessionRecord } from "./sessions.ts";
 import { readJson, withLock, writeJson, type Paths } from "./state.ts";
 
 /** The status kinds that need Linus. `working:`, `waiting-ci:`, and `waiting-verify:` belong to Dijkstra. */
@@ -75,6 +75,16 @@ const scanUnderLock = (paths: Paths, seenFile: string, now: Date): void => {
     changed = true;
     if (level === "high") emit(id, `context: ${used}%`);
   }
+  if (!isHalted(paths)) {
+    const lines = statusLines(paths);
+    for (const dijkstra of registeredSessions(paths).filter((s) => s.role === "dijkstra")) {
+      const level = watcherStopped(paths, dijkstra, lines, now.getTime()) ? "stopped" : "runs";
+      if (seen[`watcher:${dijkstra.id}`] === level) continue;
+      seen[`watcher:${dijkstra.id}`] = level;
+      changed = true;
+      if (level === "stopped") emit(dijkstra.id, `dijkstra: no watcher runs while a lane needs ${dijkstra.id}`);
+    }
+  }
   if (changed) writeJson(seenFile, seen);
 };
 
@@ -135,9 +145,13 @@ export const DEFAULT_DIJKSTRA_WATCH_OPTS: DijkstraWatchOpts = {
   now: Date.now,
 };
 
-const lookAt = (paths: Paths, id: string, opts: SessionOpts): DijkstraLook => {
+const laneList = (paths: Paths, id: string): string[] => {
   const list = join(paths.state, "dijkstra", id, "lanes");
-  const lanes = existsSync(list) ? readFileSync(list, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
+  return existsSync(list) ? readFileSync(list, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
+};
+
+const lookAt = (paths: Paths, id: string, opts: SessionOpts): DijkstraLook => {
+  const lanes = laneList(paths, id);
   const sessions = new Map(registeredSessions(paths).map((s) => [s.id, s]));
   const watched = lanes.flatMap((lane) => sessions.get(lane) ?? []);
   const panes = watched.length > 0 ? paneStates(watched, opts) : new Map<string, { dead: boolean }>();
@@ -209,20 +223,54 @@ export const dijkstraWatch = (paths: Paths, id: string, opts: DijkstraWatchOpts 
   const before = readJson<DijkstraLook | null>(seenFile, null) ?? lookAt(paths, id, opts.session);
   const verified: Verifications = { ...before.verified };
   let halted = false;
-  for (let waited = 0; ; waited += opts.pollMs) {
-    if (isHalted(paths)) halted = true;
-    else {
-      const now = lookAt(paths, id, opts.session);
-      const reasons = halted ? ["Bell Labs resumed"] : [...needs(before, now), ...verifyProofs(paths, now, verified, opts)];
-      const limit = opts.waitMs[tierOf(now)];
-      if (reasons.length === 0 && waited >= limit) reasons.push(`no lane needed you for ${Math.round(limit / 1000)} s`);
-      if (reasons.length) {
-        writeJson(seenFile, { ...now, verified: Object.fromEntries(Object.entries(verified).filter(([lane]) => now.lanes.includes(lane))) });
-        return reasons;
+  writeJson(watcherFile(paths, id), { pid: process.pid, at: Date.now() } satisfies WatcherRecord);
+  try {
+    for (let waited = 0; ; waited += opts.pollMs) {
+      if (isHalted(paths)) halted = true;
+      else {
+        const now = lookAt(paths, id, opts.session);
+        const reasons = halted ? ["Bell Labs resumed"] : [...needs(before, now), ...verifyProofs(paths, now, verified, opts)];
+        const limit = opts.waitMs[tierOf(now)];
+        if (reasons.length === 0 && waited >= limit) reasons.push(`no lane needed you for ${Math.round(limit / 1000)} s`);
+        if (reasons.length) {
+          writeJson(seenFile, { ...now, verified: Object.fromEntries(Object.entries(verified).filter(([lane]) => now.lanes.includes(lane))) });
+          return reasons;
+        }
       }
+      opts.sleep(opts.pollMs);
     }
-    opts.sleep(opts.pollMs);
+  } finally {
+    writeJson(watcherFile(paths, id), { pid: null, at: Date.now() } satisfies WatcherRecord);
   }
+};
+
+/** The watcher of a Dijkstra while it runs (`pid`), or the end of its last run (`pid` null). */
+type WatcherRecord = { pid: number | null; at: number };
+const watcherFile = (paths: Paths, id: string) => join(paths.state, "dijkstra", id, "watcher");
+
+/** A pass re-arms the watcher in about a minute. A lane that needs the Dijkstra, and no watcher for this long, means that the Dijkstra stopped. */
+export const WATCHER_GRACE_MS = 10 * 60_000;
+
+/** Signal 0 sends nothing. A pid that the system gave again to another process reads as alive, until that process ends. */
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+const watcherStopped = (paths: Paths, dijkstra: SessionRecord, lines: Record<string, string>, now: number): boolean => {
+  if (!laneList(paths, dijkstra.id).some((lane) => !USER_KINDS.has((lines[lane] ?? "").split(":")[0]))) return false;
+  const file = watcherFile(paths, dijkstra.id);
+  const record = readJson<WatcherRecord | null>(file, null);
+  if (record?.pid != null && alive(record.pid)) return false;
+  // A watcher that a signal ended wrote no end, thus its start is the last time that it is known to run.
+  // With no record, the end of the last watcher is the time of its look, else the spawn of the Dijkstra.
+  const look = join(paths.state, "dijkstra", dijkstra.id, "watch.json");
+  const since = record ? record.at : existsSync(look) ? statSync(look).mtimeMs : Date.parse(dijkstra.spawnedAt);
+  return now - since >= WATCHER_GRACE_MS;
 };
 
 export const ack = (paths: Paths, ids: string[]): number => {

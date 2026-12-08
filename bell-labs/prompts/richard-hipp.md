@@ -24,4 +24,8 @@ The brief names the repo and the goals of the pass. Unless the brief says otherw
    - The findings about tests in the findings ledgers of the lanes: `$BELL_LABS_HOME/.bell-labs/lanes/*/findings.md`.
 2. **Choose.** Sort the possible changes by their gain against their risk. Do the changes that the goals of the brief cover. Write each other change into the report as a proposal for Linus.
 3. **Change.** You change tests, test helpers, fixtures, and the test configuration of the repo and of its CI. A change of product code that makes code testable goes to Linus first, as `needs-decision:`.
-4. **Measure again** with the same commands. Write each number before and after into the Proof of the report.
+4. **Measure again** on your branch, because the default branch runs the old tests until the merge:
+   - The CI time and the flaky tests: rerun the CI of your PR 5 times with `gh run rerun <run id>`. Then read the runs with `gh run list --branch <your branch> --limit 10 --json databaseId,conclusion,createdAt,updatedAt`.
+   - The slowest tests and the peak RAM and CPU: run the test commands of the repo in your clone, through `bell-labs permit --`.
+
+   Write each number before and after into the Proof of the report.

@@ -148,7 +148,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 - No scheduled slow tier (fault loops, soak tests, fuzz runs) now. Add it when a repo has bugs that only these tests find.
 - A lane does not run the full suite locally. CI runs it. Locally, a lane runs the tests of the packages that it changed.
 - The testing philosophy (`bell-labs/docs/testing-philosophy.md`) guides the tests of Ken, the review of the tests, and the test pass of Hipp. Its source is the Hipp persona research and these rules.
-- A test-writing subagent for each lane cost 35% to 40% of the tokens of a lane, mostly to read the code again for each review round. Thus Ken writes its own tests, and the review checks them. `docs/research/agent-test-writing.md` holds the research.
+- A test-writing subagent for each lane cost 35% to 40% of the tokens of a lane, mostly to read the code again for each review round. Thus Ken writes its own tests. This decision chose cost over the recommendation of `docs/research/agent-test-writing.md`, which keeps a separate test writer because independent tests find more faults (25% against 14%). Two checks replace that independence: `ken-thompson-review` judges the tests of each PR, and a Hipp test pass reviews the tests of a whole repo.
 
 ## 7. Database (Stonebraker)
 
@@ -310,7 +310,7 @@ Other rules:
 - `bell-labs/settings/models.json` holds the shipped profiles:
   - `claude`, on Claude Code: `sonnet` at `high` and `xhigh`, then `opus` from `medium` to `xhigh`. `easy` starts at `sonnet:high`, `medium` at `opus:medium`, `hard` at `opus:high`, and `extreme` at `opus:xhigh`. The reviewers run two rungs above the Ken, but not above the top rung, and `fable:high` reviews the top rung. `haiku` is on no rung: the lightest tier skips too much for a lane that nobody steers.
   - `glm`, on Pi: `zai/glm-5.3-flash` at `high` and `max`, then `zai/glm-5.4` at `high` and `max`. GLM has no `xhigh`, thus `max` takes its place.
-  - A Dijkstra runs on the lowest rung of a Ken in each shipped profile.
+  - A Dijkstra runs on a rung at or below the lowest rung of a Ken in each shipped profile: `sonnet:medium` in `claude`, and the lowest Ken rung in `glm`.
 - `low` is on no shipped rung: a Ken at `low` stops early, and nobody corrects the checks that it skips.
 - `default` maps each harness to a profile. The profile of a spawn is `--profile`, else the default profile of the harness that `bell-labs start` recorded for Linus, else the default profile of `claude`.
 - When `<home>/.bell-labs/models.json` exists, it replaces the shipped file whole for that instance. `bell-labs` does not merge the files. A new model is an edit of one line.
@@ -323,7 +323,7 @@ Other rules:
   - a missing Dijkstra rung
 - `bell-labs spawn <ken|hipp> <lane> --profile <name> --difficulty <level> [--raise <n>]` starts the lane on the rung of the difficulty, `<n>` rungs up. A raise past the top rung stops with a message, and Linus makes a card. A respawn passes the role and the flags that the `Role` and `Profile` lines of the brief hold.
 - A Dijkstra takes no difficulty. It supervises lanes, and that work does not grow with their difficulty. It runs on the Dijkstra rung of its profile.
-- `spawn` writes the rung of the Ken and the rung of its reviewers (`ken-thompson-review`, `michael-stonebraker-review`) into the section "Your rung" of the prompt of the Ken. Ken passes that rung to each reviewer. Hipp, Stonebraker, and Theo run as before.
+- `spawn` writes the rung of the Ken and the rung of its reviewers (`ken-thompson-review`, `michael-stonebraker-review`) into the section "Your rung" of the prompt of the lane agent, Ken or Hipp. The lane agent passes that rung to each reviewer. Stonebraker runs on the model of the lane agent, and Theo runs on GLM through Pi.
 - `bell-labs models [--profile <name>]` shows the ladder of a profile: each rung, the difficulties that start there, the rung of the reviewers, the rung of a Dijkstra, and the file that the profile came from. `bell-labs sessions` shows the profile and the rung of each session that runs. The teardown of a Ken adds a row to `outcomes.md`: the profile, the difficulty, the raise, the rung, the reviewer rung, the review rounds of the report, and the last status of the lane. A lane has one row for each session that ran on it, and the last row of a lane holds its result. These rows are the data for a later calibration of the anchors.
 - Each lane records the accepted findings of each reviewer. Recurring types of findings go into the prompt of Ken.
 

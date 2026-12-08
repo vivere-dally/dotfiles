@@ -136,7 +136,7 @@
 4. In `opsx:explore`, write a small probe of the real code. Base the artifacts on what it shows.
 5. Run the product path from end to end. Print the real values before you make a claim.
 6. Before you debug, make a model of how the bug occurs. Fix the cause, not the symptom.
-7. Give Hipp and Stonebraker clear, separate scopes. Then let each one work alone.
+7. Give Stonebraker a clear, separate scope. Then let it work alone.
 8. Answer a review dispute with an alternative that works or with a measurement.
 9. Add a dependency only with a reason, and write the reason in the PR.
 10. In review mode, reject a second way to do one thing, and a feature that the issue does not ask for.
@@ -150,7 +150,7 @@
 
 ## D. Richard Hipp
 
-**Role.** The only agent that writes tests. A subagent of Ken.
+**Role.** Owns a lane that improves the tests of one repo, when the user asks for a test pass. Ken writes the tests of its own change.
 
 **Expertise**
 

@@ -220,7 +220,7 @@ describe("review theo", () => {
 describe("landing", () => {
   const PR = "https://github.com/o/r/pull/7";
   let head: string;
-  let gh: { view: Record<string, unknown>; checks: { name: string; bucket: string }[]; merged: boolean; calls: string[][] };
+  let gh: { view: Record<string, unknown>; checks: { name: string; bucket: string }[]; above: { url: string }[]; merged: boolean; calls: string[][] };
 
   const opts = (dryRun = false): LandOpts => ({
     dryRun,
@@ -235,6 +235,8 @@ describe("landing", () => {
         return { ok: true, out: "", err: "" };
       }
       if (args[0] === "pr" && args[1] === "revert") return { ok: true, out: "https://github.com/o/r/pull/9", err: "" };
+      if (args[0] === "pr" && args[1] === "list") return { ok: true, out: JSON.stringify(gh.above), err: "" };
+      if (args[0] === "pr" && args[1] === "edit") return { ok: true, out: "", err: "" };
       throw new Error(`unexpected gh ${args.join(" ")}`);
     },
   });
@@ -243,8 +245,9 @@ describe("landing", () => {
     head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
     git(clone, "push", "-q", "origin", "feat/264");
     gh = {
-      view: { url: PR, state: "OPEN", isDraft: false, headRefOid: head, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: "" },
+      view: { url: PR, state: "OPEN", isDraft: false, headRefOid: head, headRefName: "feat/264", baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: "" },
       checks: [{ name: "test", bucket: "pass" }],
+      above: [],
       merged: false,
       calls: [],
     };
@@ -265,6 +268,22 @@ describe("landing", () => {
     expect(gh.calls.find((c) => c[1] === "merge")).toEqual(["pr", "merge", PR, "--rebase", "--delete-branch", "--match-head-commit", head]);
     expect(readFileSync(join(paths.state, "lanes", "api-264", "status"), "utf8")).toBe(`done: ${PR} merged\n`);
     expect(list(paths)[0].lease).toBeNull();
+  });
+
+  test("a landing moves each open PR above it to its base before the merge, so that the deleted branch closes none of them", () => {
+    gh.above = [{ url: "https://github.com/o/r/pull/8" }];
+    const r = land(paths, "api-264", opts());
+    const at = (verb: string) => gh.calls.findIndex((c) => c[1] === verb);
+    expect(gh.calls[at("list")]).toEqual(["pr", "list", "--repo", "o/r", "--base", "feat/264", "--state", "open", "--json", "url"]);
+    expect(gh.calls[at("edit")]).toEqual(["pr", "edit", "https://github.com/o/r/pull/8", "--base", "main"]);
+    expect(at("edit")).toBeLessThan(at("merge"));
+    expect(r.notes).toContain("moved https://github.com/o/r/pull/8 to main: steer its lane to rebase on a fresh origin/main");
+  });
+
+  test("a dry run moves no PR", () => {
+    gh.above = [{ url: "https://github.com/o/r/pull/8" }];
+    land(paths, "api-264", opts(true));
+    expect(gh.calls.some((c) => c[1] === "list" || c[1] === "edit")).toBe(false);
   });
 
   test("names each gap of the PR and of the proof, and merges nothing", () => {
@@ -367,11 +386,12 @@ describe("halt and kill", () => {
     run("tmux", ["-L", socket, "kill-server"]);
   });
 
+  // The test runs of live lanes load the machine, and a pane can then need more than 3 s to start. The bound costs nothing when the pane starts fast.
   const fake = (): SessionOpts => {
     const program = join(root, "agent");
     writeFileSync(program, "#!/bin/sh\nexec cat\n");
     chmodSync(program, 0o755);
-    return { ...DEFAULT_SESSION_OPTS, tmux, current: () => "tmux", claudeConfig: join(root, "claude.json"), programs: { claude: program, pi: program }, isAgent: (_h, cmd) => cmd === "cat", spawnTimeoutMs: 3000 };
+    return { ...DEFAULT_SESSION_OPTS, tmux, current: () => "tmux", claudeConfig: join(root, "claude.json"), programs: { claude: program, pi: program }, isAgent: (_h, cmd) => cmd === "cat", spawnTimeoutMs: 10_000 };
   };
 
   test("halt steers each session to stop, and spawn refuses until resume", () => {

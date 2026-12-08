@@ -42,4 +42,4 @@ Watch the CI of the default branch: `gh run list --branch <default> --limit 3`, 
 
 ## Stacks
 
-A stack has one lane for each PR, and it lands from the bottom up. `bell-labs land` refuses a PR whose base is not the default branch. When the PR below lands, GitHub deletes its branch and moves the next PR to the default branch. Steer the Ken of the next lane: "Rebase on a fresh origin/<default>, push with a lease, and write `waiting-verify:` again." The findings check accepts the old verdicts when the own change of the lane stays the same.
+A stack has one lane for each PR, and it lands from the bottom up. `bell-labs land` refuses a PR whose base is not the default branch. Before `bell-labs land` merges a PR, it moves each open PR whose base is the head branch of that PR to the base of that PR. The merge deletes the branch, and GitHub closes each PR that still targets it. `land` names each moved PR in its notes. Steer the Ken of each such lane: "Rebase on a fresh origin/<default>, push with a lease, and write `waiting-verify:` again." The findings check accepts the old verdicts when the own change of the lane stays the same.

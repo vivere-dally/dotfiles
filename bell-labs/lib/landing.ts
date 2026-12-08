@@ -8,7 +8,7 @@ import { readJson, run, type Paths, type Result } from "./state.ts";
 export type LandOpts = { run: (cmd: string, args: string[], cwd?: string, input?: string) => Result; dryRun: boolean };
 export const DEFAULT_LAND_OPTS: LandOpts = { run, dryRun: false };
 
-type PrView = { url: string; state: string; isDraft: boolean; headRefOid: string; baseRefName: string; mergeStateStatus: string; reviewDecision: string | null };
+type PrView = { url: string; state: string; isDraft: boolean; headRefOid: string; headRefName: string; baseRefName: string; mergeStateStatus: string; reviewDecision: string | null };
 export type Landed = { pr: string; head: string; merged: boolean; gaps: string[]; notes: string[] };
 /** `gaps` need the Ken. `waits` close without the Ken: the approval of a person, a check that runs. */
 export type Verified = { pr: string; head: string; verified: boolean; gaps: string[]; waits: string[]; notes: string[] };
@@ -21,7 +21,7 @@ const gh = (opts: LandOpts, args: string[]): string => {
 
 const view = (opts: LandOpts, pr: string): PrView =>
   // gh is the only writer of this JSON, and the --json list names each field of the type.
-  JSON.parse(gh(opts, ["pr", "view", pr, "--json", "url,state,isDraft,headRefOid,baseRefName,mergeStateStatus,reviewDecision"])) as PrView;
+  JSON.parse(gh(opts, ["pr", "view", pr, "--json", "url,state,isDraft,headRefOid,headRefName,baseRefName,mergeStateStatus,reviewDecision"])) as PrView;
 
 const MERGE_STATE: Record<string, string | undefined> = {
   CLEAN: undefined,
@@ -70,10 +70,27 @@ const prGaps = (opts: LandOpts, pr: PrView, policy: MergePolicy): { gaps: string
   return { gaps, waits };
 };
 
-const merge = (opts: LandOpts, pr: PrView): void => {
+/**
+ * Moves each open PR whose base is the head branch of `pr` to the base of `pr`. `--delete-branch` deletes that
+ * branch at the merge, and GitHub then closes each PR that targets it: a closed PR whose base is gone cannot open again.
+ */
+const moveStackAbove = (opts: LandOpts, pr: PrView): string[] => {
+  const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\//.exec(pr.url)?.[1];
+  if (!repo) throw new Error(`${pr.url} is not the URL of a GitHub pull request`);
+  // The list comes from gh, thus each item has the url field that `--json url` asks for.
+  const above = JSON.parse(gh(opts, ["pr", "list", "--repo", repo, "--base", pr.headRefName, "--state", "open", "--json", "url"])) as { url: string }[];
+  return above.map(({ url }) => {
+    gh(opts, ["pr", "edit", url, "--base", pr.baseRefName]);
+    return `moved ${url} to ${pr.baseRefName}: steer its lane to rebase on a fresh origin/${pr.baseRefName}`;
+  });
+};
+
+const merge = (opts: LandOpts, pr: PrView): string[] => {
+  const notes = moveStackAbove(opts, pr);
   gh(opts, ["pr", "merge", pr.url, "--rebase", "--delete-branch", "--match-head-commit", pr.headRefOid]);
   const after = view(opts, pr.url);
   if (after.state !== "MERGED") throw new Error(`the merge of ${pr.url} reported no error, but the PR is ${after.state}`);
+  return notes;
 };
 
 /**
@@ -121,7 +138,7 @@ export const land = (paths: Paths, lane: string, opts: LandOpts = DEFAULT_LAND_O
   const result: Landed = { pr: url, head: pr.headRefOid, merged: false, gaps: [...gaps, ...waits], notes };
   if (result.gaps.length || opts.dryRun) return result;
 
-  merge(opts, pr);
+  result.notes.push(...merge(opts, pr));
   writeFileSync(join(laneDir, "status"), `done: ${url} merged\n`);
   if (registeredSessions(paths).some((s) => s.id === lane)) teardown(paths, lane);
   const clone = list(paths).find((c) => c.lease?.lane === lane);
@@ -141,8 +158,8 @@ export const landPr = (url: string, opts: LandOpts = DEFAULT_LAND_OPTS): Landed 
   const { gaps: own, waits } = prGaps(opts, pr, "self");
   const gaps = [...own, ...waits];
   if (gaps.length || opts.dryRun) return { pr: pr.url, head: pr.headRefOid, merged: false, gaps, notes: [] };
-  merge(opts, pr);
-  return { pr: pr.url, head: pr.headRefOid, merged: true, gaps, notes: [`watch the CI of ${pr.baseRefName}: gh run list --branch ${pr.baseRefName} --limit 3`] };
+  const moved = merge(opts, pr);
+  return { pr: pr.url, head: pr.headRefOid, merged: true, gaps, notes: [...moved, `watch the CI of ${pr.baseRefName}: gh run list --branch ${pr.baseRefName} --limit 3`] };
 };
 
 /** Opens the revert PR of a merged PR. It lands with `landPr` when its checks pass. */

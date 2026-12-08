@@ -118,15 +118,25 @@ local function usage_highlight(percent)
   return 'DiagnosticOk'
 end
 
-local function set_dashboard(buffer, report)
+local function render(buffer, build)
   if not vim.api.nvim_buf_is_valid(buffer) then return end
   local output = {}
   local highlights = {}
-  local function add(text, highlight)
+  build(function(text, highlight)
     table.insert(output, text)
     if highlight then table.insert(highlights, { line = #output - 1, group = highlight }) end
-  end
+  end)
 
+  vim.bo[buffer].modifiable = true
+  vim.api.nvim_buf_clear_namespace(buffer, namespace, 0, -1)
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, output)
+  for _, highlight in ipairs(highlights) do
+    vim.api.nvim_buf_add_highlight(buffer, namespace, highlight.group, highlight.line, 0, -1)
+  end
+  vim.bo[buffer].modifiable = false
+end
+
+local function add_header(add, report)
   local harness_name = report.harness:gsub('^%l', string.upper)
   add(('%s usage · last %sh'):format(harness_name, report.hours), 'Title')
   add(('Local window: %s → %s'):format(
@@ -158,43 +168,80 @@ local function set_dashboard(buffer, report)
     format_tokens(totals.cacheCreation),
     format_tokens(totals.output)
   ))
-  add('Account bars come from Anthropic. Project bars show local token share; quota attribution is approximate.', 'Comment')
+end
 
-  if #report.projects == 0 then
-    add('')
-    add('No Claude activity exists in this window.', 'Comment')
-  end
+local function set_dashboard(buffer, report)
+  render(buffer, function(add)
+    add_header(add, report)
+    add('Account bars come from Anthropic. Project bars show local token share; quota attribution is approximate.', 'Comment')
 
-  for _, project in ipairs(report.projects) do
-    add('')
-    add(project.path, 'Directory')
-    add(('%s %6.1f%%  %s'):format(bar(project.percent, 34), project.percent, format_tokens(project.tokens.total)), 'Number')
-    for _, model in ipairs(project.models) do
-      add(('  %-24s reasoning %-7s %6.1f%%  %s'):format(
-        model.model,
-        model.reasoning,
-        model.percent,
-        format_tokens(model.tokens.total)
-      ), 'Identifier')
-      add(('    read %s · cache %s · output %s · input %s'):format(
-        format_tokens(model.tokens.cacheRead),
-        format_tokens(model.tokens.cacheCreation),
-        format_tokens(model.tokens.output),
-        format_tokens(model.tokens.input)
-      ), 'Comment')
+    if #report.projects == 0 then
+      add('')
+      add('No Claude activity exists in this window.', 'Comment')
     end
-  end
 
-  add('')
-  add('r refresh · q close', 'Comment')
+    for _, project in ipairs(report.projects) do
+      add('')
+      add(project.path, 'Directory')
+      add(('%s %6.1f%%  %s'):format(bar(project.percent, 34), project.percent, format_tokens(project.tokens.total)), 'Number')
+      for _, model in ipairs(project.models) do
+        add(('  %-24s reasoning %-7s %6.1f%%  %s'):format(
+          model.model,
+          model.reasoning,
+          model.percent,
+          format_tokens(model.tokens.total)
+        ), 'Identifier')
+        add(('    read %s · cache %s · output %s · input %s'):format(
+          format_tokens(model.tokens.cacheRead),
+          format_tokens(model.tokens.cacheCreation),
+          format_tokens(model.tokens.output),
+          format_tokens(model.tokens.input)
+        ), 'Comment')
+      end
+    end
 
-  vim.bo[buffer].modifiable = true
-  vim.api.nvim_buf_clear_namespace(buffer, namespace, 0, -1)
-  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, output)
-  for _, highlight in ipairs(highlights) do
-    vim.api.nvim_buf_add_highlight(buffer, namespace, highlight.group, highlight.line, 0, -1)
-  end
-  vim.bo[buffer].modifiable = false
+    add('')
+    add('r refresh · q close', 'Comment')
+  end)
+end
+
+local function set_bell_labs_dashboard(buffer, report)
+  render(buffer, function(add)
+    add_header(add, report)
+    add('Claude and Pi sessions in each Bell Labs home. Each lane shows the Ken, then each agent that it ran.', 'Comment')
+
+    if #report.homes == 0 then
+      add('')
+      add('No Bell Labs activity exists in this window.', 'Comment')
+    end
+
+    for _, home in ipairs(report.homes) do
+      add('')
+      add(home.path, 'Directory')
+      add(('%s %6.1f%%  %s'):format(bar(home.percent, 34), home.percent, format_tokens(home.tokens.total)), 'Number')
+      for _, role in ipairs(home.roles) do
+        add(('  %-10s %s %6.1f%%  %s'):format(role.role, bar(role.percent, 20), role.percent, format_tokens(role.tokens.total)), 'Special')
+        for _, session in ipairs(role.sessions) do
+          add(('    %-28s %6.1f%%  %s · read %s · output %s'):format(
+            session.id,
+            session.percent,
+            format_tokens(session.tokens.total),
+            format_tokens(session.tokens.cacheRead),
+            format_tokens(session.tokens.output)
+          ), 'Identifier')
+          for _, agent in ipairs(session.agents) do
+            add(('      %-26s %6.1f%%  %s'):format(agent.name, agent.percent, format_tokens(agent.tokens.total)), 'Function')
+            for _, model in ipairs(agent.models) do
+              add(('        %-24s %-7s %s'):format(model.model, model.reasoning, format_tokens(model.tokens.total)), 'Comment')
+            end
+          end
+        end
+      end
+    end
+
+    add('')
+    add('r refresh · q close', 'Comment')
+  end)
 end
 
 local function execute(command, title, loading, on_success)
@@ -254,7 +301,7 @@ function M.dashboard(harness, hours)
       return
     end
     vim.bo[buffer].filetype = 'llmusage'
-    set_dashboard(buffer, report)
+    if harness == 'bell-labs' then set_bell_labs_dashboard(buffer, report) else set_dashboard(buffer, report) end
   end)
 end
 
@@ -281,7 +328,7 @@ function M.setup()
   end, {
     nargs = '*',
     desc = 'Show the LLM usage dashboard for a recent window',
-    complete = function() return { 'claude' } end,
+    complete = function() return { 'claude', 'bell-labs' } end,
   })
 end
 

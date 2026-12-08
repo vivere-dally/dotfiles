@@ -26,7 +26,7 @@ const defaultBase = (top: string) => git(top, "symbolic-ref", "--short", "refs/r
  * Runs Theo on GLM through Pi. Pi gives Theo no shell and no network, thus the diff and
  * the issue go into files first. The report also goes to `tmp/review-theo.md`.
  */
-export const reviewTheo = (cwd: string, issue: string, base?: string, opts: ReviewOpts = DEFAULT_REVIEW_OPTS): { head: string; base: string; file: string; report: string } => {
+export const reviewTheo = (cwd: string, issue: string, base?: string, lane?: string, opts: ReviewOpts = DEFAULT_REVIEW_OPTS): { head: string; base: string; file: string; report: string } => {
   const top = git(cwd, "rev-parse", "--show-toplevel").out;
   if (!top) throw new Error(`${cwd} is not in a git repository`);
   const head = git(top, "rev-parse", "HEAD").out;
@@ -41,7 +41,8 @@ export const reviewTheo = (cwd: string, issue: string, base?: string, opts: Revi
   writeFileSync(join(top, "tmp", "review.diff"), `${diff.out}\n`);
   writeFileSync(join(top, "tmp", "review-issue.md"), `${body.out}\n\n## Comments\n\n${comments.out || "(none)"}\n`);
   const task = [
-    `Do the security review of the change for the issue ${issue}.`,
+    // The usage dashboard counts the Pi session of Theo toward the lane that this line names.
+    lane ? `Do the security review of lane ${lane}, for the issue ${issue}.` : `Do the security review of the change for the issue ${issue}.`,
     "",
     "- The issue is in tmp/review-issue.md.",
     `- The diff is in tmp/review.diff (${from}...${head}). The working tree is checked out at that head SHA.`,
@@ -52,7 +53,7 @@ export const reviewTheo = (cwd: string, issue: string, base?: string, opts: Revi
     FINDING_FORMAT,
   ].join("\n");
   const theo = agentBody(readFileSync(join(CLAUDE_AGENTS, "theo-de-raadt.md"), "utf8"));
-  const args = ["-p", "--model", opts.model, "--thinking", "high", "--no-session", "--tools", "read,grep,find,ls", "--append-system-prompt", theo, task];
+  const args = ["-p", "--model", opts.model, "--thinking", "high", "--tools", "read,grep,find,ls", "--append-system-prompt", theo, task];
   const r = opts.run(opts.pi, args, top);
   if (!r.ok) throw new Error(`pi failed (${r.err || "no output"}). Give the same task to the theo-de-raadt agent`);
   const file = join(top, "tmp", "review-theo.md");

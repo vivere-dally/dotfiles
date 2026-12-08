@@ -2,10 +2,10 @@
 
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { createReadStream, realpathSync } from 'node:fs'
+import { createReadStream, existsSync, realpathSync } from 'node:fs'
 import { mkdir, opendir, readFile, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import readline from 'node:readline'
 
@@ -116,6 +116,7 @@ async function readUsageRecords(path, sinceMs, untilMs) {
     if (tokens.total === 0) continue
     records.push({
       key,
+      file: path,
       model,
       project: entry.cwd || '(unknown project)',
       reasoning: entry.perTurnEffort || entry.effort || 'default',
@@ -145,47 +146,261 @@ function finalizeUsage(projectsByPath, totals) {
   return projects
 }
 
-export async function collectClaudeUsage({ projectsDir, sinceMs, untilMs }) {
-  const totals = emptyTokens()
-  const projectsByPath = new Map()
-  const seen = new Set()
+/** Gives each record of the transcripts under `root` to `onRecord` one time. */
+async function scanRecords(root, readRecords, sinceMs, untilMs, seen, onRecord) {
   let batch = []
-
   const mergeBatch = async () => {
-    const recordSets = await Promise.all(batch.map((path) => readUsageRecords(path, sinceMs, untilMs)))
+    const recordSets = await Promise.all(batch.map((path) => readRecords(path, sinceMs, untilMs)))
     for (const records of recordSets) {
       for (const record of records) {
         if (seen.has(record.key)) continue
         seen.add(record.key)
-
-        let project = projectsByPath.get(record.project)
-        if (!project) {
-          project = { path: record.project, tokens: emptyTokens(), models: new Map() }
-          projectsByPath.set(record.project, project)
-        }
-        const modelKey = `${record.model}\0${record.reasoning}`
-        let model = project.models.get(modelKey)
-        if (!model) {
-          model = { model: record.model, reasoning: record.reasoning, tokens: emptyTokens() }
-          project.models.set(modelKey, model)
-        }
-
-        addTokens(totals, record.tokens)
-        addTokens(project.tokens, record.tokens)
-        addTokens(model.tokens, record.tokens)
+        await onRecord(record)
       }
     }
     batch = []
   }
 
   // A fixed-width batch keeps disk throughput without retaining every transcript.
-  for await (const path of jsonlFiles(projectsDir, sinceMs)) {
+  for await (const path of jsonlFiles(root, sinceMs)) {
     batch.push(path)
     if (batch.length === FILE_BATCH_SIZE) await mergeBatch()
   }
   if (batch.length > 0) await mergeBatch()
+}
+
+function modelOf(models, record) {
+  const modelKey = `${record.model}\0${record.reasoning}`
+  let model = models.get(modelKey)
+  if (!model) {
+    model = { model: record.model, reasoning: record.reasoning, tokens: emptyTokens() }
+    models.set(modelKey, model)
+  }
+  return model
+}
+
+export async function collectClaudeUsage({ projectsDir, sinceMs, untilMs }) {
+  const totals = emptyTokens()
+  const projectsByPath = new Map()
+
+  await scanRecords(projectsDir, readUsageRecords, sinceMs, untilMs, new Set(), (record) => {
+    let project = projectsByPath.get(record.project)
+    if (!project) {
+      project = { path: record.project, tokens: emptyTokens(), models: new Map() }
+      projectsByPath.set(record.project, project)
+    }
+    addTokens(totals, record.tokens)
+    addTokens(project.tokens, record.tokens)
+    addTokens(modelOf(project.models, record).tokens, record.tokens)
+  })
 
   return { totals, projects: finalizeUsage(projectsByPath, totals) }
+}
+
+async function readPiRecords(path, sinceMs, untilMs) {
+  const records = []
+  let cwd = '(unknown project)'
+  let lineNumber = 0
+  const lines = readline.createInterface({ input: createReadStream(path, { encoding: 'utf8' }), crlfDelay: Infinity })
+
+  for await (const line of lines) {
+    lineNumber += 1
+    let entry
+    try {
+      entry = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (entry?.type === 'session' && entry.cwd) cwd = entry.cwd
+    const message = entry?.message
+    const timestamp = Date.parse(entry?.timestamp ?? '')
+    if (entry?.type !== 'message' || message?.role !== 'assistant' || !message.usage || !Number.isFinite(timestamp)) continue
+    if (timestamp < sinceMs || timestamp > untilMs) continue
+
+    const usage = message.usage
+    const tokens = {
+      input: tokenValue(usage.input),
+      cacheCreation: tokenValue(usage.cacheWrite),
+      cacheRead: tokenValue(usage.cacheRead),
+      output: tokenValue(usage.output),
+    }
+    tokens.total = tokens.input + tokens.cacheCreation + tokens.cacheRead + tokens.output
+    if (tokens.total === 0) continue
+    records.push({
+      key: message.responseId ? `pi:${message.responseId}` : `${path}:${lineNumber}`,
+      file: path,
+      model: message.provider ? `${message.provider}/${message.model}` : message.model || '(unknown model)',
+      project: cwd,
+      reasoning: message.thinkingLevel || 'default',
+      tokens,
+    })
+  }
+
+  return records
+}
+
+/** The first prompt that Bell Labs gives a session names its role and its id. Each other session in a home is Linus. */
+const ROLE_PROMPTS = [
+  ['ken', /^You are the Ken of lane (\S+?)\.\s/],
+  ['dijkstra', /^You are (\S+?)\. Read your lane list/],
+  // `bell-labs review theo` runs Theo as a Pi session of its own, with the lane in the first line of its task.
+  ['ken', /^Do the security review of lane (\S+?),/, 'theo-de-raadt'],
+]
+const ROLE_ORDER = ['linus', 'dijkstra', 'ken']
+const ROLE_PROMPT_LIMIT = 20
+
+function promptText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.filter((part) => part?.type === 'text').map((part) => part.text).join(' ')
+}
+
+async function transcriptRole(path) {
+  let prompts = 0
+  const lines = readline.createInterface({ input: createReadStream(path, { encoding: 'utf8' }), crlfDelay: Infinity })
+  try {
+    for await (const line of lines) {
+      let entry
+      try {
+        entry = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (entry?.message?.role !== 'user') continue
+      const text = promptText(entry.message.content).trim()
+      if (!text) continue
+      for (const [role, pattern, agent = role] of ROLE_PROMPTS) {
+        const match = pattern.exec(text)
+        if (match) return { role, id: match[1], agent }
+      }
+      if (++prompts >= ROLE_PROMPT_LIMIT) break
+    }
+  } finally {
+    lines.close()
+  }
+  return { role: 'linus', id: 'linus', agent: 'linus' }
+}
+
+/** A Pi parent names each subagent run in the result of its `subagent` call, for example `Async: ken-thompson-review [<run id>]`. */
+async function piRuns(transcript) {
+  const runs = new Map()
+  const lines = readline.createInterface({ input: createReadStream(transcript, { encoding: 'utf8' }), crlfDelay: Infinity })
+  for await (const line of lines) {
+    if (!line.includes('"subagent"')) continue
+    let entry
+    try {
+      entry = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (entry?.message?.role !== 'toolResult' || entry.message.toolName !== 'subagent') continue
+    for (const match of promptText(entry.message.content).matchAll(/([A-Za-z0-9_-]+) \[([0-9a-f-]{8,})\]/g)) runs.set(match[2], match[1])
+  }
+  return runs
+}
+
+/** The agent of a transcript: the session itself, a Claude subagent named in its `.meta.json`, or a Pi subagent run of the parent. */
+async function agentOf(file, transcript, role, cache) {
+  if (file === transcript) return role.agent
+  if (/\/subagents\/agent-[^/]+\.jsonl$/.test(file)) {
+    try {
+      return JSON.parse(await readFile(file.replace(/\.jsonl$/, '.meta.json'), 'utf8')).agentType || 'subagent'
+    } catch {
+      return 'subagent'
+    }
+  }
+  const runs = await child(cache, transcript, () => piRuns(transcript))
+  return runs.get(relative(transcript.replace(/\.jsonl$/, ''), file).split(sep)[0]) || 'subagent'
+}
+
+/** A subagent transcript lives in a folder of its parent: Claude under `<session>/subagents/`, Pi under `<session>/<run>/`. */
+function parentTranscript(path) {
+  for (let directory = dirname(path); directory !== dirname(directory); directory = dirname(directory)) {
+    if (existsSync(`${directory}.jsonl`)) return `${directory}.jsonl`
+  }
+  return path
+}
+
+/** The folder above `cwd` that holds Bell Labs state. `~/.bell-labs` is the machine folder, and it has no `lanes/`. */
+function bellLabsHome(cwd, cache) {
+  if (cache.has(cwd)) return cache.get(cwd)
+  let home
+  for (let directory = cwd; directory !== dirname(directory); directory = dirname(directory)) {
+    if (existsSync(join(directory, '.bell-labs', 'lanes'))) {
+      home = directory
+      break
+    }
+  }
+  cache.set(cwd, home)
+  return home
+}
+
+function child(map, key, make) {
+  let value = map.get(key)
+  if (!value) {
+    value = make()
+    map.set(key, value)
+  }
+  return value
+}
+
+function share(part, whole) {
+  return whole.total === 0 ? 0 : (part.total / whole.total) * 100
+}
+
+export async function collectBellLabsUsage({ claudeDir, piDir, sinceMs, untilMs }) {
+  const totals = emptyTokens()
+  const homes = new Map()
+  const homeCache = new Map()
+  const roles = new Map()
+  const runs = new Map()
+  const seen = new Set()
+
+  const onRecord = async (record) => {
+    const home = bellLabsHome(record.project, homeCache)
+    if (!home) return
+    const transcript = parentTranscript(record.file)
+    const role = await child(roles, transcript, () => transcriptRole(transcript))
+    const homeUsage = child(homes, home, () => ({ path: home, tokens: emptyTokens(), roles: new Map() }))
+    const roleUsage = child(homeUsage.roles, role.role, () => ({ role: role.role, tokens: emptyTokens(), sessions: new Map() }))
+    const session = child(roleUsage.sessions, role.id, () => ({ id: role.id, tokens: emptyTokens(), agents: new Map() }))
+    const name = await agentOf(record.file, transcript, role, runs)
+    const agent = child(session.agents, name, () => ({ name, tokens: emptyTokens(), models: new Map() }))
+    for (const tokens of [totals, homeUsage.tokens, roleUsage.tokens, session.tokens, agent.tokens, modelOf(agent.models, record).tokens]) {
+      addTokens(tokens, record.tokens)
+    }
+  }
+
+  await scanRecords(claudeDir, readUsageRecords, sinceMs, untilMs, seen, onRecord)
+  await scanRecords(piDir, readPiRecords, sinceMs, untilMs, seen, onRecord)
+
+  const byTokens = (left, right) => right.tokens.total - left.tokens.total
+  return {
+    totals,
+    homes: [...homes.values()].sort(byTokens).map((home) => ({
+      path: home.path,
+      tokens: home.tokens,
+      percent: share(home.tokens, totals),
+      roles: [...home.roles.values()]
+        .sort((left, right) => ROLE_ORDER.indexOf(left.role) - ROLE_ORDER.indexOf(right.role))
+        .map((role) => ({
+          role: role.role,
+          tokens: role.tokens,
+          percent: share(role.tokens, home.tokens),
+          sessions: [...role.sessions.values()].sort(byTokens).map((session) => ({
+            id: session.id,
+            tokens: session.tokens,
+            percent: share(session.tokens, role.tokens),
+            agents: [...session.agents.values()].sort(byTokens).map((agent) => ({
+              name: agent.name,
+              tokens: agent.tokens,
+              percent: share(agent.tokens, session.tokens),
+              models: [...agent.models.values()].sort(byTokens),
+            })),
+          })),
+        })),
+    })),
+  }
 }
 
 function credentialFromJson(raw) {
@@ -360,7 +575,7 @@ function parseArguments(arguments_) {
     else harness = arguments_[0]
   }
   if (arguments_[1]) hours = Number(arguments_[1])
-  if (harness !== 'claude') throw new Error(`The ${harness} dashboard provider is not available yet.`)
+  if (harness !== 'claude' && harness !== 'bell-labs') throw new Error(`The ${harness} dashboard provider is not available yet.`)
   if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_HOURS) {
     throw new Error(`Hours must be greater than 0 and no greater than ${MAX_HOURS}.`)
   }
@@ -373,7 +588,9 @@ async function main() {
   const sinceMs = nowMs - hours * 60 * 60 * 1000
   const configDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
   const [usage, limits] = await Promise.all([
-    collectClaudeUsage({ projectsDir: join(configDir, 'projects'), sinceMs, untilMs: nowMs }),
+    harness === 'bell-labs'
+      ? collectBellLabsUsage({ claudeDir: join(configDir, 'projects'), piDir: join(homedir(), '.pi', 'agent', 'sessions'), sinceMs, untilMs: nowMs })
+      : collectClaudeUsage({ projectsDir: join(configDir, 'projects'), sinceMs, untilMs: nowMs }),
     fetchClaudeLimits(configDir, nowMs),
   ])
   limits.items = limits.items.map((item) => ({

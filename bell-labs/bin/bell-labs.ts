@@ -112,7 +112,7 @@ const main = async (all: string[]): Promise<unknown> => {
     case "pi-agents":
       return { written: writePiAgents() };
     case "review theo": {
-      const r = reviewTheo(process.cwd(), need(flag(argv, "--issue"), "--issue <issue>"), flag(argv, "--base"));
+      const r = reviewTheo(process.cwd(), need(flag(argv, "--issue"), "--issue <issue>"), flag(argv, "--base"), process.env.BELL_LABS_ID);
       return `${r.report}\n\n(Head ${r.head}, base ${r.base}. Saved in ${r.file}.)`;
     }
     case "findings check": {

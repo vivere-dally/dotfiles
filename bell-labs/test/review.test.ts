@@ -188,7 +188,7 @@ describe("the findings check", () => {
 });
 
 describe("review theo", () => {
-  test("writes the diff and the issue into files, and runs Theo on GLM with the read tools only", () => {
+  test("writes the diff and the issue into files, and runs Theo on GLM with the read tools only, in a Pi session that names the lane", () => {
     const head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
     const calls: { cmd: string; args: string[] }[] = [];
     const fake = (cmd: string, args: string[]): Result => {
@@ -196,21 +196,22 @@ describe("review theo", () => {
       if (cmd === "gh") return { ok: true, out: args.includes("--comments") ? "a comment" : "the issue body", err: "" };
       return { ok: true, out: "Verdict: ok, on " + head, err: "" };
     };
-    const r = reviewTheo(join(clone, "src"), "https://github.com/o/r/issues/264", undefined, { run: fake, pi: "pi", model: "zai/glm-5.3" });
+    const r = reviewTheo(join(clone, "src"), "https://github.com/o/r/issues/264", undefined, "api-264", { run: fake, pi: "pi", model: "zai/glm-5.3" });
     expect(r).toMatchObject({ head, base: "origin/main", report: `Verdict: ok, on ${head}` });
     expect(readFileSync(join(clone, "tmp", "review.diff"), "utf8")).toContain("+export const a = 1;");
     expect(readFileSync(join(clone, "tmp", "review-issue.md"), "utf8")).toBe("the issue body\n\n## Comments\n\na comment\n");
     expect(readFileSync(join(clone, "tmp", "review-theo.md"), "utf8")).toBe(`Verdict: ok, on ${head}\n`);
     const pi = calls.find((c) => c.cmd === "pi")?.args ?? [];
-    expect(pi.slice(0, 8)).toEqual(["-p", "--model", "zai/glm-5.3", "--thinking", "high", "--no-session", "--tools", "read,grep,find,ls"]);
-    expect(pi[9]).toStartWith("You are Theo de Raadt of Bell Labs.");
-    expect(pi[10]).toContain(`- Head SHA: ${head}`);
+    expect(pi.slice(0, 7)).toEqual(["-p", "--model", "zai/glm-5.3", "--thinking", "high", "--tools", "read,grep,find,ls"]);
+    expect(pi[8]).toStartWith("You are Theo de Raadt of Bell Labs.");
+    expect(pi[9]).toStartWith("Do the security review of lane api-264, for the issue https://github.com/o/r/issues/264.\n");
+    expect(pi[9]).toContain(`- Head SHA: ${head}`);
   });
 
   test("a failed Pi run names the fallback", () => {
     commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
     const fake = (cmd: string): Result => (cmd === "gh" ? { ok: true, out: "body", err: "" } : { ok: false, out: "", err: "no model" });
-    expect(() => reviewTheo(clone, "264", undefined, { run: fake, pi: "pi", model: "m" })).toThrow(
+    expect(() => reviewTheo(clone, "264", undefined, undefined, { run: fake, pi: "pi", model: "m" })).toThrow(
       "pi failed (no model). Give the same task to the theo-de-raadt agent",
     );
   });

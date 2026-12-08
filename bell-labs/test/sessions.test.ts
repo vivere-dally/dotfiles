@@ -561,6 +561,13 @@ describe("events", () => {
     expect(pending(paths)).toMatchObject([{ lane: "api-264", status: "waiting-merge: https://github.com/o/r/pull/7" }]);
   });
 
+  test("a proof that waits only for the approval of a person wakes Linus one time", () => {
+    status("api-264", "waiting-approval: https://github.com/o/r/pull/7");
+    scan(paths);
+    scan(paths);
+    expect(pending(paths)).toMatchObject([{ lane: "api-264", status: "waiting-approval: https://github.com/o/r/pull/7" }]);
+  });
+
   test("the same status gives one event, a new status gives a new one", () => {
     status("api-301", "needs-decision: keep the old endpoint?");
     scan(paths, new Date("2026-11-30T10:00:00Z"));
@@ -718,6 +725,18 @@ describe("the watcher of a Dijkstra", () => {
     expect(verifications).toEqual(["api-264", "api-264"]);
   });
 
+  test("a lane at waiting-approval gets no timed pass, and its proof is verified again after the wait of a waiting lane", () => {
+    lanes("api-264");
+    status("api-264", "waiting-approval: https://github.com/o/r/pull/7");
+    const work = () => status("api-264", "working: the requested changes next: push");
+    const r = passWatch(undefined, (poll) => {
+      clock = poll * 1000;
+      if (poll === 20) work();
+    });
+    expect(r).toEqual({ reasons: ["no lane needed you for 3 s"], polls: 20 });
+    expect(verifications).toEqual(["api-264", "api-264", "api-264"]);
+  });
+
   test("a verify that fails wakes Dijkstra with the error", () => {
     lanes("api-264");
     status("api-264", "waiting-verify: https://github.com/o/r/pull/7");
@@ -798,6 +817,12 @@ describe("the watcher of a Dijkstra", () => {
       scan(paths, minutes(10));
       expect(watcherEvents()).toMatchObject([{ lane: "dijkstra-1", status: "dijkstra: no watcher runs while a lane needs dijkstra-1" }]);
       scan(paths, minutes(30));
+      expect(watcherEvents()).toHaveLength(1);
+    });
+
+    test("a lane at waiting-approval needs the watcher, because only the watcher sees the approval", () => {
+      status("api-264", "waiting-approval: https://github.com/o/r/pull/7");
+      scan(paths, minutes(10));
       expect(watcherEvents()).toHaveLength(1);
     });
 

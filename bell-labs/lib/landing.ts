@@ -40,6 +40,10 @@ type MergePolicy = "self" | "approval";
  * The gaps of the pull request itself: its state, its base, its merge state, its approval,
  * and its checks on the head.
  */
+const APPROVAL_WAIT = "the PR waits for the approval of a person";
+const NO_POLICY_WAIT = "repos.json gives no mergePolicy for";
+const waitsForPerson = (wait: string): boolean => wait === APPROVAL_WAIT || wait.startsWith(NO_POLICY_WAIT);
+
 const prGaps = (opts: LandOpts, pr: PrView, policy: MergePolicy): { gaps: string[]; waits: string[] } => {
   // The merge state and the checks of a closed or merged PR say nothing.
   if (pr.state !== "OPEN") return { gaps: [`the PR is ${pr.state.toLowerCase()}`], waits: [] };
@@ -50,7 +54,7 @@ const prGaps = (opts: LandOpts, pr: PrView, policy: MergePolicy): { gaps: string
   const defaultBranch = repo ? gh(opts, ["repo", "view", repo, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]) : "";
   if (pr.baseRefName !== defaultBranch) gaps.push(`the base is ${pr.baseRefName}, not ${defaultBranch}: land the PR below it first`);
   const unapproved = policy === "approval" && pr.reviewDecision !== "APPROVED";
-  if (unapproved) waits.push("the PR waits for the approval of a person");
+  if (unapproved) waits.push(APPROVAL_WAIT);
   // A state that GitHub does not document, or none at all, must not pass as clean. Before
   // an approval, GitHub blocks the merge for that reason.
   const state = pr.mergeStateStatus in MERGE_STATE ? MERGE_STATE[pr.mergeStateStatus] : `GitHub gives no known merge state ("${pr.mergeStateStatus}")`;
@@ -76,30 +80,33 @@ const merge = (opts: LandOpts, pr: PrView): void => {
  * The proof of a lane whose status is `<kind>: <PR URL>`: the PR, its approval where the
  * merge policy of the repo needs one, its checks, and the findings ledger, all on the head SHA.
  */
-const proof = (paths: Paths, lane: string, kind: string, opts: LandOpts): { url: string; pr: PrView; gaps: string[]; waits: string[]; notes: string[] } => {
+const proof = (paths: Paths, lane: string, kinds: string[], opts: LandOpts): { url: string; pr: PrView; gaps: string[]; waits: string[]; notes: string[] } => {
   const file = join(paths.state, "lanes", lane, "status");
   const status = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
-  const url = new RegExp(`^${kind}: (\\S+)`).exec(status)?.[1];
-  if (!url) throw new Error(`the status of ${lane} is "${status}", not ${kind}: <PR URL>`);
+  const url = new RegExp(`^(?:${kinds.join("|")}): (\\S+)`).exec(status)?.[1];
+  if (!url) throw new Error(`the status of ${lane} is "${status}", not ${kinds.map((k) => `${k}:`).join(" or ")} <PR URL>`);
   const repo = list(paths).find((c) => c.lease?.lane === lane)?.repo ?? "";
   const configured = readJson<Record<string, RepoConfig>>(join(paths.state, "repos.json"), {})[repo]?.mergePolicy;
   const pr = view(opts, url);
   const { gaps, waits } = prGaps(opts, pr, configured ?? "approval");
   // A repo with no policy waits for a person, thus no PR merges by an omission.
-  if (!configured) waits.push(`repos.json gives no mergePolicy for ${repo || lane}: Linus must set it, and until then the PR waits for an approval`);
+  if (!configured) waits.push(`${NO_POLICY_WAIT} ${repo || lane}: Linus must set it, and until then the PR waits for an approval`);
   const findings = checkFindings(paths, lane, pr.headRefOid);
   return { url, pr, gaps: [...gaps, ...findings.gaps], waits, notes: findings.notes };
 };
 
 /**
- * Checks the proof of a lane that waits for it (`waiting-verify:`), and writes
- * `waiting-merge:` when it holds, which wakes Linus. A gap goes back to the Ken. A wait
- * (an approval, a check that runs) keeps the lane where it is.
+ * Checks the proof of a lane that waits for it (`waiting-verify:` or `waiting-approval:`). A proof that holds
+ * writes `waiting-merge:`, and a proof that waits only for a person writes `waiting-approval:`: each wakes Linus.
+ * A gap or a check that runs gives the lane back `waiting-verify:`, and a gap goes back to the Ken.
  */
 export const verify = (paths: Paths, lane: string, opts: LandOpts = DEFAULT_LAND_OPTS): Verified => {
-  const { url, pr, gaps, waits, notes } = proof(paths, lane, "waiting-verify", opts);
+  const { url, pr, gaps, waits, notes } = proof(paths, lane, ["waiting-verify", "waiting-approval"], opts);
   const verified = gaps.length === 0 && waits.length === 0;
-  if (verified) writeFileSync(join(paths.state, "lanes", lane, "status"), `waiting-merge: ${url}\n`);
+  const kind = verified ? "waiting-merge" : gaps.length === 0 && waits.every(waitsForPerson) ? "waiting-approval" : "waiting-verify";
+  const file = join(paths.state, "lanes", lane, "status");
+  // The watcher of a Dijkstra verifies a proof again when its status file changes, thus the same line is not written again.
+  if (readFileSync(file, "utf8") !== `${kind}: ${url}\n`) writeFileSync(file, `${kind}: ${url}\n`);
   return { pr: url, head: pr.headRefOid, verified, gaps, waits, notes };
 };
 
@@ -110,7 +117,7 @@ export const verify = (paths: Paths, lane: string, opts: LandOpts = DEFAULT_LAND
  */
 export const land = (paths: Paths, lane: string, opts: LandOpts = DEFAULT_LAND_OPTS): Landed => {
   const laneDir = join(paths.state, "lanes", lane);
-  const { url, pr, gaps, waits, notes } = proof(paths, lane, "waiting-merge", opts);
+  const { url, pr, gaps, waits, notes } = proof(paths, lane, ["waiting-merge"], opts);
   const result: Landed = { pr: url, head: pr.headRefOid, merged: false, gaps: [...gaps, ...waits], notes };
   if (result.gaps.length || opts.dryRun) return result;
 

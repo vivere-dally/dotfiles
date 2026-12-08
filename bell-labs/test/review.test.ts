@@ -298,17 +298,35 @@ describe("landing", () => {
     expect(status()).toBe(`waiting-verify: ${PR}\n`);
   });
 
-  test("a repo that needs an approval waits for it without a gap, and the approval moves the lane", () => {
+  test("a proof that waits only for the approval of a person moves the lane to waiting-approval, and the approval moves it to waiting-merge", () => {
     waitForVerify();
     writeJson(join(paths.state, "repos.json"), { api: { mergePolicy: "approval" } });
     gh.view = { ...gh.view, reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED" };
     expect(verify(paths, "api-264", opts())).toMatchObject({ verified: false, gaps: [], waits: ["the PR waits for the approval of a person"] });
-    expect(status()).toBe(`waiting-verify: ${PR}\n`);
+    expect(status()).toBe(`waiting-approval: ${PR}\n`);
+    expect(verify(paths, "api-264", opts()).verified).toBe(false);
+    expect(status()).toBe(`waiting-approval: ${PR}\n`);
     writeFileSync(join(paths.state, "lanes", "api-264", "status"), `waiting-merge: ${PR}\n`);
     expect(land(paths, "api-264", opts()).gaps).toEqual(["the PR waits for the approval of a person"]);
-    waitForVerify();
+    writeFileSync(join(paths.state, "lanes", "api-264", "status"), `waiting-approval: ${PR}\n`);
     gh.view = { ...gh.view, reviewDecision: "APPROVED", mergeStateStatus: "CLEAN" };
     expect(verify(paths, "api-264", opts()).verified).toBe(true);
+    expect(status()).toBe(`waiting-merge: ${PR}\n`);
+  });
+
+  test("a check that runs keeps the lane at waiting-verify, and a gap moves a lane at waiting-approval back to waiting-verify", () => {
+    waitForVerify();
+    writeJson(join(paths.state, "repos.json"), { api: { mergePolicy: "approval" } });
+    gh.view = { ...gh.view, reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED" };
+    gh.checks = [{ name: "test", bucket: "pending" }];
+    verify(paths, "api-264", opts());
+    expect(status()).toBe(`waiting-verify: ${PR}\n`);
+    gh.checks = [{ name: "test", bucket: "pass" }];
+    verify(paths, "api-264", opts());
+    expect(status()).toBe(`waiting-approval: ${PR}\n`);
+    gh.checks = [{ name: "test", bucket: "fail" }];
+    expect(verify(paths, "api-264", opts()).gaps).toEqual(["the check test is fail"]);
+    expect(status()).toBe(`waiting-verify: ${PR}\n`);
   });
 
   test("a repo with no merge policy waits for an approval, so that no PR merges by an omission", () => {

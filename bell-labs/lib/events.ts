@@ -5,7 +5,7 @@ import { DEFAULT_SESSION_OPTS, isHalted, paneStates, registeredSessions, type Se
 import { readJson, withLock, writeJson, type Paths } from "./state.ts";
 
 /** The status kinds that need Linus. `working:`, `waiting-ci:`, and `waiting-verify:` belong to Dijkstra. */
-export const WAKE_KINDS = new Set(["needs-decision", "waiting-user", "waiting-merge", "parked", "done"]);
+export const WAKE_KINDS = new Set(["needs-decision", "waiting-user", "waiting-approval", "waiting-merge", "parked", "done"]);
 
 /** The context use, in percent, at which Linus restarts a Dijkstra. Dijkstra restarts each Ken at the same use. */
 export const RESTART_PERCENT = 80;
@@ -121,7 +121,9 @@ export const watch = (paths: Paths, opts: { pollMs: number; timeoutMs?: number; 
 export const DIJKSTRA_WAIT_S = { working: 300, waiting: 900, idle: 1800, user: Number.POSITIVE_INFINITY };
 type WaitTier = keyof typeof DIJKSTRA_WAIT_S;
 const WAIT_KINDS = new Set(["waiting-ci", "waiting-verify"]);
-const USER_KINDS = new Set(["waiting-user", "waiting-merge", "needs-decision", "parked", "done"]);
+const USER_KINDS = new Set(["waiting-user", "waiting-approval", "waiting-merge", "needs-decision", "parked", "done"]);
+/** The watcher verifies these proofs again, thus a lane at one of them needs a watcher, also while it waits for a person. */
+const VERIFIED_KINDS = new Set(["waiting-verify", "waiting-approval"]);
 
 type LaneLook = { status: string; written: number; pane: "runs" | "down" | "none"; context: number };
 /** The last `verify` of each lane: the time of the status file that it saw, and its own time. */
@@ -200,7 +202,7 @@ const verifyProofs = (paths: Paths, now: DijkstraLook, verified: Verifications, 
   for (const lane of now.lanes) {
     const { status, written } = now.look[lane];
     const last = verified[lane];
-    if (!status.startsWith("waiting-verify:")) continue;
+    if (!VERIFIED_KINDS.has(status.split(":")[0])) continue;
     if (last && last.written === written && opts.now() - last.at < opts.waitMs.waiting) continue;
     verified[lane] = { written, at: opts.now() };
     try {
@@ -262,7 +264,8 @@ const alive = (pid: number): boolean => {
 };
 
 const watcherStopped = (paths: Paths, dijkstra: SessionRecord, lines: Record<string, string>, now: number): boolean => {
-  if (!laneList(paths, dijkstra.id).some((lane) => !USER_KINDS.has((lines[lane] ?? "").split(":")[0]))) return false;
+  const needsWatcher = (kind: string) => !USER_KINDS.has(kind) || VERIFIED_KINDS.has(kind);
+  if (!laneList(paths, dijkstra.id).some((lane) => needsWatcher((lines[lane] ?? "").split(":")[0]))) return false;
   const file = watcherFile(paths, dijkstra.id);
   const record = readJson<WatcherRecord | null>(file, null);
   if (record?.pid != null && alive(record.pid)) return false;

@@ -60,6 +60,7 @@ Read the issue, and let its most difficult part decide, not its typical part: on
 1. Act on each event:
    - `needs-decision:` — answer from `DECISIONS.md` with `bell-labs steer <lane> "<answer>"`, and record the answer. After 2 failed review rounds, raise the lane one rung: add 1 to the raise of the brief, tear the lane down, and spawn it again with what the `Profile` line of the brief holds. When the spawn says that the lane is at the top rung, or after one more failed round, make a card with the open findings. For each other question that no decision covers, make a card.
    - `waiting-user:` — make the card.
+   - `waiting-approval:` — the proof holds, and the PR waits only for the approval of a person. Make a card that gives the PR as a link and asks the user to approve it. When the approval comes, the lane moves to `waiting-merge:`.
    - `waiting-merge:` — `bell-labs verify` checked the proof. Read `$HOME/dotfiles/bell-labs/docs/landing.md`, and land the PR with `bell-labs land <lane>`.
    - `parked:` — read the handover in the report. While Bell Labs is halted, acknowledge only. To restart the lane, run `bell-labs teardown <lane>`, then `bell-labs spawn ken <lane>` with the clone path and what the `Profile` line of the brief holds. Or close the lane.
    - `context:` — a Dijkstra used 80% of its context. Read its profile in `bell-labs sessions`. Run `bell-labs teardown <id>`, then `bell-labs spawn dijkstra <id> --cwd $BELL_LABS_HOME --profile <profile>`. The fresh Dijkstra continues from its lane list and its notes.

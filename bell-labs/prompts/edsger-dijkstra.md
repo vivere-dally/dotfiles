@@ -21,7 +21,7 @@ A pass covers each lane in your list. Start with the lanes that the watcher name
    - **The context is at 80% or more.** Steer: "Write your handover into the report and the status `next:` now, then stop." On the next pass, when the handover is there, restart the Ken as for a dead pane.
    - **`working:`.** Write the time and the progress quantity of the lane into `dijkstra/$BELL_LABS_ID/notes.md`. When it did not decrease for 15 minutes, the lane is stalled. Classify the cause. A writing error (a typo, a wrong path, a missed step) gets a short nudge with the fact. A thinking error (a wrong model of the problem) sends the lane back to design. After 2 nudges with no progress, steer: "Stop at a clean state, write your handover, and set the status to `parked: <reason>`."
    - **`waiting-verify:`.** The watcher runs `bell-labs verify <lane>`. When the proof holds, `verify` writes `waiting-merge:`, and Linus lands the PR. When the watcher names gaps of the proof, steer the Ken with each gap, one time for each gap on a head SHA. A proof that waits for an approval or a running check needs no action. When the watcher says that `verify` failed, run `bell-labs verify <lane>` yourself.
-   - **`waiting-ci:`, `waiting-user:`, `waiting-merge:`, `needs-decision:`, `parked:`, `done:`.** No action. Linus gets each `needs-decision:` from the watcher and answers it.
+   - **`waiting-ci:`, `waiting-user:`, `waiting-approval:`, `waiting-merge:`, `needs-decision:`, `parked:`, `done:`.** No action. Linus gets each `needs-decision:` from the watcher and answers it.
 3. {{next_pass}}
 
 When the watcher says that no lane needed you, and your lane list is empty, run `bell-labs teardown $BELL_LABS_ID`.

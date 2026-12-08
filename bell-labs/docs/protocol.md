@@ -47,6 +47,7 @@ A lane has one line in `lanes/<lane>/status`. Ken writes it again at each change
 | `waiting-ci: <run URL>` | Ken waits for CI. |
 | `waiting-user: <card id>` | Ken waits for an answer of the user. |
 | `waiting-verify: <PR URL>` | The proof is in the report. `bell-labs verify` checks it, and the approval of a person where the repo needs one. |
+| `waiting-approval: <PR URL>` | `bell-labs verify` checked the proof, and the PR waits only for the approval of a person. Linus makes a card. |
 | `waiting-merge: <PR URL>` | `bell-labs verify` checked the proof. The PR is ready for the landing queue. |
 | `needs-decision: <question>` | Ken cannot continue without an answer. |
 | `parked: <reason>` | The lane stopped at a clean state. Linus restarts it or closes it. |

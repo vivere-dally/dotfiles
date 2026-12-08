@@ -31,8 +31,13 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
     bindkey '\e\e[D' backward-word
 fi
 
-export EDITOR=nvim
-export GIT_EDITOR=nvim
+# launchd and systemd give environment.d to the programs that no shell starts. A shell over SSH gets it here.
+for _env in "$HOME"/.config/environment.d/*.conf(N); do
+    set -a
+    source "$_env"
+    set +a
+done
+unset _env
 
 #--------------------------------------------------------------------------
 # oh-my-zsh

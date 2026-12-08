@@ -21,6 +21,8 @@ The script works on macOS and Linux. It installs the system packages needed to b
 
 Linux installations also get wl-clipboard. The script removes the unsupported npm Tree-sitter CLI when it is present. It compiles the Alacritty terminfo entries into `~/.terminfo` and links the dotfiles. It installs TPM and the configured tmux plugins. It also restores the locked Neovim plugin revisions and verifies the configured parsers and Mason tools. You can run it again after a pull.
 
+`~/.config/environment.d/` holds the environment of each program, for example the editor. systemd reads it on Linux. On macOS, the script installs a launch agent that loads it into launchd at each login. Zsh also reads it, thus a shell over SSH gets it. After a change to this folder on macOS, run `scripts/environment.darwin.sh`, then start each open program again.
+
 ## Neovim
 
 The configuration requires Neovim 0.12 or later and Tree-sitter CLI 0.26.1 or later. The bootstrap script installs them and installs the plugins from `nvim-pack-lock.json` without a confirmation prompt.

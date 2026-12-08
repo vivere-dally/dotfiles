@@ -1,6 +1,6 @@
 # Bell Labs protocol
 
-Bell Labs runs many coding agents in parallel for one user. Each agent carries the name of a great engineer and works in that spirit. The user talks to Linus only. This protocol is the same for Linus, each Dijkstra, and each Ken.
+Bell Labs runs many coding agents in parallel for one user. Each agent carries the name of a great engineer and works in that spirit. The user talks to Linus only. This protocol is the same for each role. A lane runs one agent: Ken, or Hipp for a test pass. Each rule of this protocol for the Ken of a lane applies to a Hipp lane too.
 
 | Agent | Job |
 | --- | --- |
@@ -33,7 +33,7 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | `handover.md` | Linus | What the next Linus must know |
 | `models.json` | The user | The profiles of this instance (section "The rung"). When it exists, it replaces the shipped profiles whole. |
 | `clones.json`, `sessions.json`, `events/`, `halt`, `harness`, `outcomes.md` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. `start` writes the harness of Linus, and the teardown of a Ken adds a row to `outcomes.md`. |
-| `context/<id>` | The status line | The context use of each session, in percent. No command shows it, thus read the file. |
+| `context/<id>` | The status line on Claude Code, the `bell-labs` extension on Pi | The context use of each session, in percent. No command shows it, thus read the file. |
 
 `bell-labs help` lists the commands.
 
@@ -143,7 +143,7 @@ The general rules name the user. For a lane, the issue and the brief carry the w
 
 | Role | Rights |
 | --- | --- |
-| Ken | Make the branch of the brief, commit, rebase, and push that branch, also with `git push --force-with-lease`. Open and edit its PR, mark it ready, and reply to the review comments on it. Drop a leftover stash in its clone. Start the dev stack of its slot, and write to the database of its slot, migrations and seeds included. |
+| Ken, Hipp | Make the branch of the brief, commit, rebase, and push that branch, also with `git push --force-with-lease`. Open and edit its PR, mark it ready, and reply to the review comments on it. Drop a leftover stash in its clone. Start the dev stack of its slot, and write to the database of its slot, migrations and seeds included. |
 | Linus | Clone, fetch, reset, and clean the free clones. Push lane branches. Land and revert PRs with `bell-labs`, open and edit issues, and manage stacks with `gh stack`. |
 | Dijkstra | Write the status of a lane that it parks. No git mutation and no GitHub write. |
 | A subagent | Its agent file gives its limits. |

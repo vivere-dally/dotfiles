@@ -6,7 +6,12 @@ import { FINDING_FORMAT } from "./review.ts";
 import { chooseRung, type Choice, DEFAULT_RUNGS_OPTS, DIFFICULTIES, type Difficulty, type Harness, loadModels, profileFor, type Rung, rungName, type RungsOpts } from "./rungs.ts";
 import { readJson, run, update, writeFileAtomic, writeJson, type Paths } from "./state.ts";
 
-export type Role = "linus" | "dijkstra" | "ken";
+export type Role = "linus" | "dijkstra" | "ken" | "hipp";
+
+/** A lane role owns one lane from the issue to the merge: Ken builds a change, Hipp improves the tests of a repo. */
+export type LaneRole = "ken" | "hipp";
+export const LANE_ROLES: readonly LaneRole[] = ["ken", "hipp"];
+export const isLaneRole = (role: string): role is LaneRole => (LANE_ROLES as readonly string[]).includes(role);
 
 /** Linus runs in the terminal of the user, thus only these roles run in tmux or Rex. */
 export type SpawnedRole = Exclude<Role, "linus">;
@@ -52,11 +57,18 @@ export const PROTOCOL = join(dirname(import.meta.dir), "docs", "protocol.md");
  * The prompt of each role. Claude Code adds it to its own system prompt: `--agent` would
  * replace that system prompt, and the role would lose the guidance of Claude Code.
  */
-export const ROLE_PROMPTS: Record<Role, string> = {
-  linus: join(dirname(import.meta.dir), "prompts", "linus-torvalds.md"),
-  dijkstra: join(dirname(import.meta.dir), "prompts", "edsger-dijkstra.md"),
-  ken: join(dirname(import.meta.dir), "prompts", "ken-thompson.md"),
+const prompt = (name: string) => join(dirname(import.meta.dir), "prompts", `${name}.md`);
+
+/** The prompt files of each role, in order. Each lane role adds the lane procedure that Ken and Hipp share. */
+export const ROLE_PROMPTS: Record<Role, string[]> = {
+  linus: [prompt("linus-torvalds")],
+  dijkstra: [prompt("edsger-dijkstra")],
+  ken: [prompt("ken-thompson"), prompt("lane")],
+  hipp: [prompt("richard-hipp"), prompt("lane")],
 };
+
+export const renderRole = (role: Role, harness: Harness): string =>
+  ROLE_PROMPTS[role].map((file) => renderPrompt(readFileSync(file, "utf8").trim(), harness)).join("\n\n");
 
 const THEO =
   "Run `bell-labs review theo --issue <issue> --base <base>`. It writes the diff and the issue into `tmp/`, runs Theo on GLM through Pi, and prints the report (also in `tmp/review-theo.md`).";
@@ -103,7 +115,7 @@ const rungSection = (choice: Choice, harness: Harness): string =>
     `Linus judged this lane \`${choice.difficulty}\`${choice.raise ? `, and raised it ${choice.raise} rung${choice.raise > 1 ? "s" : ""}` : ""}. You run on \`${choice.rung.model}\` at \`${choice.rung.effort}\`. Your reviewers \`ken-thompson-review\` and \`michael-stonebraker-review\` run on \`${choice.reviewer.model}\` at \`${choice.reviewer.effort}\`, so that the review sees what you miss. ${
       // The `subagent` tool of Pi ignores `thinking` at a launch, and reads the thinking from the suffix of `model`.
       harness === "pi" ? `Pass \`model: "${rungName(choice.reviewer)}"\` to the \`subagent\` call of each of them.` : "Pass that model and that effort to each of them."
-    } Hipp and Stonebraker run on your model.`,
+    } Stonebraker runs on your model.`,
   ].join("\n");
 
 /**
@@ -114,7 +126,7 @@ const rungSection = (choice: Choice, harness: Harness): string =>
 export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness, id: string, rung?: Choice): string => {
   const file = join(paths.state, "prompts", `${id}-${harness}.md`);
   // A respawn of the same session id replaces the file. The atomic write keeps a reader from getting a part of it.
-  const text = [renderPrompt(readFileSync(ROLE_PROMPTS[role], "utf8").trim(), harness), readFileSync(PROTOCOL, "utf8").trim(), ...(rung ? [rungSection(rung, harness)] : [])].join("\n\n");
+  const text = [renderRole(role, harness), readFileSync(PROTOCOL, "utf8").trim(), ...(rung ? [rungSection(rung, harness)] : [])].join("\n\n");
   writeFileAtomic(file, `${text}\n`);
   return file;
 };
@@ -131,7 +143,7 @@ const LIVE_BELL_LABS = "$HOME/dotfiles/bell-labs";
  * Linus talks with the user, thus it keeps the conversation layer. No role gets the
  * consent layer: the protocol gives the rights of each role in advance.
  */
-export const RULE_LAYERS: Record<Role, string[]> = { linus: ["craft", "conversation"], dijkstra: ["craft"], ken: ["craft"] };
+export const RULE_LAYERS: Record<Role, string[]> = { linus: ["craft", "conversation"], dijkstra: ["craft"], ken: ["craft"], hipp: ["craft"] };
 
 /**
  * The `claudeMdExcludes` globs that skip the rule files of each layer that `role` does not
@@ -209,7 +221,7 @@ export type AgentArgs = { role: Role; id: string; profile?: string; difficulty?:
 export type LaunchArgs = Pick<AgentArgs, "role" | "id" | "prompt"> & Rung;
 
 /** The color of the prompt bar of each spawned role in Claude Code. Linus keeps the color of Claude. */
-export const ROLE_COLORS: Record<SpawnedRole, string> = { dijkstra: "purple", ken: "green" };
+export const ROLE_COLORS: Record<SpawnedRole, string> = { dijkstra: "purple", ken: "green", hipp: "yellow" };
 
 /** The line that Claude Code prints when it runs the `/color` command of its launch input. */
 const COLOR_SET = "Session color set to";
@@ -290,8 +302,8 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   const profile = profileFor(loadModels(paths, opts.rungs), paths, a.profile);
   const harness = profile.harness;
   if (a.role === "dijkstra" && (a.difficulty !== undefined || a.raise)) throw new Error(`spawn ${a.id} takes no --difficulty and no --raise: a Dijkstra runs on the dijkstra rung of its profile`);
-  if (a.role === "ken" && a.difficulty === undefined) throw new Error(`spawn ${a.id} takes --difficulty <${DIFFICULTIES.join("|")}>`);
-  const choice = a.role === "ken" && a.difficulty ? chooseRung(profile, a.difficulty, a.raise ?? 0) : undefined;
+  if (isLaneRole(a.role) && a.difficulty === undefined) throw new Error(`spawn ${a.id} takes --difficulty <${DIFFICULTIES.join("|")}>`);
+  const choice = isLaneRole(a.role) && a.difficulty ? chooseRung(profile, a.difficulty, a.raise ?? 0) : undefined;
   const { model, effort } = choice?.rung ?? profile.dijkstra;
   const session = muxSession(paths);
   const kind = opts.current();
@@ -302,7 +314,7 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   if (names?.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
 
   const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, harness) };
-  const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.id, a.role === "ken" ? choice : undefined);
+  const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.id, isLaneRole(a.role) ? choice : undefined);
   if (harness === "claude") trustFolder(a.cwd, opts.claudeConfig);
   const launch: LaunchArgs = { role: a.role, id: a.id, prompt: a.prompt, model, effort };
   const command = [opts.programs[harness], ...(harness === "pi" ? piArgs(launch, systemPrompt) : claudeArgs(launch, systemPrompt))];
@@ -376,7 +388,7 @@ export const teardown = (paths: Paths, id: string, opts: SessionOpts = DEFAULT_S
     reg.sessions = reg.sessions.filter((s) => s.id !== id);
   });
   rmSync(join(paths.state, "prompts", `${id}-${record.harness}.md`), { force: true });
-  if (record.role === "ken") appendOutcome(paths, record);
+  if (isLaneRole(record.role)) appendOutcome(paths, record);
 };
 
 const OUTCOMES_HEADER = "| Date | Lane | Profile | Difficulty | Raise | Rung | Reviewer | Review rounds | Status |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n";
@@ -418,8 +430,10 @@ export const sessionsMarkdown = (paths: Paths, opts: SessionOpts = DEFAULT_SESSI
 export const haltFile = (paths: Paths): string => join(paths.state, "halt");
 export const isHalted = (paths: Paths): boolean => existsSync(haltFile(paths));
 
+const LANE_HALT = "Bell Labs halts. Finish the step that runs now, write your handover into the report, set the status to `parked: halted by the user`, and stop.";
 const HALT_MESSAGE: Record<SpawnedRole, string> = {
-  ken: "Bell Labs halts. Finish the step that runs now, write your handover into the report, set the status to `parked: halted by the user`, and stop.",
+  ken: LANE_HALT,
+  hipp: LANE_HALT,
   dijkstra: "Bell Labs halts. Take no action on your lanes. The watcher starts your next pass when Bell Labs resumes.",
 };
 
@@ -468,12 +482,12 @@ export const wrap = (paths: Paths, wrapOpts: WrapOpts = DEFAULT_WRAP_OPTS, opts:
   halt(paths, opts);
   const unparked = () =>
     registeredSessions(paths)
-      .filter((s) => s.role === "ken" && !PARKED.some((p) => laneStatus(paths, s.id).startsWith(p)))
+      .filter((s) => isLaneRole(s.role) && !PARKED.some((p) => laneStatus(paths, s.id).startsWith(p)))
       .map((s) => s.id);
   for (let waited = 0; unparked().length > 0 && waited < wrapOpts.timeoutMs; waited += wrapOpts.pollMs) wrapOpts.sleep(wrapOpts.pollMs);
   const open = unparked();
   const closed = registeredSessions(paths)
-    .filter((s) => !open.includes(s.id) && (s.role === "ken" || open.length === 0))
+    .filter((s) => !open.includes(s.id) && (isLaneRole(s.role) || open.length === 0))
     .map((s) => s.id);
   for (const id of closed) teardown(paths, id, opts);
   return { closed, open };

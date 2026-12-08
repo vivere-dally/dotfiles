@@ -5,7 +5,7 @@ import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, dijkstraWatch, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
-import { DEFAULT_WRAP_OPTS, halt, harnessAncestor, kill, PROTOCOL, peek, psRow, renderPrompt, resume, ROLE_PROMPTS, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, wrap, writeLinusSettings } from "../lib/sessions.ts";
+import { DEFAULT_WRAP_OPTS, halt, harnessAncestor, isLaneRole, kill, peek, PROTOCOL, psRow, renderRole, resume, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, wrap, writeLinusSettings } from "../lib/sessions.ts";
 import { type Harness, HARNESSES, isDifficulty, isHarness, loadModels, modelsMarkdown, profileFor, recordLinus } from "../lib/rungs.ts";
 import { writePiAgents } from "../lib/pi-agents.ts";
 import { judgePush } from "../lib/push-guard.ts";
@@ -37,7 +37,7 @@ const USAGE = `Usage: bell-labs <command>
   memory gather <repo>                   Copy the memory of each existing clone of <repo> into its shared folder
   memory reindex <repo>                  Make MEMORY.md of <repo> again from its files
   tmp weekly                             Delete tmp/ of this Linus when the last deletion is 7 days old
-  spawn <ken|dijkstra> <id> --cwd <path> [--profile <name>] --difficulty <easy|medium|hard|extreme> [--raise <n>]
+  spawn <ken|hipp|dijkstra> <id> --cwd <path> [--profile <name>] --difficulty <easy|medium|hard|extreme> [--raise <n>]
                                          Start a session in Rex (from a Rex terminal) or tmux, and count it only when it runs the agent.
                                          The profile gives the harness and the ladder, and its default is the one of the harness of Linus.
                                          The difficulty selects the rung of a Ken (see models); --raise starts <n> rungs higher.
@@ -175,8 +175,8 @@ const main = async (all: string[]): Promise<unknown> => {
     case "tmp weekly":
       return { cleaned: weeklyTmpClean(paths) };
     case "spawn": {
-      const role = need(action, "<ken|dijkstra>") as Role;
-      if (role !== "ken" && role !== "dijkstra") throw new Error(`spawn takes ken or dijkstra, not ${role}`);
+      const role = need(action, "<ken|hipp|dijkstra>");
+      if (!isLaneRole(role) && role !== "dijkstra") throw new Error(`spawn takes ken, hipp, or dijkstra, not ${role}`);
       const id = need(target, "<id>");
       const difficultyFlag = flag(argv, "--difficulty");
       const difficulty = difficultyFlag && isDifficulty(difficultyFlag) ? difficultyFlag : undefined;
@@ -255,7 +255,7 @@ const startText = (paths: Paths, harness: Harness): string => {
     "# Bell Labs start",
     `Home: ${paths.home}. ${cleaned ? "The weekly cleanup deleted tmp/." : "The weekly cleanup of tmp/ is not due."}`,
     ...(warnings.length ? [`## Warnings for the user\n\n${warnings.map((w) => `- ${w}`).join("\n")}`] : []),
-    renderPrompt(readFileSync(ROLE_PROMPTS.linus, "utf8").trim(), harness),
+    renderRole("linus", harness),
     readFileSync(PROTOCOL, "utf8").trim(),
     section("Handover", join(paths.state, "handover.md")),
     section("Open cards", join(paths.state, "cards.md")),
@@ -265,8 +265,8 @@ const startText = (paths: Paths, harness: Harness): string => {
 };
 
 const defaultPrompt = (paths: Paths, role: Role, id: string): string =>
-  role === "ken"
-    ? `You are the Ken of lane ${id}. Read your brief at ${join(paths.state, "lanes", id, "brief.md")}, then your status and report in the same folder, and continue.`
+  isLaneRole(role)
+    ? `You are the ${role === "ken" ? "Ken" : "Hipp"} of lane ${id}. Read your brief at ${join(paths.state, "lanes", id, "brief.md")}, then your status and report in the same folder, and continue.`
     : `You are ${id}. Read your lane list at ${join(paths.state, "dijkstra", id, "lanes")} and start your pass.`;
 
 /** Reserves the predicted peak of the command, runs it under the permit, and records the measured peak for the next run. */

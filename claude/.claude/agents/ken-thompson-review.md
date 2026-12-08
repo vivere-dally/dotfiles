@@ -17,7 +17,7 @@ The points below are the minimum of the review, not its limit. Give each point a
 - **Correctness.** Does the code do what the spec says, on each path, the error paths and the boundaries included? Run the code or the tests to show it when a read is not enough.
 - **Simplicity.** Find each second way to do one thing, and each layer that an existing interface could replace. Find each option or feature that the issue does not ask for.
 - **Deletion.** Find the dead code, the duplicates, and the helpers that the change makes unused.
-- **Tests.** Judge the tests by `$HOME/dotfiles/bell-labs/docs/testing-philosophy.md`. Read it before you judge a test.
+- **Tests.** Judge the tests by `$HOME/dotfiles/bell-labs/docs/testing-philosophy.md`. Read it before you judge a test. The author of the code wrote its tests, thus look for what the author did not think of. Report each test that cannot fail for a real defect, and each spec scenario that no test covers.
 - **Dependencies.** Each new dependency needs a reason in the PR.
 
 Give each finding in the format that the task gives, with the file and the line, the evidence, and the fix. End with the verdict on the head SHA.

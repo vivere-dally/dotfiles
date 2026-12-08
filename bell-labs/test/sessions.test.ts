@@ -7,6 +7,9 @@ import { DIFFICULTIES, recordLinus } from "../lib/rungs.ts";
 import { claudeArgs, DEFAULT_SESSION_OPTS, haltFile, harnessAncestor, isHalted, kill, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, wrap, writeLinusSettings, writeSystemPrompt, registeredSessions } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
 
+// A test that runs the CLI several times starts bun for each run. While live lanes load the machine, each start can take more than a second.
+const CLI_TEST_MS = 20_000;
+
 const socket = `bell-labs-test-${process.pid}`;
 const tmux: SessionOpts["tmux"] = (args, input) => run("tmux", ["-L", socket, "-f", "/dev/null", ...args], undefined, input);
 
@@ -73,6 +76,13 @@ describe("claude arguments", () => {
     expect(text.indexOf("# Bell Labs protocol")).toBeGreaterThan(text.indexOf("## The lane"));
     expect(text).toContain("Run an agent with the Agent tool.");
     expect(readFileSync(writeSystemPrompt(paths, "ken", "pi", "api-264"), "utf8")).toContain("`.claude/skills/openspec-explore/`");
+    expect(text.indexOf("## Your build")).toBeLessThan(text.indexOf("## The lane"));
+    expect(text).toContain("Read `$HOME/dotfiles/bell-labs/docs/testing-philosophy.md` before your first test.");
+    expect(text).not.toContain("richard-hipp");
+    const hipp = readFileSync(writeSystemPrompt(paths, "hipp", "claude", "api-pass"), "utf8");
+    expect(hipp).toStartWith("# D. Richard Hipp\n");
+    expect(hipp.indexOf("## The lane")).toBeGreaterThan(hipp.indexOf("## Your build"));
+    expect(hipp).not.toContain("# Ken Thompson");
     const pi = readFileSync(writeSystemPrompt(paths, "dijkstra", "pi", "dijkstra-1"), "utf8");
     expect(pi).toStartWith("# Edsger W. Dijkstra\n");
     expect(pi).toContain("The `bell-labs` extension runs `bell-labs dijkstra-watch`");
@@ -276,7 +286,7 @@ describe("spawn on a profile", () => {
     expect(got).toMatchObject({ running: true, detail: "runs sleep on sonnet:high", profile: "claude", harness: "claude", difficulty: "easy", model: "sonnet", effort: "high", reviewer: "opus:medium" });
     expect(peek(paths, "api-264", 20, o)).toContain("--model sonnet --effort high");
     expect(promptOf("api-264")).toEndWith(
-      "Pass that model and that effort to each of them. Hipp and Stonebraker run on your model.\n",
+      "Pass that model and that effort to each of them. Stonebraker runs on your model.\n",
     );
     expect(promptOf("api-264")).toContain("Linus judged this lane `easy`. You run on `sonnet` at `high`. Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `opus` at `medium`, so that the review sees what you miss.");
     expect(sessionsMarkdown(paths, o)).toContain("| api-264 | ken | claude | claude | runs | sonnet:high |");
@@ -312,6 +322,18 @@ describe("spawn on a profile", () => {
     expect(peek(paths, "dijkstra-2", 20, pi)).toContain("--model zai/glm-5.3-flash --thinking high");
   });
 
+  test("a Hipp lane starts on the rung of its difficulty, with the Hipp prompt, and its teardown adds its outcome", () => {
+    const o = echoing("claude-hipp");
+    const got = spawn(paths, { role: "hipp", id: "api-pass", cwd: bin, difficulty: "medium" }, o);
+    expect(got).toMatchObject({ running: true, role: "hipp", model: "opus", effort: "medium", reviewer: "opus:xhigh" });
+    expect(promptOf("api-pass")).toStartWith("# D. Richard Hipp\n");
+    expect(promptOf("api-pass")).toContain("## Your rung");
+    expect(sessionsMarkdown(paths, o)).toContain("| api-pass | hipp | claude | claude | runs | opus:medium |");
+    expect(() => spawn(paths, { role: "hipp", id: "api-pass-2", cwd: bin }, o)).toThrow(`spawn api-pass-2 takes --difficulty <${DIFFICULTIES.join("|")}>`);
+    teardown(paths, "api-pass", o);
+    expect(readFileSync(join(paths.state, "outcomes.md"), "utf8")).toContain(" | api-pass | claude | medium | 0 | opus:medium | opus:xhigh | - | - |\n");
+  });
+
   test("a Ken needs a difficulty, and a Dijkstra takes none", () => {
     const o = echoing("claude-none");
     expect(() => spawn(paths, { role: "ken", id: "api-264", cwd: bin }, o)).toThrow(`spawn api-264 takes --difficulty <${DIFFICULTIES.join("|")}>`);
@@ -337,11 +359,15 @@ describe("spawn on a profile", () => {
     spawn(paths, { role: "dijkstra", id: "dijkstra-1", cwd: bin }, o);
     spawn(paths, { role: "ken", id: "api-264", cwd: bin, difficulty: "medium" }, o);
     spawn(paths, { role: "ken", id: "api-301", cwd: bin, difficulty: "easy" }, o);
+    spawn(paths, { role: "hipp", id: "api-pass", cwd: bin, difficulty: "medium" }, o);
     parkLane("api-264", "done: https://github.com/o/r/pull/7 merged");
     let polls = 0;
-    const sleep = () => ++polls === 3 && parkLane("api-301");
-    expect(wrap(paths, { pollMs: 1000, timeoutMs: 60_000, sleep }, o)).toEqual({ closed: ["dijkstra-1", "api-264", "api-301"], open: [] });
-    expect(polls).toBe(3);
+    const sleep = () => {
+      if (++polls === 3) parkLane("api-301");
+      if (polls === 4) parkLane("api-pass");
+    };
+    expect(wrap(paths, { pollMs: 1000, timeoutMs: 60_000, sleep }, o)).toEqual({ closed: ["dijkstra-1", "api-264", "api-301", "api-pass"], open: [] });
+    expect(polls).toBe(4);
     expect(registeredSessions(paths)).toEqual([]);
     expect(isHalted(paths)).toBe(true);
     expect(readFileSync(join(paths.state, "outcomes.md"), "utf8")).toContain("| api-301 | claude | easy | 0 | sonnet:high | opus:medium | - | parked: halted by the user |\n");
@@ -467,6 +493,14 @@ describe("spawn on a profile", () => {
     const unknown = Bun.spawnSync(["bun", script, "models", "--home", paths.home, "--profile", "kimi"], { env });
     expect(unknown.exitCode).toBe(1);
     expect(unknown.stderr.toString()).toContain("has no profile kimi. It has claude, glm");
+  }, CLI_TEST_MS);
+
+  test("bell-labs spawn takes a lane role or a Dijkstra only", () => {
+    const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");
+    const env = { ...process.env, BELL_LABS_ROLE: undefined, BELL_LABS_HOME: "", HOME: dirname(paths.home) };
+    const role = Bun.spawnSync(["bun", script, "spawn", "linus", "api-264", "--cwd", bin, "--difficulty", "easy"], { env });
+    expect(role.exitCode).toBe(1);
+    expect(role.stderr.toString()).toContain("spawn takes ken, hipp, or dijkstra, not linus");
   });
 
   test("bell-labs spawn refuses a bad difficulty, --harness, and --model before it opens a pane", () => {
@@ -485,7 +519,7 @@ describe("spawn on a profile", () => {
     const modeled = Bun.spawnSync(["bun", script, "spawn", "ken", "api-264", "--home", haltedHome, "--cwd", bin, "--difficulty", "easy", "--model", "opus"], { env });
     expect(modeled.exitCode).toBe(1);
     expect(modeled.stderr.toString()).toContain("spawn takes no --model.");
-  });
+  }, CLI_TEST_MS);
 
   test("bell-labs start of a Dijkstra on Claude Code records nothing and gives no start text", () => {
     const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");

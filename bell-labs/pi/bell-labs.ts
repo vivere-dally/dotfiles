@@ -15,7 +15,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-type Role = "linus" | "dijkstra" | "ken";
+type Role = "linus" | "dijkstra" | "ken" | "hipp";
 export type BellLabsSession = { role: Role; home: string; id: string };
 type LaneEvent = { id: string; lane: string; status: string };
 
@@ -86,7 +86,7 @@ export const DEFAULT_BELL_LABS_OPTS: BellLabsOpts = {
 /** A spawned session has the environment of `bell-labs spawn`. A Pi that starts in a Bell Labs home is Linus. */
 export const detectSession = (env: Record<string, string | undefined>, cwd: string): BellLabsSession | undefined => {
   const { BELL_LABS_ROLE: role, BELL_LABS_HOME: home, BELL_LABS_ID: id } = env;
-  if ((role === "dijkstra" || role === "ken") && home && id) return { role, home, id };
+  if ((role === "dijkstra" || role === "ken" || role === "hipp") && home && id) return { role, home, id };
   if (existsSync(join(cwd, ".bell-labs"))) return { role: "linus", home: cwd, id: `linus-${basename(cwd)}` };
   return undefined;
 };
@@ -120,7 +120,7 @@ const loadPushGuard = () => (pushGuard ??= import(pathToFileURL(pushGuardPath).h
 export const passMessage = (reasons: string[]): string => ["Start your next pass. The watcher says:", ...reasons.map((r) => `- ${r}`)].join("\n");
 
 /** The layers of the rules of the user that each role gets: the same as `RULE_LAYERS` of `lib/sessions.ts`. */
-export const PI_RULE_LAYERS: Record<Role, string[]> = { linus: ["craft", "conversation"], dijkstra: ["craft"], ken: ["craft"] };
+export const PI_RULE_LAYERS: Record<Role, string[]> = { linus: ["craft", "conversation"], dijkstra: ["craft"], ken: ["craft"], hipp: ["craft"] };
 
 /**
  * Keeps the given layers of a context file. `llm-capabilities/render.ts` writes a marker

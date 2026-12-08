@@ -18,7 +18,7 @@ export const FINDING_FORMAT = [
 ].join("\n");
 
 export type ReviewOpts = { run: (cmd: string, args: string[], cwd?: string, input?: string) => Result; pi: string; model: string };
-export const DEFAULT_REVIEW_OPTS: ReviewOpts = { run, pi: "pi", model: "zai/glm-5.3" };
+export const DEFAULT_REVIEW_OPTS: ReviewOpts = { run, pi: "pi", model: "zai/glm-5.4" };
 
 const defaultBase = (top: string) => git(top, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out || "origin/main";
 

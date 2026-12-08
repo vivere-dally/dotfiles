@@ -313,7 +313,7 @@ describe("spawn on a profile", () => {
 
   test("a Dijkstra runs on the dijkstra rung of its profile, with no rung section, no difficulty, and no reviewer", () => {
     const got = spawn(paths, { role: "dijkstra", id: "dijkstra-1", cwd: bin }, echoing("claude-dijkstra"));
-    expect(got).toMatchObject({ profile: "claude", model: "sonnet", effort: "high", detail: "runs sleep on sonnet:high" });
+    expect(got).toMatchObject({ profile: "claude", model: "sonnet", effort: "medium", detail: "runs sleep on sonnet:medium" });
     expect(got.difficulty).toBeUndefined();
     expect(got.reviewer).toBeUndefined();
     expect(promptOf("dijkstra-1")).not.toContain("## Your rung");

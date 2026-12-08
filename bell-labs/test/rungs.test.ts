@@ -24,7 +24,7 @@ describe("the shipped profiles", () => {
     expect(claude.rungs.map((r) => rungName(r.ken))).toEqual(["sonnet:high", "sonnet:xhigh", "opus:medium", "opus:high", "opus:xhigh"]);
     expect(DIFFICULTIES.map((d) => rungOf(claude, d))).toEqual(["sonnet:high", "opus:medium", "opus:high", "opus:xhigh"]);
     expect(DIFFICULTIES.map((d) => reviewerOf(claude, d))).toEqual(["opus:medium", "opus:xhigh", "opus:xhigh", "fable:high"]);
-    expect(rungName(claude.dijkstra)).toBe("sonnet:high");
+    expect(rungName(claude.dijkstra)).toBe("sonnet:medium");
   });
 
   test("glm: flash:high for easy, then glm-5.4 from high to max on Pi, and a Pi model keeps its provider", () => {
@@ -138,7 +138,7 @@ describe("the table of a profile", () => {
     expect(text).toContain("| 3 | opus | medium | medium | opus:xhigh |");
     expect(text).toContain("| 4 | opus | high | hard | opus:xhigh |");
     expect(text).toContain("| 5 | opus | xhigh | extreme | fable:high |");
-    expect(text).toEndWith("A Dijkstra runs on `sonnet:high`.");
+    expect(text).toEndWith("A Dijkstra runs on `sonnet:medium`.");
     expect(modelsMarkdown(SHIPPED, profile("glm"))).toContain("| 4 | zai/glm-5.4 | max | hard, extreme | zai/glm-5.4:max |");
   });
 });

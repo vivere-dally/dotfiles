@@ -19,7 +19,7 @@ The persona names honor great engineers. Each agent works in the spirit of its n
 | Ken Thompson | Owns one issue from the start to a green, reviewed PR. Writes the OpenSpec artifacts and the product code. | One Claude Code session in tmux for each issue, in its own clone | Linus |
 | D. Richard Hipp | Owns a lane that improves the tests of one repo: CI time and test time, flaky tests, shared testing primitives, correct and fast tests. | One Claude Code session in tmux for each test pass, in its own clone | Linus, when the user asks for a test pass |
 | Michael Stonebraker | Does all database work (queries, migrations, schema). A fresh Stonebraker reviews each DB diff. | Subagent of Ken | Ken |
-| Theo de Raadt | Security review of each PR. Mandatory. Read-only. | `bell-labs review theo`: a headless Pi run with GLM 5.3, with the diff and the issue as files. If Pi or GLM is not available: Claude or Codex. | Ken |
+| Theo de Raadt | Security review of each PR. Mandatory. Read-only. | `bell-labs review theo`: a headless Pi run with GLM 5.4, with the diff and the issue as files. If Pi or GLM is not available: Claude or Codex. | Ken |
 | Ken (review) | General review of the PR. Gets the diff, the issue, and the specs, not the report of the builder. | Fresh subagent | Ken |
 | Codex | Audit of the OpenSpec artifacts, one pass. | Headless `codex exec`, read-only sandbox | Ken |
 

@@ -135,7 +135,8 @@ test('groups Bell Labs usage of Claude and Pi by home, role, lane, and agent, an
   await writeFile(join(claude, 'home', 'dijkstra.jsonl'), `${prompt('/color purple', home)}\n${prompt('You are dijkstra-1. Read your lane list at x and start your pass.', home)}\n${turn('d1', home, 20)}\n`)
   await writeFile(join(claude, 'home', 'ken-session.jsonl'), `${prompt('You are the Ken of lane api-264. Read your brief at x.', clone)}\n${turn('k1', clone, 30)}\n`)
   await writeFile(join(claude, 'home', 'ken-session', 'subagents', 'agent-a.jsonl'), `${prompt('Write the tests of the lane.', clone)}\n${turn('h1', clone, 5)}\n`)
-  await writeFile(join(claude, 'home', 'ken-session', 'subagents', 'agent-a.meta.json'), JSON.stringify({ agentType: 'richard-hipp' }))
+  await writeFile(join(claude, 'home', 'ken-session', 'subagents', 'agent-a.meta.json'), JSON.stringify({ agentType: 'michael-stonebraker' }))
+  await writeFile(join(claude, 'home', 'hipp.jsonl'), `${prompt('You are the Hipp of lane api-pass. Read your brief at x.', clone)}\n${turn('hp1', clone, 7)}\n`)
   await writeFile(join(claude, 'home', 'other.jsonl'), `${prompt('Fix the bug.', '/elsewhere')}\n${turn('o1', '/elsewhere', 99)}\n`)
   const piParent = join(pi, 'clone', 'pi-ken.jsonl')
   const launched = JSON.stringify({ type: 'message', message: { role: 'toolResult', toolName: 'subagent', content: [{ type: 'text', text: `Async: ken-thompson-review [${runId}]` }] } })
@@ -145,7 +146,7 @@ test('groups Bell Labs usage of Claude and Pi by home, role, lane, and agent, an
 
   const report = await collectBellLabsUsage({ claudeDir: claude, piDir: pi, sinceMs: nowMs - 60 * 60 * 1000, untilMs: nowMs })
 
-  assert.equal(report.totals.total, 10 + 20 + 30 + 5 + 142 + 8 + 3)
+  assert.equal(report.totals.total, 10 + 20 + 30 + 5 + 7 + 142 + 8 + 3)
   assert.equal(report.homes.length, 1)
   assert.equal(report.homes[0].path, home)
   assert.deepEqual(
@@ -154,10 +155,11 @@ test('groups Bell Labs usage of Claude and Pi by home, role, lane, and agent, an
       ['linus', 10, [['linus', 10]]],
       ['dijkstra', 20, [['dijkstra-1', 20]]],
       ['ken', 188, [['B-02', 153], ['api-264', 35]]],
+      ['hipp', 7, [['api-pass', 7]]],
     ],
   )
   const agents = (session) => session.agents.map((agent) => [agent.name, agent.tokens.total])
   assert.deepEqual(agents(report.homes[0].roles[2].sessions[0]), [['ken', 142], ['ken-thompson-review', 8], ['theo-de-raadt', 3]])
-  assert.deepEqual(agents(report.homes[0].roles[2].sessions[1]), [['ken', 30], ['richard-hipp', 5]])
+  assert.deepEqual(agents(report.homes[0].roles[2].sessions[1]), [['ken', 30], ['michael-stonebraker', 5]])
   assert.deepEqual(report.homes[0].roles[2].sessions[0].agents[0].models.map((m) => [m.model, m.reasoning]), [['zai/glm-5.4', 'high']])
 })

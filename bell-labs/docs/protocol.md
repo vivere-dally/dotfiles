@@ -7,7 +7,7 @@ Bell Labs runs many coding agents in parallel for one user. Each agent carries t
 | Linus Torvalds | The partner of the user. Opens issues, starts lanes, lands PRs. Writes no product code. |
 | Edsger W. Dijkstra | Supervises a maximum of 7 lanes. A watcher starts each pass when a lane needs it, and at least every 5 minutes while a lane works. |
 | Ken Thompson | Owns one lane: one issue, from the first read to a green, reviewed PR. |
-| D. Richard Hipp | Writes all tests, for Ken. |
+| D. Richard Hipp | Owns a lane that improves the tests of one repo: CI time, flaky tests, shared testing primitives. The user asks Linus for it. |
 | Michael Stonebraker | Does all database work for Ken. A fresh Stonebraker reviews database diffs. |
 | Theo de Raadt | Security review of each PR, on a model from a different family. |
 
@@ -64,6 +64,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 - Issue: <URL>
 - Repo: <repo>, clone <clone> (slot <n>), default branch <branch>
 - Branch: <type>/<issue>-<slug>, base <origin/default branch, or the branch of the lane below in a stack>
+- Role: <ken|hipp>
 - Profile: <name>, difficulty <easy|medium|hard|extreme>[, raised <n>], because <reason>
 ## Objective
 <what must be true at the end, in the words of the issue>
@@ -75,7 +76,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 <the properties that the proof must show>
 ```
 
-The `Profile` line keeps a lane on the profile that it started on. A respawn passes what the `Profile` line holds: `--profile <name> --difficulty <level> [--raise <n>]`.
+The `Role` line names the agent of the lane: `ken` builds a change, and `hipp` improves the tests of a repo. A brief with no `Role` line is a Ken lane. The `Profile` line keeps a lane on the profile that it started on. A respawn passes what the two lines hold: `bell-labs spawn <role> <lane> --profile <name> --difficulty <level> [--raise <n>]`.
 
 ## The report
 

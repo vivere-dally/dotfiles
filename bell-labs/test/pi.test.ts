@@ -36,7 +36,7 @@ describe("deny rules in Pi", () => {
 describe("the role prompts", () => {
   test("each role prompt renders for each harness, with no placeholder left", () => {
     for (const harness of HARNESSES) {
-      for (const file of Object.values(ROLE_PROMPTS)) {
+      for (const file of Object.values(ROLE_PROMPTS).flat()) {
         expect(renderPrompt(readFileSync(file, "utf8"), harness)).not.toContain("{{");
       }
     }
@@ -198,6 +198,10 @@ describe("the bell-labs Pi extension", () => {
     watches[1].done(reasons);
     expect(sent).toEqual([{ text: passMessage(reasons), options: undefined }]);
     expect(timers).toEqual([]);
+  });
+
+  test("a Hipp lane is a session, as a Ken lane is", () => {
+    expect(detectSession({ BELL_LABS_ROLE: "hipp", BELL_LABS_HOME: home, BELL_LABS_ID: "api-pass" }, home)).toEqual({ role: "hipp", home, id: "api-pass" });
   });
 
   test("a Ken records its context use, and its bash calls obey the deny rules", async () => {

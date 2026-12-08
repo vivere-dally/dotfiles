@@ -16,7 +16,6 @@ const WRITER = { tools: "read, grep, find, ls, bash, edit, write", excludeTools:
 export const PI_FRONT_MATTER: Record<string, Record<string, string>> = {
   "ken-thompson-review": READER,
   "michael-stonebraker-review": READER,
-  "richard-hipp": WRITER,
   "michael-stonebraker": WRITER,
 };
 

@@ -242,11 +242,12 @@ async function readPiRecords(path, sinceMs, untilMs) {
 /** The first prompt that Bell Labs gives a session names its role and its id. Each other session in a home is Linus. */
 const ROLE_PROMPTS = [
   ['ken', /^You are the Ken of lane (\S+?)\.\s/],
+  ['hipp', /^You are the Hipp of lane (\S+?)\.\s/],
   ['dijkstra', /^You are (\S+?)\. Read your lane list/],
   // `bell-labs review theo` runs Theo as a Pi session of its own, with the lane in the first line of its task.
   ['ken', /^Do the security review of lane (\S+?),/, 'theo-de-raadt'],
 ]
-const ROLE_ORDER = ['linus', 'dijkstra', 'ken']
+const ROLE_ORDER = ['linus', 'dijkstra', 'ken', 'hipp']
 const ROLE_PROMPT_LIMIT = 20
 
 function promptText(content) {

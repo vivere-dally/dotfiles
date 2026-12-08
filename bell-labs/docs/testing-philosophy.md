@@ -1,6 +1,6 @@
 # Testing philosophy
 
-This is the standard of each test in Bell Labs. Hipp writes the tests to it, and the reviewers judge the tests by it. It comes from the testing practice of D. Richard Hipp for SQLite (`docs/research/bell-labs-richard-hipp.md`), adapted to application teams with a CI budget.
+This is the standard of each test in Bell Labs. The Ken of a lane writes its tests to it, the reviewers judge the tests by it, and Hipp improves the tests of a repo to it. It comes from the testing practice of D. Richard Hipp for SQLite (`docs/research/bell-labs-richard-hipp.md`), adapted to application teams with a CI budget.
 
 ## The goal
 

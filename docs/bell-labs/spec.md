@@ -17,7 +17,7 @@ The persona names honor great engineers. Each agent works in the spirit of its n
 | Linus Torvalds | The partner of the user for ideas, system design, and new work. Opens all GitHub issues. Starts lanes. Manages clones, slots, and memory. Owns the landing queue and merges. Writes no product code. | Long-lived Claude Code session in tmux | The user |
 | Edsger W. Dijkstra | Owns a maximum of 7 lanes. Does a pass when a lane needs it, and at least every 5 minutes while a lane works. Nudges stuck lanes, steers the gaps of each proof, parks a lane with no progress. | Long-lived Claude Code session in tmux | Linus |
 | Ken Thompson | Owns one issue from the start to a green, reviewed PR. Writes the OpenSpec artifacts and the product code. | One Claude Code session in tmux for each issue, in its own clone | Linus |
-| D. Richard Hipp | The only agent that writes tests. | Subagent of Ken | Ken |
+| D. Richard Hipp | Owns a lane that improves the tests of one repo: CI time and test time, flaky tests, shared testing primitives, correct and fast tests. | One Claude Code session in tmux for each test pass, in its own clone | Linus, when the user asks for a test pass |
 | Michael Stonebraker | Does all database work (queries, migrations, schema). A fresh Stonebraker reviews each DB diff. | Subagent of Ken | Ken |
 | Theo de Raadt | Security review of each PR. Mandatory. Read-only. | `bell-labs review theo`: a headless Pi run with GLM 5.3, with the diff and the issue as files. If Pi or GLM is not available: Claude or Codex. | Ken |
 | Ken (review) | General review of the PR. Gets the diff, the issue, and the specs, not the report of the builder. | Fresh subagent | Ken |
@@ -26,7 +26,7 @@ The persona names honor great engineers. Each agent works in the spirit of its n
 Rules:
 
 - The builder of a change never reviews it.
-- Only Hipp writes tests. When Ken must fix a test (for example a flaky test), Ken gives the task to Hipp.
+- Ken writes the tests of its own change, to the testing philosophy. The `ken-thompson-review` reviewer judges them, because the author of the code wrote them. Hipp does a test pass over a whole repo when the user asks for one.
 - The work on the DB performance toolchain of a repo is a normal Ken lane, with Stonebraker as its DB agent.
 - Theo reports each concrete defect, also when exploitability is not shown. Theo labels it "defect, exploitability not shown". Theo drops only a concern that points at no code.
 
@@ -102,7 +102,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 ### Start of a lane
 
 6. Linus takes a clone that no lane holds, or makes a new clone (section 8). Linus deletes the `tmp/` folder of the clone. Linus makes sure that the clone is clean and on a fresh `main`. Then Linus resets the slot database and installs the dependencies.
-7. Linus judges the difficulty of the lane (section 13), and writes it with the reason into the brief. Then Linus runs `bell-labs spawn ken <lane> --profile <name> --difficulty <level>`. The profile gives the harness, the model, and the effort. The spawn counts only when the pane runs Claude. If Claude does not start, the window closes and the spawn returns the last output of the pane.
+7. Linus judges the difficulty of the lane (section 13), and writes it with the reason into the brief. Then Linus runs `bell-labs spawn <ken|hipp> <lane> --profile <name> --difficulty <level>`, with the role of the `Role` line of the brief. The profile gives the harness, the model, and the effort. The spawn counts only when the pane runs Claude. If Claude does not start, the window closes and the spawn returns the last output of the pane.
 
 ### Ken
 
@@ -111,7 +111,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 10. If the clarity gate stops, Ken writes `needs-decision:`. Linus answers from `DECISIONS.md`, or makes a card.
 11. Codex audits the artifacts one time. Ken fixes the critical findings that it accepts. No second audit.
 12. Ken gives the database tasks to Stonebraker and does the other tasks.
-13. Tests: for a bug, Hipp writes the failing regression test before the fix, and the report shows the failure output. For a feature, Hipp writes the tests after the implementation, from the spec scenarios.
+13. Tests: for a bug, Ken writes the failing regression test before the fix, and the report shows the failure output. For a feature, Ken writes a test for each spec scenario through the public interface of the change. Coverage is not the goal.
 14. Ken fixes each finding that it meets during the work, in the same PR, after the primary task. A flaky test or a stale reference outside the issue is also a finding of the lane. If the fix touches files outside the predicted set of the lane, Ken asks Linus first. Only a large change of the architecture, or a glaring hole that is tangential to the work, goes to Linus as an issue. Only Linus opens issues, after a duplicate search.
 15. Ken commits, pushes its branch at a milestone, and opens a draft PR with `Closes #N`. CI cancels the runs that a newer push replaced.
 
@@ -135,7 +135,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 23. Linus lands the PR through the landing queue (section 10).
 24. After the merge, Linus deletes the branch, frees the clone, and the lane writes `done:` with proof.
 
-## 6. Testing (Hipp)
+## 6. Testing
 
 - Unit tests only for code with a lot of logic. Integration tests for all other code, through the real entry point: for example a real database in a container, no mocking libraries, and assertions on state. The test rules of each repo win.
 - SQLite principles that apply (<https://www.sqlite.org/testing.html>):
@@ -147,7 +147,8 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 - No mutation testing.
 - No scheduled slow tier (fault loops, soak tests, fuzz runs) now. Add it when a repo has bugs that only these tests find.
 - A lane does not run the full suite locally. CI runs it. Locally, a lane runs the tests of the packages that it changed.
-- The testing philosophy (`bell-labs/docs/testing-philosophy.md`, not written yet) guides Hipp. Its source is the Hipp persona research and these rules.
+- The testing philosophy (`bell-labs/docs/testing-philosophy.md`) guides the tests of Ken, the review of the tests, and the test pass of Hipp. Its source is the Hipp persona research and these rules.
+- A test-writing subagent for each lane cost 35% to 40% of the tokens of a lane, mostly to read the code again for each review round. Thus Ken writes its own tests, and the review checks them. `docs/research/agent-test-writing.md` holds the research.
 
 ## 7. Database (Stonebraker)
 
@@ -320,7 +321,7 @@ Other rules:
   - a profile with no rungs
   - a missing difficulty, or a difficulty whose rung index is out of range
   - a missing Dijkstra rung
-- `bell-labs spawn ken <lane> --profile <name> --difficulty <level> [--raise <n>]` starts the Ken on the rung of the difficulty, `<n>` rungs up. A raise past the top rung stops with a message, and Linus makes a card. A respawn passes the flags that the `Profile` line of the brief holds.
+- `bell-labs spawn <ken|hipp> <lane> --profile <name> --difficulty <level> [--raise <n>]` starts the lane on the rung of the difficulty, `<n>` rungs up. A raise past the top rung stops with a message, and Linus makes a card. A respawn passes the role and the flags that the `Role` and `Profile` lines of the brief hold.
 - A Dijkstra takes no difficulty. It supervises lanes, and that work does not grow with their difficulty. It runs on the Dijkstra rung of its profile.
 - `spawn` writes the rung of the Ken and the rung of its reviewers (`ken-thompson-review`, `michael-stonebraker-review`) into the section "Your rung" of the prompt of the Ken. Ken passes that rung to each reviewer. Hipp, Stonebraker, and Theo run as before.
 - `bell-labs models [--profile <name>]` shows the ladder of a profile: each rung, the difficulties that start there, the rung of the reviewers, the rung of a Dijkstra, and the file that the profile came from. `bell-labs sessions` shows the profile and the rung of each session that runs. The teardown of a Ken adds a row to `outcomes.md`: the profile, the difficulty, the raise, the rung, the reviewer rung, the review rounds of the report, and the last status of the lane. A lane has one row for each session that ran on it, and the last row of a lane holds its result. These rows are the data for a later calibration of the anchors.
@@ -366,13 +367,13 @@ Run `scripts/llm-capabilities.sh` after each change to a template.
 | `bell-labs/settings/models.json` | The shipped profiles (section 13). A `models.json` in the state folder replaces it for one instance. |
 | `bell-labs/launchd/` | The supervisor and its launchd plist |
 | `bell-labs/docs/protocol.md` | The shared protocol of Linus, Dijkstra, and Ken: the state files, the status line, the brief, the report, the cards, and restarts. `bell-labs start` gives it to Linus, and `spawn` adds it to the system prompt of Dijkstra and Ken. |
-| `bell-labs/prompts/` | `linus-torvalds.md`, `edsger-dijkstra.md`, `ken-thompson.md`: the prompts of the roles that run as sessions. A `{{key}}` names a line that differs between Claude Code and Pi. `sessions.ts` (`HARNESS_TEXT`) gives the line for each harness. |
+| `bell-labs/prompts/` | `linus-torvalds.md`, `edsger-dijkstra.md`, `ken-thompson.md`, `richard-hipp.md`: the prompts of the roles that run as sessions. `lane.md` is the lane procedure that Ken and Hipp share, after their own prompt. A `{{key}}` names a line that differs between Claude Code and Pi. `sessions.ts` (`HARNESS_TEXT`) gives the line for each harness. |
 | `bell-labs/pi/bell-labs.ts` | The Pi extension, linked by `scripts/llm-capabilities.sh`. It gives a Pi session what the hook, the status line, the deny rules, and the background tasks give Claude Code: the start text and the watcher of Linus, the watcher of Dijkstra, the cancel of automatic compaction, the context file, and the deny rules of `settings/session.json`. |
 | `llm-capabilities/pi/agents/` | The Pi files of the subagents of Ken. `bell-labs pi-agents` writes them from the Claude Code files: the same prompt, with pi-subagents front matter and `systemPromptMode: append`. A test fails when they differ. |
 | `.local/bin/bell-labs` | The command on `PATH`. It runs the CLI of the live dotfiles. |
 | `bell-labs/docs/landing.md` | The landing procedure. Linus reads it when a lane writes `waiting-merge:`. |
-| `bell-labs/docs/testing-philosophy.md` | The testing philosophy for Hipp and for the reviewers |
-| `claude/.claude/agents/` | The subagents of Ken: `ken-thompson-review.md`, `richard-hipp.md`, `michael-stonebraker.md`, `michael-stonebraker-review.md`, `theo-de-raadt.md`. Each has a list of allowed tools, thus no subagent gets the MCP tools of the session. Pi runs Theo with the same file, through `--append-system-prompt`. |
+| `bell-labs/docs/testing-philosophy.md` | The testing philosophy for the tests of Ken, for the reviewers, and for the test pass of Hipp |
+| `claude/.claude/agents/` | The subagents of Ken: `ken-thompson-review.md`, `michael-stonebraker.md`, `michael-stonebraker-review.md`, `theo-de-raadt.md`. Each has a list of allowed tools, thus no subagent gets the MCP tools of the session. Pi runs Theo with the same file, through `--append-system-prompt`. |
 | `llm-capabilities/skills/` | Skills for the flows that more than one role uses (for example the landing queue and the card format) |
 
 Proposed language for the CLI: TypeScript on Bun, because `llm-capabilities/` already uses Bun.

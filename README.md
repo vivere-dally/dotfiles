@@ -23,6 +23,8 @@ Linux installations also get wl-clipboard. The script removes the unsupported np
 
 `~/.config/environment.d/` holds the environment of each program, for example the editor. systemd reads it on Linux. On macOS, the script installs a launch agent that loads it into launchd at each login. Zsh also reads it, thus a shell over SSH gets it. After a change to this folder on macOS, run `scripts/environment.darwin.sh`, then start each open program again.
 
+The Go build cache has no size limit. On macOS, the script installs a launch agent that runs `scripts/go-cache-trim.sh` at each login and each hour. The script deletes the least recently used entries until the cache holds a maximum of 20 GiB. To change the limit, edit `MAX_BYTES` in `scripts/go-cache-trim.darwin.sh`, then run that script.
+
 ## Neovim
 
 The configuration requires Neovim 0.12 or later and Tree-sitter CLI 0.26.1 or later. The bootstrap script installs them and installs the plugins from `nvim-pack-lock.json` without a confirmation prompt.

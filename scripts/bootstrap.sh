@@ -152,6 +152,7 @@ uv pip install --python "$(pyenv which python)" --upgrade libtmux antlr4-tools
 "$DOTFILES/scripts/stow.sh"
 
 [[ $PLATFORM == Darwin ]] && "$DOTFILES/scripts/environment.darwin.sh"
+[[ $PLATFORM == Darwin ]] && "$DOTFILES/scripts/go-cache-trim.darwin.sh"
 
 "$DOTFILES/scripts/pi.sh"
 

@@ -14,7 +14,6 @@ Input: {{arguments}}
 
 The input can have these flags after the PR reference:
 
-- `--ocr`: also run an `ocr` review, and merge its findings. See "OCR review".
 - `--fix` or `--fix=<effort>`: after the report, a subagent fixes the findings. `<effort>` is `medium`, `high`, or `expert`, and the default is `medium`. Reject a different value. See "Fix".
 
 ---
@@ -45,24 +44,6 @@ PR=<number>; gh pr view $PR --json title,body,baseRefName,headRefName,headRefOid
 ```
 
 Run them as one chained command, so that one tool call returns all the PR data.
-
----
-
-## OCR review (`--ocr`)
-
-Start `ocr` directly after Step 1, because it runs for a long time. Then do your own review while it runs.
-
-1. If `git cat-file -e <headRefOid>` fails, the head commit is not local. Ask the user before you run `git fetch origin pull/<number>/head`.
-2. {{load_skill:viv-ocr-review}}. Do its steps 2 and 3 with these values:
-   - The target is `--from origin/<baseRefName> --to <headRefOid>`.
-   - The background is the PR title and body from Step 1.
-3. Continue with Step 2 and your review.
-4. When `ocr` stops, do steps 4 and 5 of `viv-ocr-review`. This skill makes the report, thus skip its step 6.
-5. Merge the findings of `ocr` into your findings:
-   - A confirmed finding that you also found: add `ocr` to the source of your finding.
-   - A confirmed finding that is new: add it with the source `ocr`. Give it a severity from the definitions in "Output Format", not from the `ocr` label.
-   - An unsure finding: put it in "Unsure OCR Findings" with its question.
-   - A rejected finding: put it in "Rejected OCR Findings" in one line, with the `file:line` that disproves it.
 
 ---
 
@@ -143,8 +124,6 @@ Use this exact structure. Only include sections that have findings — skip empt
 
 One-line summary of what the PR does (your understanding, not just restating the title). If CI checks are failing, mention them here.
 
-With `--ocr`, add the `ocr` status, the path of its JSON file, and each file that it did not review.
-
 ### Existing PR Comments
 
 Analyze all existing review comments and group them. For each group:
@@ -167,7 +146,6 @@ Location: <file>:<line(s)>
 Issue: <what's wrong and the concrete scenario where it breaks>
 Fix: <how to address it>
 Overlaps: <PR comment by @author on file:line> (only if an existing comment covers this)
-Source: <review | ocr | review, ocr> (only with --ocr)
 ```
 
 ### Warning — `#WRN-<n>`
@@ -181,14 +159,6 @@ Same format as Critical, with `#WRN-<n>` prefix.
 Improvements to structure, readability, or performance that are not bugs. Things that the author can consider, and can choose to skip.
 
 Same format as Critical, with `#SGS-<n>` prefix.
-
-### Unsure OCR Findings
-
-With `--ocr` only. Each `ocr` finding that the code does not decide, with the question that decides it.
-
-### Rejected OCR Findings
-
-With `--ocr` only. One line for each rejected `ocr` finding, with the `file:line` that disproves it.
 
 ### Tone and Style Rules
 

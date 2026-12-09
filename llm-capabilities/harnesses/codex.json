@@ -8,7 +8,6 @@
   "delegate": "Give this job to a subagent with `spawn_agent`, so that you keep working while it reads.",
   "web_search": "the web search of Codex, if it is on",
   "ask_user": "a question in your reply, and then stop",
-  "load_skill": "read the `SKILL.md` of the `{0}` skill from the skill list",
   "instruction_file": "`AGENTS.md`",
   "skill_dir": "<skill-dir>",
   "skill_dir_note": "`<skill-dir>` is the base directory of this skill. The skill list gives it.",

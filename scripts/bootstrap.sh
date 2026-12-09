@@ -61,7 +61,7 @@ eval "$("$BREW" shellenv)"
 
 formulae=(
     stow neovim tree-sitter-cli jq pyenv uv zsh fzf git
-    ripgrep fd lazygit tmux open-code-review
+    ripgrep fd lazygit tmux
     go gopls delve golangci-lint goimports templ
     zig zls
 )

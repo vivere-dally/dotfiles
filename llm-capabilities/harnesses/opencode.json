@@ -8,7 +8,6 @@
   "delegate": "Give this job to a `general` subagent with the `task` tool, so that you keep working while it reads.",
   "web_search": "the `websearch` tool",
   "ask_user": "the `question` tool",
-  "load_skill": "call the `skill` tool with `{0}`",
   "instruction_file": "`AGENTS.md` (or `CLAUDE.md`)",
   "skill_dir": "<skill-dir>",
   "skill_dir_note": "`<skill-dir>` is the base directory of this skill. The `skill` tool gives it when the skill loads.",

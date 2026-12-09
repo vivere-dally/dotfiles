@@ -8,7 +8,6 @@
   "delegate": "Give this job to a **background agent** with the `Agent` tool, so that you keep working while it reads.",
   "web_search": "the `WebSearch` tool",
   "ask_user": "the `AskUserQuestion` tool",
-  "load_skill": "call the `Skill` tool with `{0}`",
   "instruction_file": "`CLAUDE.md`",
   "skill_dir": "${CLAUDE_SKILL_DIR}",
   "skill_dir_note": "",

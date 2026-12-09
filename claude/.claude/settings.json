@@ -48,17 +48,6 @@
           }
         ]
       }
-    ],
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/bin/sh -c 'rex __internal session-start --agent claude --feature-session-naming=false 2>/dev/null || true'",
-            "timeout": 5
-          }
-        ]
-      }
     ]
   },
   "disableRemoteControl": true,
@@ -71,21 +60,8 @@
     "refreshInterval": 10
   },
   "enabledPlugins": {
-    "lua-lsp@claude-plugins-official": true,
-    "typescript-lsp@claude-plugins-official": true,
-    "gopls-lsp@claude-plugins-official": true,
-    "pyright-lsp@claude-plugins-official": true,
-    "kotlin-lsp@claude-plugins-official": true,
-    "clangd-lsp@claude-plugins-official": true,
-    "frontend-design@claude-plugins-official": true,
     "playwright@claude-plugins-official": true,
-    "security-guidance@claude-plugins-official": true,
-    "stripe@claude-plugins-official": true,
-    "claude-md-management@claude-plugins-official": true,
-    "code-review@claude-plugins-official": true,
-    "semgrep-plugin@claude-plugins-official": false,
-    "auth0@claude-plugins-official": true,
-    "mattpocock-skills@claude-plugins-official": true
+    "security-guidance@claude-plugins-official": true
   },
   "extraKnownMarketplaces": {},
   "outputStyle": "Concise",

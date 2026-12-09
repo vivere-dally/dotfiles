@@ -5,8 +5,8 @@
  *
  *   usage: bun render.ts <out-dir>        (<out-dir>/src must link to this directory)
  *
- * A `*.template.md` file holds placeholders such as `{{ask_user}}` or
- * `{{load_skill:viv-grilling}}`. `harnesses/<harness>.json` gives the value of each
+ * A `*.template.md` file holds placeholders such as `{{ask_user}}`.
+ * `harnesses/<harness>.json` gives the value of each
  * placeholder for that harness, and `skills/<skill>/SKILL.<harness>.json` can
  * override a value for one skill. In a value, `{0}` receives the text after the
  * colon.

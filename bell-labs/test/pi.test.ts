@@ -125,6 +125,7 @@ describe("the bell-labs Pi extension", () => {
     cwd,
     hasUI,
     getContextUsage: () => ({ percent: usage }),
+    sessionManager: { getSessionFile: () => join(home, "sessions", "api.jsonl") },
     ui: { setStatus: () => {}, notify: (message: string) => void notes.push(message) },
   });
 
@@ -211,6 +212,7 @@ describe("the bell-labs Pi extension", () => {
     emit("session_start", {}, ctx(home));
     emit("turn_end", {}, ctx(home));
     expect(readFileSync(join(home, ".bell-labs", "context", "api-264"), "utf8")).toBe("42\n");
+    expect(readFileSync(join(home, ".bell-labs", "transcript", "api-264"), "utf8")).toBe(`${join(home, "sessions", "api.jsonl")}\n`);
     expect(await Promise.all(emit("tool_call", { toolName: "bash", input: { command: "git push origin main" } }, ctx(home)) ?? [])).toEqual([
       { block: true, reason: "Bell Labs denies this command (Bash(git push * main))" },
     ]);

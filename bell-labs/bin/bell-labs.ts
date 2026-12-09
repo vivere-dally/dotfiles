@@ -14,7 +14,7 @@ import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { budgetFor, defaultFootprint, permitKey, repoFor, statusMarkdown } from "../lib/permits.ts";
-import { OUTER_PERMIT, runInOuterPermit, runWithPermit } from "../lib/permit-run.ts";
+import { DEFAULT_PERMIT_RUN_OPTS, OUTER_PERMIT, PERMIT_TIMEOUT_S, runInOuterPermit, runWithPermit } from "../lib/permit-run.ts";
 import { PermitStore } from "../lib/permit-store.ts";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
@@ -44,10 +44,11 @@ const USAGE = `Usage: bell-labs <command>
                                          A Dijkstra takes no difficulty: it runs on the dijkstra rung of the profile.
   steer <id> <message>                   Type a message into the pane of a Dijkstra or a Ken
   peek <id> [--lines <n>]                Show the last lines of the pane
-  permit [--repo <repo>] -- <command> [args...]
+  permit [--repo <repo>] [--timeout <seconds>] -- <command> [args...]
                                          Run the command under a test permit. It reserves the predicted peak of the command in RAM and CPU,
                                          at most the budget, and waits until the budget of the machine has room. It samples the process
-                                         group of the command each second and records the peak for the next run
+                                         group of the command each second and records the peak for the next run. After the time limit
+                                         (default 1800 s), the group gets SIGTERM, then SIGKILL after 10 s, and the exit is 124
   permit status                          Show the budget of the machine, each permit, and the queue, as a Markdown table
   teardown <id>                          Close the window of a session
   sessions                               Show each session and its state, as a Markdown table
@@ -210,7 +211,9 @@ const main = async (all: string[]): Promise<unknown> => {
       const at = all.indexOf("--");
       const run = all.slice(at + 1);
       if (at < 0 || run.length === 0) throw new Error(`permit takes -- <command>\n\n${USAGE}`);
-      await permitCommand(paths, run, flag(argv, "--repo") ?? repoFor(paths, process.cwd()));
+      const timeout = Number(flag(argv, "--timeout") ?? PERMIT_TIMEOUT_S);
+      if (!(timeout > 0)) throw new Error(`permit --timeout takes a number of seconds above 0\n\n${USAGE}`);
+      await permitCommand(paths, run, flag(argv, "--repo") ?? repoFor(paths, process.cwd()), timeout * 1000);
       return undefined;
     }
     case "teardown":
@@ -270,7 +273,7 @@ const defaultPrompt = (paths: Paths, role: Role, id: string): string =>
     : `You are ${id}. Read your lane list at ${join(paths.state, "dijkstra", id, "lanes")} and start your pass.`;
 
 /** Reserves the predicted peak of the command, runs it under the permit, and records the measured peak for the next run. */
-const permitCommand = async (paths: Paths, argv: string[], repo: string): Promise<void> => {
+const permitCommand = async (paths: Paths, argv: string[], repo: string, timeoutMs: number): Promise<void> => {
   if (["git", "gh"].includes(basename(unwrap(argv)[0] ?? ""))) throw new Error("bell-labs permit runs no git or gh command: a test needs neither, and their deny rules must see the command.");
   const store = PermitStore.open(paths.machine);
   try {
@@ -283,7 +286,7 @@ const permitCommand = async (paths: Paths, argv: string[], repo: string): Promis
     const key = permitKey(repo, argv);
     const foot = store.predict(key, defaultFootprint(budgetFor(paths.machine)));
     const lane = process.env.BELL_LABS_ID;
-    const code = await runWithPermit(argv, { store, who: `${lane ? `${lane} ` : ""}${key}`, foot, onPeak: (peak) => store.record(key, peak) });
+    const code = await runWithPermit(argv, { store, who: `${lane ? `${lane} ` : ""}${key}`, foot, onPeak: (peak) => store.record(key, peak) }, { ...DEFAULT_PERMIT_RUN_OPTS, timeoutMs });
     if (code !== 0) process.exitCode = code;
   } finally {
     store.close();

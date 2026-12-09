@@ -23,6 +23,7 @@ type Context = {
   cwd: string;
   hasUI: boolean;
   getContextUsage(): { percent: number | null } | undefined;
+  sessionManager: { getSessionFile(): string | undefined };
   ui: { setStatus(key: string, text: string | undefined): void; notify(message: string, level?: string): void };
 };
 type BeforeAgentStart = { systemPromptOptions?: { sections?: Record<string, string>; contextFiles?: { path: string; content: string }[] } };
@@ -196,6 +197,11 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
     const dir = join(session.home, ".bell-labs", "context");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, session.id), `${Math.round(percent)}\n`);
+    const transcript = ctx.sessionManager.getSessionFile();
+    if (transcript) {
+      mkdirSync(join(session.home, ".bell-labs", "transcript"), { recursive: true });
+      writeFileSync(join(session.home, ".bell-labs", "transcript", session.id), `${transcript}\n`);
+    }
     ctx.ui.setStatus("bell-labs", `${session.role} ${session.id} · ctx ${Math.round(percent)}%`);
   };
 

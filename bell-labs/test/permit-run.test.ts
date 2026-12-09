@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_PERMIT_RUN_OPTS, runWithPermit, sampleRun } from "../lib/permit-run.ts";
+import { DEFAULT_PERMIT_RUN_OPTS, PERMIT_TIMEOUT_S, runWithPermit, sampleRun } from "../lib/permit-run.ts";
 import { PermitStore } from "../lib/permit-store.ts";
 import { type Footprint, statusMarkdown } from "../lib/permits.ts";
 import { init, pathsFor, run, writeJson, type Paths } from "../lib/state.ts";
@@ -130,6 +130,31 @@ describe("a command under a permit", () => {
     const code = await runWithPermit(["sh", "-c", "kill -TERM $$"], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: () => {} });
     expect(code).toBe(143);
     expect(store.status().holders).toEqual([]);
+  });
+
+  test("a command that runs past its time limit gets SIGTERM, then SIGKILL to its group, exits 124, and the permit is free again", async () => {
+    const pids = join(paths.home, "pids");
+    const errors: string[] = [];
+    const error = console.error;
+    console.error = (line: string) => void errors.push(line);
+    const began = Date.now();
+    try {
+      // An ignored signal stays ignored in each child, thus only the SIGKILL ends this group.
+      const code = await runWithPermit(["sh", "-c", `trap '' TERM; sleep 30 & echo $! > ${pids}; wait`], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: () => {} }, { ...DEFAULT_PERMIT_RUN_OPTS, timeoutMs: 200, killGraceMs: 200 });
+      expect(code).toBe(124);
+    } finally {
+      console.error = error;
+    }
+    expect(Date.now() - began).toBeLessThan(5000);
+    expect(errors).toEqual(["bell-labs permit: the command ran for 0.2 s, its time limit, thus it gets SIGTERM, and SIGKILL after 0.2 s."]);
+    expect(spawnSync("kill", ["-0", readFileSync(pids, "utf8").trim()]).status).not.toBe(0);
+    expect(store.status().holders).toEqual([]);
+  });
+
+  test("permit takes --timeout in seconds, and a run with no --timeout has 30 minutes", () => {
+    const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--timeout", "1", "--", "sleep", "30"], { encoding: "utf8", cwd: paths.home });
+    expect([ran.status, ran.stderr]).toEqual([124, "bell-labs permit: the command ran for 1 s, its time limit, thus it gets SIGTERM, and SIGKILL after 10 s.\n"]);
+    expect(PERMIT_TIMEOUT_S).toBe(1800);
   });
 
   test("the sampler counts a descendant of the command that runs in a new process group", async () => {

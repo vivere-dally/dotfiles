@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { verify } from "./landing.ts";
@@ -125,7 +126,9 @@ const USER_KINDS = new Set(["waiting-user", "waiting-approval", "waiting-merge",
 /** The watcher verifies these proofs again, thus a lane at one of them needs a watcher, also while it waits for a person. */
 const VERIFIED_KINDS = new Set(["waiting-verify", "waiting-approval"]);
 
-type LaneLook = { status: string; written: number; pane: "runs" | "down" | "none"; context: number };
+const isWorking = (kind: string) => !WAIT_KINDS.has(kind) && !USER_KINDS.has(kind);
+
+type LaneLook = { status: string; written: number; pane: "runs" | "down" | "none"; context: number; stalled: boolean };
 /** The last `verify` of each lane: the time of the status file that it saw, and its own time. */
 type Verifications = Record<string, { written: number; at: number }>;
 type DijkstraLook = { lanes: string[]; look: Record<string, LaneLook>; verified?: Verifications };
@@ -137,7 +140,14 @@ export type DijkstraWatchOpts = {
   session: SessionOpts;
   verify: (paths: Paths, lane: string) => { gaps: string[] };
   now: () => number;
+  stallMs: number;
+  keepAwake: (paths: Paths, id: string) => void;
 };
+
+/** A working lane that wrote nothing for this long waits on something that hangs, for example a background shell. */
+export const STALL_MS = 20 * 60_000;
+/** Each look at the transcripts reads the folder of the subagents, thus a watcher judges the stall at most once in this time. */
+const STALL_CHECK_MS = 60_000;
 export const DEFAULT_DIJKSTRA_WATCH_OPTS: DijkstraWatchOpts = {
   pollMs: 2000,
   sleep: Bun.sleepSync,
@@ -145,6 +155,8 @@ export const DEFAULT_DIJKSTRA_WATCH_OPTS: DijkstraWatchOpts = {
   session: DEFAULT_SESSION_OPTS,
   verify: (paths, lane) => verify(paths, lane),
   now: Date.now,
+  stallMs: STALL_MS,
+  keepAwake: (paths, id) => keepAwake(paths, id, Date.now(), holdAwake),
 };
 
 const laneList = (paths: Paths, id: string): string[] => {
@@ -152,7 +164,33 @@ const laneList = (paths: Paths, id: string): string[] => {
   return existsSync(list) ? readFileSync(list, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
 };
 
-const lookAt = (paths: Paths, id: string, opts: SessionOpts): DijkstraLook => {
+/**
+ * The last write of the lane: its status file, its transcript, and each transcript of its subagents. The status line
+ * of Claude Code and the Pi extension record the path of the transcript. With no transcript, the progress is unknown.
+ */
+const lastProgress = (paths: Paths, lane: string, written: number): number | undefined => {
+  const record = join(paths.state, "transcript", lane);
+  if (!existsSync(record)) return undefined;
+  const transcript = readFileSync(record, "utf8").trim();
+  if (!existsSync(transcript)) return undefined;
+  let last = Math.max(written, statSync(transcript).mtimeMs);
+  const subagents = join(transcript.replace(/\.jsonl$/, ""), "subagents");
+  if (existsSync(subagents)) for (const file of readdirSync(subagents)) last = Math.max(last, statSync(join(subagents, file)).mtimeMs);
+  return last;
+};
+
+/** A look that does not judge the stall keeps the judgment of the look before it. */
+type StallJudge = { now: number; stallMs: number; before?: DijkstraLook } | { before: DijkstraLook };
+
+const stalledAt = (paths: Paths, lane: string, status: string, written: number, judge: StallJudge): boolean => {
+  if (!isWorking(status.split(":")[0])) return false;
+  if (!("now" in judge)) return judge.before.look[lane]?.stalled ?? false;
+  if (judge.now - written < judge.stallMs) return false;
+  const last = lastProgress(paths, lane, written);
+  return last !== undefined && judge.now - last >= judge.stallMs;
+};
+
+const lookAt = (paths: Paths, id: string, opts: SessionOpts, judge: StallJudge): DijkstraLook => {
   const lanes = laneList(paths, id);
   const sessions = new Map(registeredSessions(paths).map((s) => [s.id, s]));
   const watched = lanes.flatMap((lane) => sessions.get(lane) ?? []);
@@ -162,11 +200,14 @@ const lookAt = (paths: Paths, id: string, opts: SessionOpts): DijkstraLook => {
     const file = statusFile(paths, lane);
     const record = sessions.get(lane);
     const pane = record && panes.get(record.target);
+    const status = existsSync(file) ? readStatus(file) : "";
+    const written = existsSync(file) ? statSync(file).mtimeMs : 0;
     look[lane] = {
-      status: existsSync(file) ? readStatus(file) : "",
-      written: existsSync(file) ? statSync(file).mtimeMs : 0,
+      status,
+      written,
       pane: !record ? "none" : pane && !pane.dead ? "runs" : "down",
       context: contextOf(paths, lane) ?? 0,
+      stalled: stalledAt(paths, lane, status, written, judge),
     };
   }
   return { lanes, look };
@@ -175,18 +216,19 @@ const lookAt = (paths: Paths, id: string, opts: SessionOpts): DijkstraLook => {
 const tierOf = (now: DijkstraLook): WaitTier => {
   const kinds = Object.values(now.look).map((l) => l.status.split(":")[0]);
   if (kinds.length === 0) return "idle";
-  if (kinds.some((k) => !WAIT_KINDS.has(k) && !USER_KINDS.has(k))) return "working";
+  if (kinds.some(isWorking)) return "working";
   return kinds.some((k) => WAIT_KINDS.has(k)) ? "waiting" : "user";
 };
 
-/** What needs the Dijkstra now: a pane that stopped, a context that reached 80%, a change of its lanes. */
-const needs = (before: DijkstraLook, now: DijkstraLook): string[] => {
+/** What needs the Dijkstra now: a pane that stopped, a context that reached 80%, a lane with no progress, a change of its lanes. */
+const needs = (before: DijkstraLook, now: DijkstraLook, stallMs: number): string[] => {
   const reasons = before.lanes.join("\n") === now.lanes.join("\n") ? [] : ["your lane list changed"];
   for (const lane of now.lanes) {
     const was = before.look[lane];
     const is = now.look[lane];
     if (was?.pane === "runs" && is.pane === "down") reasons.push(`${lane}: the pane stopped`);
     if ((was?.context ?? 0) < RESTART_PERCENT && is.context >= RESTART_PERCENT) reasons.push(`${lane}: context ${is.context}%`);
+    if (!was?.stalled && is.stalled) reasons.push(`${lane}: no progress for ${Math.round(stallMs / 60_000)} min`);
   }
   return reasons;
 };
@@ -222,17 +264,25 @@ const verifyProofs = (paths: Paths, now: DijkstraLook, verified: Verifications, 
  */
 export const dijkstraWatch = (paths: Paths, id: string, opts: DijkstraWatchOpts = DEFAULT_DIJKSTRA_WATCH_OPTS): string[] => {
   const seenFile = join(paths.state, "dijkstra", id, "watch.json");
-  const before = readJson<DijkstraLook | null>(seenFile, null) ?? lookAt(paths, id, opts.session);
+  const before = readJson<DijkstraLook | null>(seenFile, null) ?? lookAt(paths, id, opts.session, { now: opts.now(), stallMs: opts.stallMs });
   const verified: Verifications = { ...before.verified };
   let halted = false;
+  let judged = Number.NEGATIVE_INFINITY;
+  let last = before;
   writeJson(watcherFile(paths, id), { pid: process.pid, at: Date.now() } satisfies WatcherRecord);
   try {
     for (let waited = 0; ; waited += opts.pollMs) {
       if (isHalted(paths)) halted = true;
       else {
-        const now = lookAt(paths, id, opts.session);
-        const reasons = halted ? ["Bell Labs resumed"] : [...needs(before, now), ...verifyProofs(paths, now, verified, opts)];
-        const limit = opts.waitMs[tierOf(now)];
+        const at = opts.now();
+        const judge: StallJudge = at - judged >= STALL_CHECK_MS ? { now: at, stallMs: opts.stallMs } : { before: last };
+        if ("now" in judge) judged = at;
+        const now = lookAt(paths, id, opts.session, judge);
+        last = now;
+        const reasons = halted ? ["Bell Labs resumed"] : [...needs(before, now, opts.stallMs), ...verifyProofs(paths, now, verified, opts)];
+        const tier = tierOf(now);
+        if (tier === "working") opts.keepAwake(paths, id);
+        const limit = opts.waitMs[tier];
         if (reasons.length === 0 && waited >= limit) reasons.push(`no lane needed you for ${Math.round(limit / 1000)} s`);
         if (reasons.length) {
           writeJson(seenFile, { ...now, verified: Object.fromEntries(Object.entries(verified).filter(([lane]) => now.lanes.includes(lane))) });
@@ -244,6 +294,27 @@ export const dijkstraWatch = (paths: Paths, id: string, opts: DijkstraWatchOpts 
   } finally {
     writeJson(watcherFile(paths, id), { pid: null, at: Date.now() } satisfies WatcherRecord);
   }
+};
+
+/**
+ * With no assertion, the Mac sleeps after the idle time of its power settings, and each run of a lane stops until it
+ * wakes. An assertion outlives the watcher, thus it spans the pass between two watchers, and its time limit ends it
+ * when no lane works.
+ */
+export const keepAwake = (paths: Paths, id: string, now: number, hold: (seconds: number) => void): void => {
+  const file = join(paths.state, "dijkstra", id, "awake");
+  const until = readJson<{ until: number } | null>(file, null)?.until ?? 0;
+  if (until - now > AWAKE_RENEW_MS) return;
+  hold(AWAKE_S);
+  writeJson(file, { until: now + AWAKE_S * 1000 });
+};
+
+const AWAKE_S = 600;
+const AWAKE_RENEW_MS = 5 * 60_000;
+
+const holdAwake = (seconds: number): void => {
+  // `-i` prevents the idle sleep, the sleep that stopped the lanes. The assertion ends with its time limit, not with this process.
+  spawn("caffeinate", ["-i", "-t", String(seconds)], { detached: true, stdio: "ignore" }).unref();
 };
 
 /** The watcher of a Dijkstra while it runs (`pid`), or the end of its last run (`pid` null). */

@@ -4,9 +4,15 @@ import type { PermitStore } from "./permit-store.ts";
 import { add, fmt, maxOf, type Footprint } from "./permits.ts";
 import { run } from "./state.ts";
 
-export type PermitRunOpts = { sampleMs: number; firstSampleMs: number; pollMs: number; ps: (pgid: number) => Footprint | undefined };
+export type PermitRunOpts = { sampleMs: number; firstSampleMs: number; pollMs: number; timeoutMs: number; killGraceMs: number; ps: (pgid: number) => Footprint | undefined };
 
 export type PermitRun = { store: PermitStore; who: string; foot: Footprint; onPeak: (peak: Footprint) => void };
+
+/** The time limit of a command under a permit, when the caller gives none. A test that hangs then frees its share and its lane. */
+export const PERMIT_TIMEOUT_S = 1800;
+
+/** The exit of a command that its time limit ended, as GNU timeout gives. */
+export const TIMEOUT_EXIT = 124;
 
 /**
  * Sums the RSS and the CPU of each process of the run: the process group of the command, and each descendant of a
@@ -39,7 +45,7 @@ export const sampleRun = (pgid: number): Footprint | undefined => {
   return foot && { ram: Math.round(foot.ram), cpu: Math.round(foot.cpu) };
 };
 
-export const DEFAULT_PERMIT_RUN_OPTS: PermitRunOpts = { sampleMs: 1_000, firstSampleMs: 100, pollMs: 500, ps: sampleRun };
+export const DEFAULT_PERMIT_RUN_OPTS: PermitRunOpts = { sampleMs: 1_000, firstSampleMs: 100, pollMs: 500, timeoutMs: PERMIT_TIMEOUT_S * 1000, killGraceMs: 10_000, ps: sampleRun };
 
 /** The command of a permit gets `<id>:<token>` of the permit in this variable, so that a permit inside it can prove that it runs under that permit. */
 export const OUTER_PERMIT = "BELL_LABS_PERMIT";
@@ -97,6 +103,9 @@ const runHeld = async (argv: string[], permit: PermitRun, id: number, token: str
   let peak: Footprint | undefined;
   let sampler: NodeJS.Timeout | undefined;
   let firstSample: NodeJS.Timeout | undefined;
+  let limit: NodeJS.Timeout | undefined;
+  let kill: NodeJS.Timeout | undefined;
+  let timedOut = false;
   const pgid = child.pid;
   if (pgid !== undefined) {
     permit.store.attach(id, pgid);
@@ -120,10 +129,23 @@ const runHeld = async (argv: string[], permit: PermitRun, id: number, token: str
   process.on("SIGINT", forward);
   process.on("SIGTERM", forward);
   process.on("SIGHUP", forward);
+  limit = setTimeout(() => {
+    timedOut = true;
+    console.error(`bell-labs permit: the command ran for ${opts.timeoutMs / 1000} s, its time limit, thus it gets SIGTERM, and SIGKILL after ${opts.killGraceMs / 1000} s.`);
+    forward("SIGTERM");
+    kill = setTimeout(() => forward("SIGKILL"), opts.killGraceMs);
+  }, opts.timeoutMs);
   try {
     const code = await exited;
-    return { code, leftover: pgid === undefined ? undefined : opts.ps(pgid) };
+    // The wrapper waits for the leader only. A process of the group that ignores SIGTERM still gets the SIGKILL.
+    if (timedOut) {
+      if (kill !== undefined) clearTimeout(kill);
+      forward("SIGKILL");
+    }
+    return { code: timedOut ? TIMEOUT_EXIT : code, leftover: pgid === undefined ? undefined : opts.ps(pgid) };
   } finally {
+    clearTimeout(limit);
+    if (kill !== undefined) clearTimeout(kill);
     if (sampler !== undefined) clearInterval(sampler);
     if (firstSample !== undefined) clearTimeout(firstSample);
     process.off("SIGINT", forward);

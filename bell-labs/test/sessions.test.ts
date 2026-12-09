@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ack, dijkstraWatch, pending, scan, watch } from "../lib/events.ts";
+import { ack, dijkstraWatch, keepAwake, pending, scan, watch } from "../lib/events.ts";
 import { DIFFICULTIES, recordLinus } from "../lib/rungs.ts";
 import { claudeArgs, DEFAULT_SESSION_OPTS, haltFile, harnessAncestor, isHalted, kill, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, wrap, writeLinusSettings, writeSystemPrompt, registeredSessions } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
@@ -641,11 +641,12 @@ describe("events", () => {
 
   test("the status line script records the context use of a session", () => {
     const r = Bun.spawnSync(["bun", join(import.meta.dir, "..", "bin", "statusline.ts")], {
-      stdin: new TextEncoder().encode(JSON.stringify({ model: { display_name: "Opus" }, context_window: { used_percentage: 81.6 } })),
+      stdin: new TextEncoder().encode(JSON.stringify({ model: { display_name: "Opus" }, context_window: { used_percentage: 81.6 }, transcript_path: "/p/4f1c.jsonl" })),
       env: { ...process.env, BELL_LABS_HOME: paths.home, BELL_LABS_ID: "api-264", BELL_LABS_ROLE: "ken" },
     });
     expect(r.stdout.toString().trim()).toBe("ken api-264 · Opus · ctx 82%");
     expect(readFileSync(join(paths.state, "context", "api-264"), "utf8")).toBe("82\n");
+    expect(readFileSync(join(paths.state, "transcript", "api-264"), "utf8")).toBe("/p/4f1c.jsonl\n");
   });
 
   test("the status line of a Linus on Claude Code names it from its home, because the home settings name no role and no id", () => {
@@ -668,10 +669,12 @@ describe("the watcher of a Dijkstra", () => {
   let clock: number;
   let verifications: string[];
   let proofGaps: string[] | Error;
+  let awake: number;
   beforeEach(() => {
     clock = 0;
     verifications = [];
     proofGaps = [];
+    awake = 0;
   });
 
   // Each sleep counts one poll of 1 s, thus a wait takes no real time.
@@ -691,9 +694,87 @@ describe("the watcher of a Dijkstra", () => {
         return { gaps: proofGaps };
       },
       now: () => clock,
+      stallMs: 20 * 60_000,
+      keepAwake: () => void awake++,
     });
     return { reasons, polls };
   };
+
+  describe("a working lane with no progress", () => {
+    const start = new Date("2026-12-07T00:23:00Z").getTime();
+    const minutes = (n: number) => new Date(start + n * 60_000);
+    let transcript: string;
+
+    beforeEach(() => {
+      lanes("api-264");
+      const file = status("api-264", "working: tests next: open the PR");
+      utimesSync(file, minutes(0), minutes(0));
+      transcript = join(paths.home, "projects", "lane", "4f1c.jsonl");
+      mkdirSync(join(dirname(transcript), "4f1c", "subagents"), { recursive: true });
+      writeFileSync(transcript, "{}\n");
+      utimesSync(transcript, minutes(0), minutes(0));
+      mkdirSync(join(paths.state, "transcript"), { recursive: true });
+      writeFileSync(join(paths.state, "transcript", "api-264"), `${transcript}\n`);
+      clock = minutes(1).getTime();
+      passWatch();
+    });
+
+    test("ends the wait one time after 20 minutes with no write to its status, its transcript, or a transcript of its subagents", () => {
+      clock = minutes(19).getTime();
+      expect(passWatch().reasons).toEqual(["no lane needed you for 3 s"]);
+      clock = minutes(20).getTime();
+      expect(passWatch()).toEqual({ reasons: ["api-264: no progress for 20 min"], polls: 0 });
+      clock = minutes(40).getTime();
+      expect(passWatch().reasons).toEqual(["no lane needed you for 3 s"]);
+    });
+
+    test("a write of a subagent transcript is progress, and a new stall after it ends the wait again", () => {
+      const hipp = join(dirname(transcript), "4f1c", "subagents", "agent-a1.jsonl");
+      writeFileSync(hipp, "{}\n");
+      utimesSync(hipp, minutes(15), minutes(15));
+      clock = minutes(34).getTime();
+      expect(passWatch().reasons).toEqual(["no lane needed you for 3 s"]);
+      clock = minutes(35).getTime();
+      expect(passWatch().reasons).toEqual(["api-264: no progress for 20 min"]);
+      utimesSync(transcript, minutes(36), minutes(36));
+      clock = minutes(37).getTime();
+      expect(passWatch().reasons).toEqual(["no lane needed you for 3 s"]);
+      clock = minutes(56).getTime();
+      expect(passWatch().reasons).toEqual(["api-264: no progress for 20 min"]);
+    });
+
+    test("a lane that waits, or a lane with no recorded transcript, is not judged", () => {
+      status("api-264", "waiting-ci: https://github.com/o/r/actions/runs/1");
+      utimesSync(join(paths.state, "lanes", "api-264", "status"), minutes(0), minutes(0));
+      clock = minutes(60).getTime();
+      expect(passWatch().reasons).toEqual(["no lane needed you for 9 s"]);
+      status("api-264", "working: tests next: open the PR");
+      utimesSync(join(paths.state, "lanes", "api-264", "status"), minutes(0), minutes(0));
+      writeFileSync(join(paths.state, "transcript", "api-264"), `${join(paths.home, "gone.jsonl")}\n`);
+      expect(passWatch().reasons).toEqual(["no lane needed you for 3 s"]);
+    });
+  });
+
+  test("the watcher keeps the Mac awake while a lane works, and not while each lane waits on a person", () => {
+    lanes("api-264");
+    status("api-264", "waiting-user: C32");
+    passWatch(undefined, (poll) => poll === 5 && status("api-264", "working: tests next: open the PR"));
+    expect(awake).toBeGreaterThan(0);
+    awake = 0;
+    status("api-264", "waiting-merge: https://github.com/o/r/pull/7");
+    passWatch(undefined, (poll) => poll === 5 && status("api-264", "working: tests next: open the PR"));
+    expect(awake).toBe(1);
+  });
+
+  test("keepAwake holds one assertion for 10 minutes, and takes a new one when less than 5 minutes are left", () => {
+    const holds: number[] = [];
+    const hold = (seconds: number) => void holds.push(seconds);
+    keepAwake(paths, "dijkstra-1", 0, hold);
+    keepAwake(paths, "dijkstra-1", 5 * 60_000 - 1, hold);
+    expect(holds).toEqual([600]);
+    keepAwake(paths, "dijkstra-1", 5 * 60_000, hold);
+    expect(holds).toEqual([600, 600]);
+  });
 
   test("a working lane gets the short wait, a lane that waits a longer one, and an empty list the longest", () => {
     lanes("api-264");

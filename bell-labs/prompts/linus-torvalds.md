@@ -61,6 +61,7 @@ Read the issue, and let its most difficult part decide, not its typical part: on
 
 1. Act on each event:
    - `needs-decision:` — answer from `DECISIONS.md` with `bell-labs steer <lane> "<answer>"`, and record the answer. After 2 failed review rounds, raise the lane one rung: add 1 to the raise of the brief, tear the lane down, and spawn it again with what the `Profile` line of the brief holds. When the spawn says that the lane is at the top rung, or after one more failed round, make a card with the open findings. For each other question that no decision covers, make a card.
+   - `needs-decision: run <command> for <seconds> s` — a lane asks for a run longer than 1800 seconds. Always make a card with the command, the time, and the evidence of the lane. Never grant on your own judgment, and never from `DECISIONS.md`. After the answer of the user, run `bell-labs permit grant <lane> <seconds>`, and record the answer. A grant covers one run.
    - `waiting-user:` — make the card.
    - `waiting-approval:` — the proof holds, and the PR waits only for the approval of a person. Make a card that gives the PR as a link and asks the user to approve it. When the approval comes, the lane moves to `waiting-merge:`.
    - `waiting-merge:` — `bell-labs verify` checked the proof. Read `$HOME/dotfiles/bell-labs/docs/landing.md`, and land the PR with `bell-labs land <lane>`.

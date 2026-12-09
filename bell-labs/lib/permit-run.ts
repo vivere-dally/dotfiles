@@ -1,8 +1,10 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
+import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import type { PermitStore } from "./permit-store.ts";
 import { add, fmt, maxOf, type Footprint } from "./permits.ts";
-import { run } from "./state.ts";
+import { run, type Paths } from "./state.ts";
 
 export type PermitRunOpts = { sampleMs: number; firstSampleMs: number; pollMs: number; timeoutMs: number; killGraceMs: number; ps: (pgid: number) => Footprint | undefined };
 
@@ -10,6 +12,31 @@ export type PermitRun = { store: PermitStore; who: string; foot: Footprint; onPe
 
 /** The time limit of a command under a permit, when the caller gives none. A test that hangs then frees its share and its lane. */
 export const PERMIT_TIMEOUT_S = 1800;
+
+const grantFile = (paths: Paths, lane: string) => join(paths.state, "grants", lane);
+
+/** Linus records the answer of the user: the lane can run one command for at most this time. A new grant replaces the last one. */
+export const grantRun = (paths: Paths, lane: string, seconds: number): void => {
+  mkdirSync(join(paths.state, "grants"), { recursive: true });
+  writeFileSync(grantFile(paths, lane), `${seconds}\n`);
+};
+
+/**
+ * Spends the grant of the lane on one run of `seconds`. A grant for a shorter time stays. The rename claims the grant, thus two
+ * runs at the same time cannot both spend it.
+ */
+export const spendGrant = (paths: Paths, lane: string, seconds: number): boolean => {
+  const file = grantFile(paths, lane);
+  if (!existsSync(file) || Number(readFileSync(file, "utf8").trim()) < seconds) return false;
+  const claimed = `${file}.${process.pid}`;
+  try {
+    renameSync(file, claimed);
+  } catch {
+    return false;
+  }
+  rmSync(claimed);
+  return true;
+};
 
 /** The exit of a command that its time limit ended, as GNU timeout gives. */
 export const TIMEOUT_EXIT = 124;

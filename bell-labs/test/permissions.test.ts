@@ -56,6 +56,10 @@ describe("the protocol commands in Claude Code", () => {
     }
   });
 
+  test("no allow rule covers a grant of a longer run, so auto mode judges each grant", () => {
+    expect(allowedBy(allowRules(), "bell-labs permit grant api-264 7200")).toBe(false);
+  });
+
   test("no allow rule covers every bell-labs command, because auto mode drops a broad rule", () => {
     expect(allowRules().some((rule) => /^Bash\(bell-labs \*?\)$/.test(rule))).toBe(false);
     expect(allowedBy(allowRules(), "bell-labs init")).toBe(false);

@@ -89,6 +89,8 @@ Run each test command through `bell-labs permit --`, for example `bell-labs perm
 - Run the tests of the changed packages. CI runs the full suite.
 - A command whose recorded peak is above the budget reserves the whole budget. It waits for a free budget and runs alone.
 - `bell-labs permit status` shows the budget, each permit, and the queue.
+- Each run has a time limit of 1800 seconds. At the limit, the process group stops, and the exit is 124. Thus a test that hangs cannot stop the lane.
+- A run longer than 1800 seconds needs a grant of the user for that one run. First, make the run small, and show that the command works and gives useful output. Then write `needs-decision: run <command> for <seconds> s`, with that evidence. Linus asks the user with a card. After the answer, Linus runs `bell-labs permit grant <lane> <seconds>`. Then run `bell-labs permit --timeout <seconds> -- <command>`. The run spends the grant. The next long run needs a new grant.
 
 ## The rung
 

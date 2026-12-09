@@ -14,7 +14,7 @@ import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { budgetFor, defaultFootprint, permitKey, repoFor, statusMarkdown } from "../lib/permits.ts";
-import { DEFAULT_PERMIT_RUN_OPTS, OUTER_PERMIT, PERMIT_TIMEOUT_S, runInOuterPermit, runWithPermit } from "../lib/permit-run.ts";
+import { DEFAULT_PERMIT_RUN_OPTS, grantRun, OUTER_PERMIT, PERMIT_TIMEOUT_S, runInOuterPermit, runWithPermit, spendGrant } from "../lib/permit-run.ts";
 import { PermitStore } from "../lib/permit-store.ts";
 import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
@@ -49,6 +49,9 @@ const USAGE = `Usage: bell-labs <command>
                                          at most the budget, and waits until the budget of the machine has room. It samples the process
                                          group of the command each second and records the peak for the next run. After the time limit
                                          (default 1800 s), the group gets SIGTERM, then SIGKILL after 10 s, and the exit is 124
+                                         A lane needs a grant for a --timeout above 1800 s
+  permit grant <lane> <seconds>          Linus only, after the answer of the user on a card: let the lane run one command
+                                         for at most <seconds>
   permit status                          Show the budget of the machine, each permit, and the queue, as a Markdown table
   teardown <id>                          Close the window of a session
   sessions                               Show each session and its state, as a Markdown table
@@ -200,6 +203,13 @@ const main = async (all: string[]): Promise<unknown> => {
     case "peek":
       return peek(paths, need(action, "<id>"), Number(flag(argv, "--lines") ?? 80));
     case "permit": {
+      if (action === "grant") {
+        if (isLane(process.env)) throw new Error("bell-labs permit grant: only Linus grants a longer run, after the answer of the user on a card.");
+        const seconds = Number(extra);
+        if (!target || !Number.isInteger(seconds) || seconds <= PERMIT_TIMEOUT_S) throw new Error(`bell-labs permit grant takes <lane> <seconds>, with seconds above ${PERMIT_TIMEOUT_S}\n\n${USAGE}`);
+        grantRun(paths, target, seconds);
+        return { granted: target, seconds };
+      }
       if (action === "status") {
         const store = PermitStore.open(paths.machine);
         try {
@@ -272,6 +282,9 @@ const defaultPrompt = (paths: Paths, role: Role, id: string): string =>
     ? `You are the ${role === "ken" ? "Ken" : "Hipp"} of lane ${id}. Read your brief at ${join(paths.state, "lanes", id, "brief.md")}, then your status and report in the same folder, and continue.`
     : `You are ${id}. Read your lane list at ${join(paths.state, "dijkstra", id, "lanes")} and start your pass.`;
 
+/** A session of a lane role. Linus, and a person at a terminal, have no role or the role `linus`. */
+const isLane = (env: NodeJS.ProcessEnv): boolean => env.BELL_LABS_ROLE !== undefined && env.BELL_LABS_ROLE !== "linus";
+
 /** Reserves the predicted peak of the command, runs it under the permit, and records the measured peak for the next run. */
 const permitCommand = async (paths: Paths, argv: string[], repo: string, timeoutMs: number): Promise<void> => {
   if (["git", "gh"].includes(basename(unwrap(argv)[0] ?? ""))) throw new Error("bell-labs permit runs no git or gh command: a test needs neither, and their deny rules must see the command.");
@@ -283,9 +296,12 @@ const permitCommand = async (paths: Paths, argv: string[], repo: string, timeout
       if (code !== 0) process.exitCode = code;
       return;
     }
+    const lane = process.env.BELL_LABS_ID;
+    if (timeoutMs > PERMIT_TIMEOUT_S * 1000 && isLane(process.env) && !(lane && spendGrant(paths, lane, timeoutMs / 1000))) {
+      throw new Error(`bell-labs permit: a run longer than ${PERMIT_TIMEOUT_S} s needs a grant of the user for one run. Write \`needs-decision: run <command> for <seconds> s\`, with the evidence that the command works, and Linus asks the user.`);
+    }
     const key = permitKey(repo, argv);
     const foot = store.predict(key, defaultFootprint(budgetFor(paths.machine)));
-    const lane = process.env.BELL_LABS_ID;
     const code = await runWithPermit(argv, { store, who: `${lane ? `${lane} ` : ""}${key}`, foot, onPeak: (peak) => store.record(key, peak) }, { ...DEFAULT_PERMIT_RUN_OPTS, timeoutMs });
     if (code !== 0) process.exitCode = code;
   } finally {

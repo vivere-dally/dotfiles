@@ -320,6 +320,51 @@ describe("the CLI", () => {
     }
   });
 
+  describe("a run longer than the default limit", () => {
+    const as = (role: string | undefined, ...args: string[]) =>
+      spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, ...args], {
+        encoding: "utf8",
+        cwd: paths.home,
+        env: { ...process.env, BELL_LABS_ROLE: role, BELL_LABS_ID: role ? "api-264" : undefined },
+      });
+    const longRun = (role: string | undefined, seconds: string) => {
+      const r = as(role, "permit", "--repo", "api", "--timeout", seconds, "--", "sh", "-c", "echo ran");
+      return [r.status, r.stdout, r.stderr];
+    };
+    const refusal = "bell-labs permit: a run longer than 1800 s needs a grant of the user for one run. Write `needs-decision: run <command> for <seconds> s`, with the evidence that the command works, and Linus asks the user.\n";
+
+    test("a lane with no grant is refused, and its command does not run", () => {
+      for (const role of ["ken", "hipp"]) {
+        expect({ role, run: longRun(role, "7200") }).toEqual({ role, run: [1, "", refusal] });
+      }
+    });
+
+    test("a grant of Linus covers one run of at most its time, and the run spends it", () => {
+      expect(as(undefined, "permit", "grant", "api-264", "3600").status).toBe(0);
+      expect(longRun("ken", "7200")).toEqual([1, "", refusal]);
+      expect(longRun("ken", "3600")).toEqual([0, "ran\n", ""]);
+      expect(longRun("ken", "3600")).toEqual([1, "", refusal]);
+      expect(as("linus", "permit", "grant", "api-264", "7200").status).toBe(0);
+      expect(longRun("ken", "7200")).toEqual([0, "ran\n", ""]);
+    });
+
+    test("only Linus grants, and a grant takes a number of seconds above the default limit", () => {
+      for (const role of ["ken", "hipp", "dijkstra"]) {
+        const refused = as(role, "permit", "grant", "api-264", "7200");
+        expect({ role, status: refused.status, stderr: refused.stderr }).toEqual({ role, status: 1, stderr: "bell-labs permit grant: only Linus grants a longer run, after the answer of the user on a card.\n" });
+      }
+      for (const seconds of ["1800", "two", "-5"]) {
+        const refused = as(undefined, "permit", "grant", "api-264", seconds);
+        expect({ seconds, status: refused.status, stderr: refused.stderr.split("\n")[0] }).toEqual({ seconds, status: 1, stderr: "bell-labs permit grant takes <lane> <seconds>, with seconds above 1800" });
+      }
+      expect(longRun("ken", "7200")).toEqual([1, "", refusal]);
+    });
+
+    test("a person at a terminal needs no grant", () => {
+      expect(longRun(undefined, "7200")).toEqual([0, "ran\n", ""]);
+    });
+  });
+
   test("permit refuses git and gh, so that their deny rules see each such command", () => {
     for (const command of [["git", "status"], ["/usr/bin/git", "status"], ["env", "GIT_TRACE=1", "git", "status"], ["gh", "pr", "merge", "5", "--admin"]]) {
       const refused = cli("permit", "--repo", "api", "--", ...command);

@@ -135,7 +135,7 @@ An open card stays in `cards.md`. The answer goes into `DECISIONS.md`, and the c
 
 ## Restarts
 
-Auto-compaction is off. At about 80% of the context, write the handover into your files, then stop at a clean state. Dijkstra restarts each Ken, and Linus restarts each Dijkstra. A fresh session continues from the files: read the brief, the status, and the report, and continue from `next:`.
+Auto-compaction is off. At about 40% of the context, write the handover into your files, then stop at a clean state. Dijkstra restarts each Ken, and Linus restarts each Dijkstra. A fresh session continues from the files: read the brief, the status, and the report, and continue from `next:`.
 
 ## Consent
 

@@ -101,7 +101,7 @@ describe("claude arguments", () => {
     expect(readFileSync(file, "utf8")).toStartWith("# Ken Thompson\n");
   });
 
-  test("each session starts with auto-compaction off, so that the restart at 80% comes first", () => {
+  test("each session starts with auto-compaction off, so that the restart at 40% comes first", () => {
     expect(JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")).autoCompactEnabled).toBe(false);
     writeLinusSettings(paths);
     expect(JSON.parse(readFileSync(join(paths.home, ".claude", "settings.json"), "utf8")).autoCompactEnabled).toBe(false);
@@ -113,8 +113,8 @@ describe("the status line", () => {
     const home = join(paths.home, "user");
     const warnings = statusLineWarnings(home);
     expect(warnings).toEqual([
-      `${home}/.local/bin/bun is missing: the status line cannot record the context use, thus no restart at 80% comes`,
-      `${home}/dotfiles/bell-labs/bin/statusline.ts is missing: the status line cannot record the context use, thus no restart at 80% comes`,
+      `${home}/.local/bin/bun is missing: the status line cannot record the context use, thus no restart at 40% comes`,
+      `${home}/dotfiles/bell-labs/bin/statusline.ts is missing: the status line cannot record the context use, thus no restart at 40% comes`,
     ]);
     for (const file of [join(home, ".local", "bin", "bun"), join(home, "dotfiles", "bell-labs", "bin", "statusline.ts")]) {
       mkdirSync(dirname(file), { recursive: true });
@@ -612,22 +612,22 @@ describe("events", () => {
     expect(pending(paths).map((e) => e.status)).toEqual(["needs-decision: keep the old endpoint?", "waiting-merge: https://github.com/o/r/pull/1"]);
   });
 
-  test("a Dijkstra at 80% of its context wakes Linus one time, and again after a restart", () => {
+  test("a Dijkstra at 40% of its context wakes Linus one time, and again after a restart", () => {
     writeFileSync(join(paths.state, "sessions.json"), JSON.stringify({ sessions: [{ id: "dijkstra-1", role: "dijkstra", mux: "tmux", target: "@1", cwd: paths.home, spawnedAt: "" }, { id: "api-264", role: "ken", mux: "tmux", target: "@2", cwd: paths.home, spawnedAt: "" }] }));
-    context("dijkstra-1", 79);
+    context("dijkstra-1", 39);
     context("api-264", 95);
     scan(paths, new Date("2026-11-30T10:00:00Z"));
     expect(pending(paths)).toEqual([]);
-    context("dijkstra-1", 83);
+    context("dijkstra-1", 43);
     scan(paths, new Date("2026-11-30T10:00:05Z"));
-    context("dijkstra-1", 86);
+    context("dijkstra-1", 46);
     scan(paths, new Date("2026-11-30T10:00:10Z"));
-    expect(pending(paths)).toMatchObject([{ lane: "dijkstra-1", status: "context: 83%" }]);
+    expect(pending(paths)).toMatchObject([{ lane: "dijkstra-1", status: "context: 43%" }]);
     context("dijkstra-1", 4);
     scan(paths, new Date("2026-11-30T10:00:15Z"));
-    context("dijkstra-1", 81);
+    context("dijkstra-1", 41);
     scan(paths, new Date("2026-11-30T10:00:20Z"));
-    expect(pending(paths).map((e) => e.status)).toEqual(["context: 83%", "context: 81%"]);
+    expect(pending(paths).map((e) => e.status)).toEqual(["context: 43%", "context: 41%"]);
   });
 
   test("watch returns pending events at once, and they stay until Linus acknowledges them", () => {
@@ -882,13 +882,13 @@ describe("the watcher of a Dijkstra", () => {
     expect(calls).toBe(polls + 2);
   });
 
-    test("a lane at 80% of its context ends the wait one time", () => {
+    test("a lane at 40% of its context ends the wait one time", () => {
     lanes("api-264");
     status("api-264", "working: tests next: open the PR");
-    context("api-264", 79);
+    context("api-264", 39);
     passWatch();
-    context("api-264", 83);
-    expect(passWatch()).toEqual({ reasons: ["api-264: context 83%"], polls: 0 });
+    context("api-264", 43);
+    expect(passWatch()).toEqual({ reasons: ["api-264: context 43%"], polls: 0 });
     expect(passWatch().reasons).toEqual(["no lane needed you for 3 s"]);
   });
 

@@ -270,7 +270,7 @@ export default function registerBellLabs(pi: Pi, opts: BellLabsOpts = DEFAULT_BE
     return push.decision === "deny" ? { block: true, reason: push.reason } : undefined;
   });
 
-  // A session restarts from its files at 80% of its context, and a summary would hide that
+  // A session restarts from its files at 40% of its context, and a summary would hide that
   // point. `/compact` of the user stays.
   pi.on("session_before_compact", (event: never) =>
     interactive && (event as { reason: string }).reason !== "manual" ? { cancel: true } : undefined,

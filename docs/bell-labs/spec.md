@@ -287,8 +287,8 @@ Other rules:
 
 ## 12. Supervision and restarts
 
-- The watcher (`bell-labs watch`) runs as a background task in the Linus session. It wakes only on `needs-decision:`, `waiting-user:`, `waiting-approval:`, `waiting-merge:`, `parked:`, and `done:`, and when a Dijkstra uses 80% of its context. It also wakes when a lane needs a Dijkstra and that Dijkstra had no watcher for 10 minutes (`dijkstra:`). `dijkstra-watch` writes its pid into `dijkstra/<id>/watcher` while it runs, and the time of its end after. The task stops at the first event, and its end starts a turn of Linus. Linus handles the events, acknowledges them, and starts the watcher again. Dijkstra can also send a message to Linus with `SendMessage`, which starts a turn of an idle session. The watcher writes each event to `events/` until Linus acknowledges it. No script types into the pane of Linus.
-- Dijkstra runs `bell-labs dijkstra-watch` as a background task in the same way, and its end starts the next pass. It stops at once when a lane needs Dijkstra: a gap of a proof, a pane that stopped, a context at 80%, a working lane with no progress for 20 minutes, or a change of the lane list.
+- The watcher (`bell-labs watch`) runs as a background task in the Linus session. It wakes only on `needs-decision:`, `waiting-user:`, `waiting-approval:`, `waiting-merge:`, `parked:`, and `done:`, and when a Dijkstra uses 40% of its context. It also wakes when a lane needs a Dijkstra and that Dijkstra had no watcher for 10 minutes (`dijkstra:`). `dijkstra-watch` writes its pid into `dijkstra/<id>/watcher` while it runs, and the time of its end after. The task stops at the first event, and its end starts a turn of Linus. Linus handles the events, acknowledges them, and starts the watcher again. Dijkstra can also send a message to Linus with `SendMessage`, which starts a turn of an idle session. The watcher writes each event to `events/` until Linus acknowledges it. No script types into the pane of Linus.
+- Dijkstra runs `bell-labs dijkstra-watch` as a background task in the same way, and its end starts the next pass. It stops at once when a lane needs Dijkstra: a gap of a proof, a pane that stopped, a context at 40%, a working lane with no progress for 20 minutes, or a change of the lane list.
 - A working lane has no progress when its status file, its transcript, and each transcript of its subagents have no write for 20 minutes. The status line of Claude Code and the Pi extension write the path of the transcript into `transcript/<id>`. A lane with no such file gets no judgment. The watcher reads the transcripts at most once each minute.
 - While a lane works, the Dijkstra watcher holds a `caffeinate -i` assertion for 10 minutes, and takes a new one when less than 5 minutes are left. Without an assertion, the Mac goes to idle sleep, and each run of a lane stops until the Mac wakes. The assertion stays after the watcher ends, thus it also covers the pass between two watchers.
 - The Dijkstra watcher runs `bell-labs verify` for each proof that a Ken writes. It runs it again after 15 minutes while a proof waits for an approval or a running check. A proof that holds goes to Linus with no pass of Dijkstra.
@@ -301,7 +301,7 @@ Other rules:
   - restarts a dead Dijkstra or Ken from its files
   - holds `caffeinate` while lanes run
 - Compaction stays off for all roles: `autoCompactEnabled: false` in `session.json` and in the settings of Linus, and the `bell-labs` Pi extension cancels each automatic compaction.
-  - Ken starts again at about 80% of the context: Dijkstra steers the handover, then tears the Ken down and spawns it again from its files. This works the same in each harness. At 80%, the watcher wakes Linus for a Dijkstra, and Linus tears it down and spawns it again from its files.
+  - Ken starts again at about 40% of the context: Dijkstra steers the handover, then tears the Ken down and spawns it again from its files. This works the same in each harness. At 40%, the watcher wakes Linus for a Dijkstra, and Linus tears it down and spawns it again from its files.
   - Linus starts again only at a pause in the conversation, after it writes the open discussion (topic, positions, open questions) into `handover.md`.
   - A status line script writes `context_window.used_percentage` of each session to its state file. The supervisor reads it.
 - Each morning, Linus starts again from `handover.md`.
@@ -405,7 +405,7 @@ Proposed language for the CLI: TypeScript on Bun, because `llm-capabilities/` al
 | Watcher | A status change wakes an idle Linus, and no event is lost across a Linus restart. |
 | Landing | A rebase that changes the tree triggers a review. A red `main` after a merge leads to a revert. |
 | Supervisor | After a usage-limit stop, the panes resume. A dead Ken starts again from its files. |
-| Restarts | A Ken at 80% context starts again and continues from `next:`. Before the first live lane, one Ken runs until its context is full: the restart must come at 80%, before an overflow. |
+| Restarts | A Ken at 40% context starts again and continues from `next:`. Before the first live lane, one Ken runs until its context is full: the restart must come at 40%, before an overflow. |
 | Rule layers | A Ken, its subagents, and `pi -p` get the craft layer only. Linus also gets the conversation layer. A plain session gets each layer. (Done on 2026-12-01 with `claude -p`, an `InstructionsLoaded` hook, and a custom subagent: `claudeMdExcludes` from `--settings` reaches the subagent, and a glob on the real path matches through the symlinks of `~/.claude/rules`. The Pi filter: `bell-labs/test/layers.test.ts`.) |
 
 ## 16. Open points

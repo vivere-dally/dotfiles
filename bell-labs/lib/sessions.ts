@@ -196,14 +196,14 @@ export const writeLinusSettings = (paths: Paths): string => {
 };
 /**
  * The files of the status line command of `session.json`. Without them, no context file
- * updates, and no restart at 80% comes: Claude Code gives no other signal.
+ * updates, and no restart at 40% comes: Claude Code gives no other signal.
  */
 export const statusLineWarnings = (home = homedir()): string[] => {
   const command = readJson<ClaudeSettings>(SESSION_SETTINGS, {}).statusLine as { command?: string } | undefined;
   const files = [...(command?.command ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1].replace("$HOME", home));
   return files
     .filter((file) => !existsSync(file))
-    .map((file) => `${file} is missing: the status line cannot record the context use, thus no restart at 80% comes`);
+    .map((file) => `${file} is missing: the status line cannot record the context use, thus no restart at 40% comes`);
 };
 
 export const muxSession = (paths: Paths): string => `bell-labs-${basename(paths.home).replace(/[^A-Za-z0-9_-]/g, "-")}`;

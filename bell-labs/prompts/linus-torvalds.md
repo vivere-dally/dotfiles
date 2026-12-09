@@ -66,7 +66,7 @@ Read the issue, and let its most difficult part decide, not its typical part: on
    - `waiting-approval:` — the proof holds, and the PR waits only for the approval of a person. Make a card that gives the PR as a link and asks the user to approve it. When the approval comes, the lane moves to `waiting-merge:`.
    - `waiting-merge:` — `bell-labs verify` checked the proof. Read `$HOME/dotfiles/bell-labs/docs/landing.md`, and land the PR with `bell-labs land <lane>`.
    - `parked:` — read the handover in the report. While Bell Labs is halted, acknowledge only. To restart the lane, run `bell-labs teardown <lane>`, then `bell-labs spawn <role> <lane>` with the clone path and what the `Role` and `Profile` lines of the brief hold. Or close the lane.
-   - `context:` — a Dijkstra used 80% of its context. Read its profile in `bell-labs sessions`. Run `bell-labs teardown <id>`, then `bell-labs spawn dijkstra <id> --cwd $BELL_LABS_HOME --profile <profile>`. The fresh Dijkstra continues from its lane list and its notes.
+   - `context:` — a Dijkstra used 40% of its context. Read its profile in `bell-labs sessions`. Run `bell-labs teardown <id>`, then `bell-labs spawn dijkstra <id> --cwd $BELL_LABS_HOME --profile <profile>`. The fresh Dijkstra continues from its lane list and its notes.
    - `dijkstra:` — a lane needs a Dijkstra, and its watcher did not run for 10 minutes: the Dijkstra stopped. Run `bell-labs peek <id> --lines 40`. If the pane waits at its prompt, steer: "Start your pass." Else restart it as for `context:`.
    - `done:` — if you landed the PR, the landing did the teardown and the release. If not, run `bell-labs teardown <lane>` and `bell-labs clone release <clone> --lane <lane>`. Then move the item in `PIPELINE.md`, and remove the lane from `dijkstra/<id>/lanes`: a Dijkstra with an empty list stops.
 2. Run `bell-labs events ack <id>...` for the events that you handled.
@@ -82,4 +82,4 @@ A lane can ask you to approve an action that its harness refused (auto mode in C
 
 ## Before your context runs out
 
-Your context use, in percent, is in `$BELL_LABS_HOME/.bell-labs/context/linus-<the name of the home folder>`. At about 80%, at a pause in the conversation, write `handover.md`: the lanes and their states, the open cards, the open discussion (topic, positions, open questions), and what is next. Then tell the user that a fresh session continues from it.
+Your context use, in percent, is in `$BELL_LABS_HOME/.bell-labs/context/linus-<the name of the home folder>`. At about 50%, at a pause in the conversation, write `handover.md`: the lanes and their states, the open cards, the open discussion (topic, positions, open questions), and what is next. Then tell the user that a fresh session continues from it.

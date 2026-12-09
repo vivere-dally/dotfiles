@@ -9,7 +9,7 @@ import { readJson, withLock, writeJson, type Paths } from "./state.ts";
 export const WAKE_KINDS = new Set(["needs-decision", "waiting-user", "waiting-approval", "waiting-merge", "parked", "done"]);
 
 /** The context use, in percent, at which Linus restarts a Dijkstra. Dijkstra restarts each Ken at the same use. */
-export const RESTART_PERCENT = 80;
+export const RESTART_PERCENT = 40;
 
 export type LaneEvent = { id: string; lane: string; status: string };
 
@@ -220,7 +220,7 @@ const tierOf = (now: DijkstraLook): WaitTier => {
   return kinds.some((k) => WAIT_KINDS.has(k)) ? "waiting" : "user";
 };
 
-/** What needs the Dijkstra now: a pane that stopped, a context that reached 80%, a lane with no progress, a change of its lanes. */
+/** What needs the Dijkstra now: a pane that stopped, a context that reached RESTART_PERCENT, a lane with no progress, a change of its lanes. */
 const needs = (before: DijkstraLook, now: DijkstraLook, stallMs: number): string[] => {
   const reasons = before.lanes.join("\n") === now.lanes.join("\n") ? [] : ["your lane list changed"];
   for (const lane of now.lanes) {

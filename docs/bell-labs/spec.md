@@ -128,7 +128,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 19. Ken folds the review fixes into the commits that they fix (`git commit --fixup`, `git rebase --autosquash`), because merges are rebases and each commit lands on `main`. After the autosquash, the tree must be the same as the reviewed tree. If it is not, the difference gets a review.
 20. Ken does `opsx sync` and `opsx archive` as the last commit. Each repo ignores `openspec/changes/archive/`.
 21. CI is green again. Ken marks the PR ready, records the accepted findings of each reviewer in its report, and writes `waiting-verify:`.
-22. The watcher of Dijkstra runs `bell-labs verify`: the PR state, the checks, the verdicts on the head SHA, and the approval where the merge policy needs one. When the proof holds, `verify` moves the status to `waiting-merge:`, which wakes Linus. Dijkstra steers each gap to the Ken.
+22. The watcher of Dijkstra runs `bell-labs verify`: the PR state, the checks, the verdicts on the head SHA, and the approval where the merge policy needs one. When the proof holds, `verify` moves the status to `waiting-merge:`, which wakes Linus. Dijkstra steers each gap to the Ken. `verify` and `land` read the checks of the PR and the check runs of the head SHA, because `gh pr checks` does not show a `workflow_dispatch` run.
 
 ### Landing
 

@@ -220,7 +220,7 @@ describe("review theo", () => {
 describe("landing", () => {
   const PR = "https://github.com/o/r/pull/7";
   let head: string;
-  let gh: { view: Record<string, unknown>; checks: { name: string; bucket: string }[]; above: { url: string }[]; merged: boolean; calls: string[][] };
+  let gh: { view: Record<string, unknown>; checks: { name: string; bucket: string }[]; runs: { name: string; status: string; conclusion: string | null }[]; above: { url: string }[]; merged: boolean; calls: string[][] };
 
   const opts = (dryRun = false): LandOpts => ({
     dryRun,
@@ -230,6 +230,7 @@ describe("landing", () => {
       if (args[0] === "pr" && args[1] === "view") return { ok: true, out: JSON.stringify({ ...gh.view, state: gh.merged ? "MERGED" : gh.view.state }), err: "" };
       if (args[0] === "repo") return { ok: true, out: "main", err: "" };
       if (args[0] === "pr" && args[1] === "checks") return { ok: gh.checks.every((c) => c.bucket === "pass"), out: JSON.stringify(gh.checks), err: "" };
+      if (args[0] === "api" && args.some((a) => a.endsWith("/check-runs?per_page=100"))) return { ok: true, out: gh.runs.map((r) => JSON.stringify(r)).join("\n"), err: "" };
       if (args[0] === "pr" && args[1] === "merge") {
         gh.merged = true;
         return { ok: true, out: "", err: "" };
@@ -247,6 +248,7 @@ describe("landing", () => {
     gh = {
       view: { url: PR, state: "OPEN", isDraft: false, headRefOid: head, headRefName: "feat/264", baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: "" },
       checks: [{ name: "test", bucket: "pass" }],
+      runs: [],
       above: [],
       merged: false,
       calls: [],
@@ -255,6 +257,19 @@ describe("landing", () => {
     writeFileSync(join(lane, "status"), `waiting-merge: ${PR}\n`);
     writeJson(join(paths.state, "repos.json"), { api: { mergePolicy: "self" } });
     ledger({ verdicts: [["ken-thompson-review", "ok", head], ["theo-de-raadt", "ok", head]] });
+  });
+
+  test("a check run of the head SHA counts also when gh pr checks does not show it, as for a workflow_dispatch run", () => {
+    gh.checks = [];
+    gh.runs = [{ name: "ci", status: "completed", conclusion: "success" }];
+    expect(land(paths, "api-264", opts(true)).gaps).toEqual([]);
+    expect(gh.calls).toContainEqual(["api", "--paginate", "--jq", ".check_runs[] | {name, status, conclusion}", `repos/o/r/commits/${head}/check-runs?per_page=100`]);
+    gh.runs = [{ name: "ci", status: "in_progress", conclusion: null }];
+    expect(land(paths, "api-264", opts())).toMatchObject({ merged: false, gaps: ["the check ci is pending"] });
+    gh.runs = [{ name: "ci", status: "completed", conclusion: "failure" }];
+    expect(land(paths, "api-264", opts(true)).gaps).toEqual(["the check ci is fail"]);
+    gh.runs = [];
+    expect(land(paths, "api-264", opts(true)).gaps).toEqual(["no check ran on the head"]);
   });
 
   test("a dry run checks and merges nothing", () => {

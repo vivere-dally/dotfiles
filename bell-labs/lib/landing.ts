@@ -44,6 +44,21 @@ const APPROVAL_WAIT = "the PR waits for the approval of a person";
 const NO_POLICY_WAIT = "repos.json gives no mergePolicy for";
 const waitsForPerson = (wait: string): boolean => wait === APPROVAL_WAIT || wait.startsWith(NO_POLICY_WAIT);
 
+/**
+ * The check runs of the head SHA, in the buckets of `gh pr checks`. A `workflow_dispatch` run is not in the status rollup of
+ * the PR, thus `gh pr checks` does not show it. The API keeps only the latest run of each check name.
+ */
+const headCheckRuns = (opts: LandOpts, repo: string, sha: string): { name: string; bucket: string }[] =>
+  gh(opts, ["api", "--paginate", "--jq", ".check_runs[] | {name, status, conclusion}", `repos/${repo}/commits/${sha}/check-runs?per_page=100`])
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      // gh prints one object for each check run, with the fields that the jq filter selects.
+      const run = JSON.parse(line) as { name: string; status: string; conclusion: string | null };
+      const bucket = run.status !== "completed" ? "pending" : run.conclusion === "success" || run.conclusion === "neutral" ? "pass" : run.conclusion === "skipped" ? "skipping" : "fail";
+      return { name: run.name, bucket };
+    });
+
 const prGaps = (opts: LandOpts, pr: PrView, policy: MergePolicy): { gaps: string[]; waits: string[] } => {
   // The merge state and the checks of a closed or merged PR say nothing.
   if (pr.state !== "OPEN") return { gaps: [`the PR is ${pr.state.toLowerCase()}`], waits: [] };
@@ -61,7 +76,9 @@ const prGaps = (opts: LandOpts, pr: PrView, policy: MergePolicy): { gaps: string
   if (pr.mergeStateStatus === "UNKNOWN") waits.push(MERGE_STATE.UNKNOWN ?? "");
   else if (state && !(unapproved && pr.mergeStateStatus === "BLOCKED")) gaps.push(state);
   // `gh pr checks` exits with a code that is not 0 while a check fails or waits, and still prints the JSON.
-  const checks = JSON.parse(opts.run("gh", ["pr", "checks", pr.url, "--json", "name,bucket"]).out || "[]") as { name: string; bucket: string }[];
+  const listed = JSON.parse(opts.run("gh", ["pr", "checks", pr.url, "--json", "name,bucket"]).out || "[]") as { name: string; bucket: string }[];
+  const all = [...listed, ...(repo ? headCheckRuns(opts, repo, pr.headRefOid) : [])];
+  const checks = all.filter((c, i) => all.findIndex((d) => d.name === c.name && d.bucket === c.bucket) === i);
   if (checks.length === 0) gaps.push("no check ran on the head");
   for (const c of checks) {
     if (c.bucket === "pending") waits.push(`the check ${c.name} is pending`);

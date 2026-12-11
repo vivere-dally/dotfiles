@@ -80,7 +80,7 @@ The `Role` line names the agent of the lane: `ken` builds a change, and `hipp` i
 
 ## The report
 
-Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue). The Proof gives the count of review rounds on one line, because `bell-labs teardown` reads it for `outcomes.md`: `Review rounds: <n>, failed: <m>`.
+Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue, see "Restarts"). The Proof gives the count of review rounds on one line, because `bell-labs teardown` reads it for `outcomes.md`: `Review rounds: <n>, failed: <m>`.
 
 ## Tests
 
@@ -138,6 +138,10 @@ An open card stays in `cards.md`. The answer goes into `DECISIONS.md`, and the c
 ## Restarts
 
 Auto-compaction is off. At about 40% of the context, write the handover into your files, then stop at a clean state. Dijkstra restarts each Ken, and Linus restarts each Dijkstra. A fresh session continues from the files: read the brief, the status, and the report, and continue from `next:`.
+
+The handover is your own memory. Do not judge its verdicts, decisions, and test results again. Open one again only when a new fact contradicts it, and name that fact in the report. Do a check only of the state that can change: git, the PR, and the background tasks.
+
+When you write a handover, replace the old handover. Give each verdict with its evidence, what you examined and ruled out, what is still open, and the files and lines that the next step needs.
 
 ## Consent
 

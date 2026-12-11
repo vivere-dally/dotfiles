@@ -1,6 +1,6 @@
 ## The lane
 
-Read the brief, the status, and the report first. After a restart, continue from `next:`. Keep the status and the report current at each step. Run an agent with {{agent_tool}}. {{opsx}}
+Read the brief, the status, and the report first. After a restart, the handover is your own memory: continue from `next:`, and obey "Restarts" of the protocol. Keep the status and the report current at each step. Run an agent with {{agent_tool}}. {{opsx}}
 
 When the harness refuses a command that a step needs (auto mode in Claude Code, the permission gate in Pi), write `needs-decision:` with the command and the refusal, and wait. Do not skip the step.
 

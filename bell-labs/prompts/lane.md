@@ -12,7 +12,7 @@ When the harness refuses a command that a step needs (auto mode in Claude Code, 
    Fix each critical finding that you accept. Record each finding in the report.
 5. **Build.** Do the section "Your build" of your prompt.
 6. **Findings on the way.** Obey "Findings" of the engineering rules: fix each finding in the same PR, after the primary task. If a fix touches files outside your predicted scope, ask Linus first with `needs-decision:`. A finding that must become an issue goes into the report for Linus.
-7. **Local tests.** Run the tests of the changed packages through `bell-labs permit -- <command>`. CI runs the full suite. A run longer than 1800 seconds needs a grant of the user: obey "Tests" of the protocol.
+7. **Local tests.** Run the tests of the changed packages through `bell-labs permit -- <command>`. Run lint and typecheck through it also. CI runs the full suite. A run longer than 1800 seconds needs a grant of the user: obey "Tests" of the protocol.
 8. **Push.** Commit with `git commit -s`, push at milestones only, and open a draft PR: `gh pr create --draft --base <base branch>`, with `Closes #<issue>` in the body. Write `waiting-ci: <run URL>`, and watch it with `gh pr checks <pr> --watch`.
 9. **Review.** When CI is green, run `bell-labs panel`. It names the reviewers from the diff. Give each reviewer the issue URL, the spec paths, the diff range `<base>...<head SHA>`, the head SHA, and the finding format below. Give them no part of your report.
    - `ken-thompson-review` and `michael-stonebraker-review`: run them as agents, each on the model and the effort of the section "Your rung" of your prompt.

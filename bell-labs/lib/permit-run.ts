@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { constants } from "node:os";
 import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
+import { processRam } from "./host-memory.ts";
 import type { PermitStore } from "./permit-store.ts";
 import { add, fmt, maxOf, type Footprint } from "./permits.ts";
 import { run, type Paths } from "./state.ts";
@@ -42,17 +43,17 @@ export const spendGrant = (paths: Paths, lane: string, seconds: number): boolean
 export const TIMEOUT_EXIT = 124;
 
 /**
- * Sums the RSS and the CPU of each process of the run: the process group of the command, and each descendant of a
- * process of that group, also one in a new group, for example under `setsid` or a shell with job control. A shared
- * page counts once per process, which errs on the side of the budget.
+ * Sums the RAM and the CPU of each process of the run: the process group of the command, and each descendant of a
+ * process of that group, also one in a new group, for example under `setsid` or a shell with job control. The RSS
+ * stands in for a process with no footprint. A container runs in the VM of its engine, thus no sample holds its load.
  */
 export const sampleRun = (pgid: number): Footprint | undefined => {
   // A locale with a decimal comma makes ps print "3,2", thus ps runs in the C locale.
   const r = run("ps", ["-axo", "pid=,ppid=,pgid=,rss=,pcpu="], undefined, undefined, { ...process.env, LC_ALL: "C" });
-  const rows: { pid: number; ppid: number; pgid: number; foot: Footprint }[] = [];
+  const rows: { pid: number; ppid: number; pgid: number; rss: number; cpu: number }[] = [];
   for (const line of r.out.split("\n")) {
     const [pid, ppid, group, rss, cpu] = line.trim().split(/\s+/).map(Number);
-    if ([pid, ppid, group, rss, cpu].every(Number.isFinite)) rows.push({ pid, ppid, pgid: group, foot: { ram: rss / 1024, cpu } });
+    if ([pid, ppid, group, rss, cpu].every(Number.isFinite)) rows.push({ pid, ppid, pgid: group, rss: rss / 1024, cpu });
   }
   const children = new Map<number, typeof rows>();
   for (const row of rows) {
@@ -66,7 +67,7 @@ export const sampleRun = (pgid: number): Footprint | undefined => {
   for (let row = queue.pop(); row; row = queue.pop()) {
     if (seen.has(row.pid)) continue;
     seen.add(row.pid);
-    foot = add(foot ?? { ram: 0, cpu: 0 }, row.foot);
+    foot = add(foot ?? { ram: 0, cpu: 0 }, { ram: processRam(row.pid) ?? row.rss, cpu: row.cpu });
     queue.push(...(children.get(row.pid) ?? []));
   }
   return foot && { ram: Math.round(foot.ram), cpu: Math.round(foot.cpu) };
@@ -138,7 +139,13 @@ const runHeld = async (argv: string[], permit: PermitRun, id: number, token: str
     permit.store.attach(id, pgid);
     const sample = () => {
       const foot = opts.ps(pgid);
-      if (foot) peak = peak ? maxOf(peak, foot) : foot;
+      if (!foot) return;
+      peak = peak ? maxOf(peak, foot) : foot;
+      try {
+        permit.store.measure(id, foot.ram);
+      } catch {
+        // A busy ledger must not end the wrapper of a command that runs. The next sample writes again.
+      }
     };
     firstSample = setTimeout(sample, opts.firstSampleMs);
     sampler = setInterval(sample, opts.sampleMs);

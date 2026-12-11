@@ -1,18 +1,20 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_PERMIT_RUN_OPTS, PERMIT_TIMEOUT_S, runWithPermit, sampleRun } from "../lib/permit-run.ts";
-import { PermitStore } from "../lib/permit-store.ts";
-import { type Footprint, statusMarkdown } from "../lib/permits.ts";
+import { DEFAULT_PERMIT_STORE_OPTS, PermitStore } from "../lib/permit-store.ts";
+import { type Footprint, RAM_RESERVE_MIB, statusMarkdown } from "../lib/permits.ts";
 import { init, pathsFor, run, writeJson, type Paths } from "../lib/state.ts";
 
 const CLI = join(import.meta.dir, "..", "bin", "bell-labs.ts");
 
 let paths: Paths;
 let store: PermitStore;
+/** A `sysctl` with 100,000 free pages of 1 MiB. Without it, the RAM of the real machine decides if a CLI run waits. */
+let env: NodeJS.ProcessEnv;
 const opened: PermitStore[] = [];
 
 beforeEach(() => {
@@ -21,6 +23,10 @@ beforeEach(() => {
   init(paths);
   writeJson(join(paths.machine, "permits.json"), { budget: { ram: 1000, cpu: 1000 } });
   store = open();
+  const bin = join(paths.home, "fake-machine");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "sysctl"), "#!/bin/sh\nprintf '1048576\\n100000\\n0\\n0\\n'\n", { mode: 0o755 });
+  env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
 });
 
 afterEach(() => {
@@ -28,7 +34,7 @@ afterEach(() => {
 });
 
 const open = (): PermitStore => {
-  const s = PermitStore.open(paths.machine);
+  const s = PermitStore.open(paths.machine, { ...DEFAULT_PERMIT_STORE_OPTS, availableRam: () => 1_000_000 });
   opened.push(s);
   return s;
 };
@@ -77,7 +83,7 @@ describe("a command under a permit", () => {
     expect([code, peaks]).toEqual([0, [{ ram: 7, cpu: 2 }]]);
   });
 
-  test("sampleRun sums the RSS and the CPU of each process of a group, from the real ps, also under a locale with a decimal comma", async () => {
+  test("sampleRun sums the RAM and the CPU of each process of a group, from the real ps, also under a locale with a decimal comma", async () => {
     const pgid = Number(run("ps", ["-o", "pgid=", "-p", String(process.pid)]).out);
     process.env.LC_ALL = "de_DE.UTF-8";
     try {
@@ -90,10 +96,43 @@ describe("a command under a permit", () => {
     }
     expect(sampleRun(-1)).toBeUndefined();
     let peak: Footprint | undefined;
-    const code = await runWithPermit([process.execPath, "-e", "const b = Buffer.alloc(96 << 20); b.fill(1); await Bun.sleep(700)"], { store, who: "api:bun -e", foot: { ram: 400, cpu: 100 }, onPeak: (foot) => (peak = foot) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 150, firstSampleMs: 150 });
+    // The script reads the buffer at its end, else Bun frees the buffer before the first sample.
+    const code = await runWithPermit([process.execPath, "-e", "const b = Buffer.alloc(96 << 20); b.fill(1); await Bun.sleep(700); process.exitCode = b[0] - 1"], { store, who: "api:bun -e", foot: { ram: 400, cpu: 100 }, onPeak: (foot) => (peak = foot) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 150, firstSampleMs: 150 });
     expect(code).toBe(0);
     expect(peak?.ram).toBeGreaterThanOrEqual(48);
     expect(peak?.cpu).toBeGreaterThanOrEqual(0);
+  });
+
+  test("each sample goes into the ledger, so the share that the command uses is not counted again as a promise", async () => {
+    const tight = PermitStore.open(paths.machine, { ...DEFAULT_PERMIT_STORE_OPTS, availableRam: () => RAM_RESERVE_MIB + 500 });
+    opened.push(tight);
+    const running = runWithPermit(["sh", "-c", "sleep 0.5"], { store: tight, who: "api:sh", foot: { ram: 400, cpu: 1 }, onPeak: () => {} }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 20, firstSampleMs: 20, ps: () => ({ ram: 350, cpu: 1 }) });
+    await until(() => tight.status().room === 450, "the sample in the ledger");
+    expect(await running).toBe(0);
+  });
+
+  test.skipIf(process.platform !== "darwin")("sampleRun leaves out the pages of a file, which macOS takes back at no cost, though the RSS counts them", () => {
+    const file = join(paths.home, "mapped");
+    writeFileSync(file, Buffer.alloc(256 << 20, 1));
+    const script = "const m = Bun.mmap(process.argv[1]); let n = 0; for (let i = 0; i < m.length; i += 4096) n += m[i]; console.log(n); await Bun.sleep(20_000)";
+    const child = spawn(process.execPath, ["-e", script, file], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    return new Promise<void>((ok, fail) => {
+      child.once("error", fail);
+      child.once("exit", (code) => fail(new Error(`the child ended with ${code} before it read the file`)));
+      child.stdout.once("data", () => {
+        try {
+          const pid = child.pid ?? -1;
+          expect(Number(run("ps", ["-o", "rss=", "-p", String(pid)]).out) / 1024).toBeGreaterThan(256);
+          expect(sampleRun(pid)?.ram).toBeLessThan(200);
+          ok();
+        } catch (error) {
+          fail(error);
+        } finally {
+          child.kill("SIGKILL");
+          rmSync(file, { force: true });
+        }
+      });
+    });
   });
 
   test("an error before the run ends it before the command starts, and leaves no row in the ledger", async () => {
@@ -152,14 +191,14 @@ describe("a command under a permit", () => {
   });
 
   test("permit takes --timeout in seconds, and a run with no --timeout has 30 minutes", () => {
-    const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--timeout", "1", "--", "sleep", "30"], { encoding: "utf8", cwd: paths.home });
+    const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--timeout", "1", "--", "sleep", "30"], { encoding: "utf8", cwd: paths.home, env });
     expect([ran.status, ran.stderr]).toEqual([124, "bell-labs permit: the command ran for 1 s, its time limit, thus it gets SIGTERM, and SIGKILL after 10 s.\n"]);
     expect(PERMIT_TIMEOUT_S).toBe(1800);
   });
 
   test("the sampler counts a descendant of the command that runs in a new process group", async () => {
     let peak: Footprint | undefined;
-    const alloc = "const b = Buffer.alloc(256 << 20); b.fill(1); await Bun.sleep(700)";
+    const alloc = "const b = Buffer.alloc(256 << 20); b.fill(1); await Bun.sleep(700); process.exitCode = b[0] - 1";
     const code = await runWithPermit([process.execPath, writeApart(), process.execPath, "-e", alloc], { store, who: "api:bun", foot: { ram: 400, cpu: 100 }, onPeak: (foot) => (peak = foot) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 150, firstSampleMs: 150 });
     expect(code).toBe(0);
     expect(peak?.ram).toBeGreaterThanOrEqual(200);
@@ -198,15 +237,22 @@ describe("a command under a permit", () => {
 });
 
 describe("the CLI", () => {
-  const cli = (...args: string[]) => spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, ...args], { encoding: "utf8", cwd: paths.home });
-  const cliApart = (...args: string[]) => Bun.spawn([process.execPath, CLI, "--home", paths.home, "--machine", paths.machine, ...args], { cwd: paths.home, stdout: "pipe", stderr: "pipe" });
+  const cli = (...args: string[]) => spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, ...args], { encoding: "utf8", cwd: paths.home, env });
+  const cliApart = (...args: string[]) => Bun.spawn([process.execPath, CLI, "--home", paths.home, "--machine", paths.machine, ...args], { cwd: paths.home, stdout: "pipe", stderr: "pipe", env });
+
+  test("--key names the history of a command whose words name no command, such as the script of a commit hook", () => {
+    const ran = cli("permit", "--repo", "api", "--key", "pre-commit", "--", "sh", "-e", "-c", "sleep 0.2");
+    expect([ran.status, ran.stderr]).toEqual([0, ""]);
+    expect(store.predict("api:pre-commit", { ram: -1, cpu: -1 }).ram).toBeGreaterThanOrEqual(0);
+    expect(store.predict("api:sh", { ram: -1, cpu: -1 })).toEqual({ ram: -1, cpu: -1 });
+  });
 
   test("permit records the peak of the command under the key of the repo in permits.db, status shows it, and no server starts", () => {
     const ran = cli("permit", "--repo", "api", "--", "sh", "-c", "sleep 0.15; echo out; echo err >&2; exit 0");
     expect([ran.status, ran.stdout, ran.stderr]).toEqual([0, "out\n", "err\n"]);
     expect(store.predict("api:sh", { ram: -1, cpu: -1 }).ram).toBeGreaterThanOrEqual(0);
     const status = cli("permit", "status");
-    expect([status.status, status.stdout.split("\n")[0]]).toEqual([0, "Budget: 1000 MiB, 1000% of a core. Held: 0 MiB, 0% of a core. Free: 1000 MiB, 1000% of a core."]);
+    expect([status.status, status.stdout.split("\n")[0]]).toEqual([0, expect.stringMatching(/^Budget: 1000 MiB, 1000% of a core\. Held: 0 MiB, 0% of a core\. Free: 1000 MiB, 1000% of a core\. The machine has RAM for \d+ MiB more\.$/)]);
     expect(existsSync(join(paths.machine, "permits.sock"))).toBe(false);
   });
 
@@ -266,7 +312,7 @@ describe("the CLI", () => {
     const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "permit", "--", "status", "--machine", other, "--repo", "owner/name", "--harness", "nope"], {
       encoding: "utf8",
       cwd: paths.home,
-      env: { ...process.env, HOME: user, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...env, HOME: user, PATH: `${bin}:${env.PATH}` },
     });
     expect([ran.status, ran.stdout, ran.stderr]).toEqual([0, `ran --machine ${other} --repo owner/name --harness nope\n`, ""]);
     expect(existsSync(other)).toBe(false);
@@ -293,7 +339,7 @@ describe("the CLI", () => {
       const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--repo", "api", "--", "sh", "-c", "sleep 0.2"], {
         encoding: "utf8",
         cwd: paths.home,
-        env: { ...process.env, BELL_LABS_PERMIT: variable },
+        env: { ...env, BELL_LABS_PERMIT: variable },
       });
       expect({ variable, status: ran.status, stderr: ran.stderr }).toEqual({ variable, status: 0, stderr: "" });
     }
@@ -325,7 +371,7 @@ describe("the CLI", () => {
       spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, ...args], {
         encoding: "utf8",
         cwd: paths.home,
-        env: { ...process.env, BELL_LABS_ROLE: role, BELL_LABS_ID: role ? "api-264" : undefined },
+        env: { ...env, BELL_LABS_ROLE: role, BELL_LABS_ID: role ? "api-264" : undefined },
       });
     const longRun = (role: string | undefined, seconds: string) => {
       const r = as(role, "permit", "--repo", "api", "--timeout", seconds, "--", "sh", "-c", "echo ran");
@@ -381,7 +427,7 @@ describe("the CLI", () => {
     expect([server.status, server.stderr]).toEqual([1, expect.stringContaining("permit status")]);
     expect(server.stderr).not.toContain("permit-server");
     const empty = join(paths.home, "empty-machine");
-    const status = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", empty, "permit", "status"], { encoding: "utf8", cwd: paths.home });
+    const status = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", empty, "permit", "status"], { encoding: "utf8", cwd: paths.home, env });
     expect([status.status, status.stdout.startsWith("Budget: ")]).toEqual([0, true]);
     expect(existsSync(join(empty, "permits.db"))).toBe(true);
   });

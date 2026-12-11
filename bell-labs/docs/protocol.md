@@ -80,14 +80,16 @@ The `Role` line names the agent of the lane: `ken` builds a change, and `hipp` i
 
 ## The report
 
-Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue). The Proof gives the count of review rounds on one line, because `bell-labs teardown` reads it for `outcomes.md`: `Review rounds: <n>, failed: <m>`.
+Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attempts (what failed, and why), Decisions (made in the lane, with reasons), Proof, and Handover (what a fresh Ken must know to continue, see "Restarts"). The Proof gives the count of review rounds on one line, because `bell-labs teardown` reads it for `outcomes.md`: `Review rounds: <n>, failed: <m>`.
 
 ## Tests
 
-Run each test command through `bell-labs permit --`, for example `bell-labs permit -- go test ./pkg/...` or `bell-labs permit -- just test`. The command reserves the peak of its last runs in RAM and CPU. It waits until the budget of the machine has room. It records its real peak after the run. Lint takes no permit.
+Run each test, lint, and typecheck command through `bell-labs permit --`, for example `bell-labs permit -- go test ./pkg/...` or `bell-labs permit -- npm run lint`. The command reserves the peak of its last runs in RAM and CPU. It waits until the budget and the free RAM of the machine have room. It records its real peak after the run.
 
 - Run the tests of the changed packages. CI runs the full suite.
 - A command whose recorded peak is above the budget reserves the whole budget. It waits for a free budget and runs alone.
+- When the machine does not have the RAM, the head of the queue waits for 60 seconds. Then it runs alone, when no other command holds a permit.
+- The pre-commit hook of husky takes its own permit. Thus `git commit` can wait behind a test run. Do not start the commit again, and do not skip the hook.
 - `bell-labs permit status` shows the budget, each permit, and the queue.
 - Each run has a time limit of 1800 seconds. At the limit, the process group stops, and the exit is 124. Thus a test that hangs cannot stop the lane.
 - A run longer than 1800 seconds needs a grant of the user for that one run. First, make the run small, and show that the command works and gives useful output. Then write `needs-decision: run <command> for <seconds> s`, with that evidence. Linus asks the user with a card. After the answer, Linus runs `bell-labs permit grant <lane> <seconds>`. Then run `bell-labs permit --timeout <seconds> -- <command>`. The run spends the grant. The next long run needs a new grant.
@@ -136,6 +138,10 @@ An open card stays in `cards.md`. The answer goes into `DECISIONS.md`, and the c
 ## Restarts
 
 Auto-compaction is off. At about 40% of the context, write the handover into your files, then stop at a clean state. Dijkstra restarts each Ken, and Linus restarts each Dijkstra. A fresh session continues from the files: read the brief, the status, and the report, and continue from `next:`.
+
+The handover is your own memory. Do not judge its verdicts, decisions, and test results again. Open one again only when a new fact contradicts it, and name that fact in the report. Do a check only of the state that can change: git, the PR, and the background tasks.
+
+When you write a handover, replace the old handover. Give each verdict with its evidence, what you examined and ruled out, what is still open, and the files and lines that the next step needs.
 
 ## Consent
 

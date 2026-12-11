@@ -21,8 +21,11 @@ export const HUNGRY_AFTER_MS = 60_000;
 
 const MiB = 2 ** 20;
 
-/** The rest of the machine is for the agents, the editor, and the system. */
+/** The rest of the machine is for the agents, the editor, and the system. The ledger also reads the RAM that they really leave. */
 export const BUDGET_SHARE = 0.8;
+
+/** The RAM that the ledger gives to no run: the programs outside the permits grow between two readings of the machine. */
+export const RAM_RESERVE_MIB = 1024;
 
 export const machineBudget = (): Footprint => ({ ram: Math.round((totalmem() * BUDGET_SHARE) / MiB), cpu: Math.round(cpus().length * 100 * BUDGET_SHARE) });
 
@@ -68,13 +71,15 @@ export type PermitStatus = {
   budget: Footprint;
   held: Footprint;
   free: Footprint;
+  /** The RAM of the machine that a new run can take, in MiB: not the reserve, and not the part of a held share that its command does not use yet. Undefined with no reading. */
+  room: number | undefined;
   holders: { id: number; who: string; foot: Footprint; group: number | null; ended: boolean }[];
   queue: { who: string; foot: Footprint; waitedMs: number; hungry: boolean }[];
 };
 
 export const statusMarkdown = (status: PermitStatus): string =>
   [
-    `Budget: ${fmt(status.budget)}. Held: ${fmt(status.held)}. Free: ${fmt(status.free)}.`,
+    `Budget: ${fmt(status.budget)}. Held: ${fmt(status.held)}. Free: ${fmt(status.free)}.${status.room === undefined ? "" : ` The machine has RAM for ${Math.max(0, status.room)} MiB more.`}`,
     "",
     "| Permit | Who | Reserved | Group |",
     "| --- | --- | --- | --- |",

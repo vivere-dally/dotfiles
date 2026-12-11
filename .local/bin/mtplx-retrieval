@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Runs the MTPLX server with only the embedding and reranker models of the MTPLX app settings, and no chat model.
+set -euo pipefail
+
+readonly MTPLX=${MTPLX_BIN:-$HOME/.mtplx/bin/mtplx}
+readonly SETTINGS=${MTPLX_SETTINGS:-$HOME/Library/Application Support/MTPLX/settings.json}
+readonly LOG=${MTPLX_RETRIEVAL_LOG:-$HOME/.mtplx/logs/serve-retrieval-only.log}
+# `mtplx serve` loads the models, so the first answer of /health can take this long.
+readonly START_TIMEOUT_S=120
+
+usage() {
+    echo "usage: mtplx-retrieval [start|stop|status|log]" >&2
+    echo "  start   serve the embedding and reranker models of the MTPLX app settings, with no chat model (default)" >&2
+    echo "  stop    stop that server" >&2
+    echo "  status  show /health of that server" >&2
+    echo "  log     follow its log" >&2
+    exit 2
+}
+
+fail() {
+    echo "mtplx-retrieval: $*" >&2
+    exit 1
+}
+
+setting() { jq -r "$1" "$SETTINGS"; }
+
+[[ -f $SETTINGS ]] || fail "$SETTINGS does not exist. Open the MTPLX app one time to make it."
+command -v jq >/dev/null || fail "jq is required"
+host=$(setting '.host // "127.0.0.1"')
+port=$(setting '.port // 8000')
+readonly url="http://$host:$port"
+
+health() { curl -s -m 2 "$url/health"; }
+# `mtplx serve` replaces itself with another process, thus the port and /health identify the server, not a command line.
+serves_retrieval_only() { [[ $(health | jq -r '.generation_mode // empty' 2>/dev/null) == retrieval_only ]]; }
+
+start() {
+    if serves_retrieval_only; then
+        echo "mtplx-retrieval already runs at $url"
+        return
+    fi
+    if health >/dev/null; then
+        fail "port $port already serves a chat model. Quit the MTPLX app first."
+    fi
+    local args=()
+    local model
+    while IFS= read -r model; do args+=(--embedding-model "$model"); done < <(setting '.embedding_models[]?')
+    while IFS= read -r model; do args+=(--reranker-model "$model"); done < <(setting '.reranker_models[]?')
+    ((${#args[@]})) || fail "$SETTINGS has no embedding_models and no reranker_models"
+
+    mkdir -p "$(dirname "$LOG")"
+    nohup "$MTPLX" serve --host "$host" --port "$port" --no-chat-model "${args[@]}" \
+        --retrieval-max-resident "$(setting '.retrieval_max_resident // 2')" \
+        --retrieval-idle-timeout "$(setting '.retrieval_idle_timeout // 0')" \
+        --yes >"$LOG" 2>&1 </dev/null &
+    local pid=$!
+    disown
+
+    local waited
+    for ((waited = 0; waited < START_TIMEOUT_S; waited++)); do
+        if serves_retrieval_only; then
+            echo "mtplx-retrieval: retrieval only at $url (log: $LOG)"
+            return
+        fi
+        kill -0 "$pid" 2>/dev/null || { tail -20 "$LOG" >&2; fail "the server stopped before it answered"; }
+        sleep 1
+    done
+    fail "no answer at $url/health after $START_TIMEOUT_S s. The server still runs; see $LOG"
+}
+
+stop() {
+    serves_retrieval_only || { echo "mtplx-retrieval does not run"; return; }
+    local pid
+    pid=$(lsof -nP -t -iTCP:"$port" -sTCP:LISTEN | head -1)
+    # The server stops its model processes on Ctrl-C, thus SIGINT first.
+    kill -INT "$pid"
+    local waited
+    for ((waited = 0; waited < 30; waited++)); do
+        kill -0 "$pid" 2>/dev/null || { echo "mtplx-retrieval stopped"; return; }
+        sleep 1
+    done
+    kill -TERM "$pid" 2>/dev/null || true
+    echo "mtplx-retrieval stopped with SIGTERM after 30 s"
+}
+
+status() {
+    serves_retrieval_only || { echo "mtplx-retrieval does not run"; exit 1; }
+    health | jq '{generation_mode, chat_enabled, models: [.retrieval.models[]? | {id, role, loaded}]}'
+}
+
+case ${1:-start} in
+    start) start ;;
+    stop) stop ;;
+    status) status ;;
+    log) exec tail -f "$LOG" ;;
+    *) usage ;;
+esac

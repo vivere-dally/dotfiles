@@ -6,10 +6,22 @@ import { join } from "node:path";
 
 const INIT = join(import.meta.dir, "..", "..", ".config", "husky", "init.sh");
 
-/** The part of `.husky/_/h` of husky 9 that sources the init file and runs the hook. */
+/** The part of `.husky/_/h` of husky 9.1 that sources the init file and runs the hook. */
 const HUSKY = `#!/usr/bin/env sh
 n=$(basename "$0")
 s=$(dirname "$(dirname "$0")")/$n
+[ ! -f "$s" ] && exit 0
+. "${INIT}"
+[ "\${HUSKY-}" = "0" ] && exit 0
+export PATH="node_modules/.bin:$PATH"
+sh -e "$s" "$@"
+exit $?
+`;
+
+/** The same part of husky 9.0, which names the hook `h`, not `n`. */
+const HUSKY_9_0 = `#!/usr/bin/env sh
+h="\${0##*/}"
+s="\${0%/*/*}/$h"
 [ ! -f "$s" ] && exit 0
 . "${INIT}"
 [ "\${HUSKY-}" = "0" ] && exit 0
@@ -43,6 +55,11 @@ const commit = (hook: string, env: Record<string, string>) => {
 
 describe("the commit hook of a lane", () => {
   test("the pre-commit hook runs under a permit with its own key, and its exit is the exit of the hook", () => {
+    expect(commit("pre-commit", { BELL_LABS_ROLE: "ken" })).toEqual([3, "permit --key pre-commit \nlint-staged ran\n", ""]);
+  });
+
+  test("the pre-commit hook of husky 9.0 runs under a permit also", () => {
+    writeFileSync(join(repo, ".husky", "_", "pre-commit"), HUSKY_9_0, { mode: 0o755 });
     expect(commit("pre-commit", { BELL_LABS_ROLE: "ken" })).toEqual([3, "permit --key pre-commit \nlint-staged ran\n", ""]);
   });
 

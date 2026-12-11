@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_PERMIT_RUN_OPTS, PERMIT_TIMEOUT_S, runWithPermit, sampleRun } from "../lib/permit-run.ts";
@@ -13,6 +13,8 @@ const CLI = join(import.meta.dir, "..", "bin", "bell-labs.ts");
 
 let paths: Paths;
 let store: PermitStore;
+/** A `sysctl` with 100,000 free pages of 1 MiB. Without it, the RAM of the real machine decides if a CLI run waits. */
+let env: NodeJS.ProcessEnv;
 const opened: PermitStore[] = [];
 
 beforeEach(() => {
@@ -21,6 +23,10 @@ beforeEach(() => {
   init(paths);
   writeJson(join(paths.machine, "permits.json"), { budget: { ram: 1000, cpu: 1000 } });
   store = open();
+  const bin = join(paths.home, "fake-machine");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "sysctl"), "#!/bin/sh\nprintf '1048576\\n100000\\n0\\n0\\n'\n", { mode: 0o755 });
+  env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
 });
 
 afterEach(() => {
@@ -112,6 +118,7 @@ describe("a command under a permit", () => {
     const child = spawn(process.execPath, ["-e", script, file], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
     return new Promise<void>((ok, fail) => {
       child.once("error", fail);
+      child.once("exit", (code) => fail(new Error(`the child ended with ${code} before it read the file`)));
       child.stdout.once("data", () => {
         try {
           const pid = child.pid ?? -1;
@@ -122,6 +129,7 @@ describe("a command under a permit", () => {
           fail(error);
         } finally {
           child.kill("SIGKILL");
+          rmSync(file, { force: true });
         }
       });
     });
@@ -183,7 +191,7 @@ describe("a command under a permit", () => {
   });
 
   test("permit takes --timeout in seconds, and a run with no --timeout has 30 minutes", () => {
-    const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--timeout", "1", "--", "sleep", "30"], { encoding: "utf8", cwd: paths.home });
+    const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--timeout", "1", "--", "sleep", "30"], { encoding: "utf8", cwd: paths.home, env });
     expect([ran.status, ran.stderr]).toEqual([124, "bell-labs permit: the command ran for 1 s, its time limit, thus it gets SIGTERM, and SIGKILL after 10 s.\n"]);
     expect(PERMIT_TIMEOUT_S).toBe(1800);
   });
@@ -229,14 +237,6 @@ describe("a command under a permit", () => {
 });
 
 describe("the CLI", () => {
-  /** A `sysctl` with 100,000 free pages of 1 MiB. Without it, the RAM of the real machine decides if a run waits. */
-  let env: NodeJS.ProcessEnv;
-  beforeEach(() => {
-    const bin = join(paths.home, "fake-machine");
-    mkdirSync(bin);
-    writeFileSync(join(bin, "sysctl"), "#!/bin/sh\nprintf '1048576\\n100000\\n0\\n0\\n'\n", { mode: 0o755 });
-    env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
-  });
   const cli = (...args: string[]) => spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, ...args], { encoding: "utf8", cwd: paths.home, env });
   const cliApart = (...args: string[]) => Bun.spawn([process.execPath, CLI, "--home", paths.home, "--machine", paths.machine, ...args], { cwd: paths.home, stdout: "pipe", stderr: "pipe", env });
 
@@ -371,7 +371,7 @@ describe("the CLI", () => {
       spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, ...args], {
         encoding: "utf8",
         cwd: paths.home,
-        env: { ...process.env, BELL_LABS_ROLE: role, BELL_LABS_ID: role ? "api-264" : undefined },
+        env: { ...env, BELL_LABS_ROLE: role, BELL_LABS_ID: role ? "api-264" : undefined },
       });
     const longRun = (role: string | undefined, seconds: string) => {
       const r = as(role, "permit", "--repo", "api", "--timeout", seconds, "--", "sh", "-c", "echo ran");

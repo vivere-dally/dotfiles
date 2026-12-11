@@ -2,7 +2,8 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetFor, type Footprint, HUNGRY_AFTER_MS, type PermitStatus } from "./permits.ts";
+import { availableRam } from "./host-memory.ts";
+import { budgetFor, type Footprint, HUNGRY_AFTER_MS, type PermitStatus, RAM_RESERVE_MIB } from "./permits.ts";
 import { run } from "./state.ts";
 
 /** `leftover`: the command ended, and processes that it left in its group hold the load that they use. */
@@ -18,6 +19,8 @@ export type PermitStoreOpts = {
   aliveGroup: (pgid: number) => boolean;
   /** The start of each process of the machine, in seconds since the epoch. Undefined when `ps` fails. */
   starts: () => Map<number, number> | undefined;
+  /** The RAM that the machine can give to a new program, in MiB. Undefined when the machine gives no reading. */
+  availableRam: () => number | undefined;
 };
 
 /** Signal 0 sends nothing. ESRCH says that the process is gone. Each other error, for example EPERM under a sandbox, says that it exists. */
@@ -54,6 +57,7 @@ export const DEFAULT_PERMIT_STORE_OPTS: PermitStoreOpts = {
   alive: (pid) => exists(pid),
   aliveGroup: (pgid) => exists(-pgid),
   starts: processStarts,
+  availableRam,
 };
 
 /** The start check runs one `ps` of the machine, thus it runs at most once in this time for all the runs of the machine. */
@@ -78,6 +82,8 @@ export const REMEMBERED_KEYS = 1_000;
 
 const PS_FAILED = "bell-labs permit: ps failed, thus the ledger checks each permit by its pid only. A pid that the system gives again keeps its permit.";
 
+const RAM_UNKNOWN = "bell-labs permit: the machine gave no reading of its RAM, thus only the budget limits a run.";
+
 const SCHEMA = `
 CREATE TABLE permits (
   -- AUTOINCREMENT never gives an id again, thus a wrapper whose row is gone cannot release the row of another run. The id is the order of arrival.
@@ -85,6 +91,8 @@ CREATE TABLE permits (
   who        TEXT    NOT NULL,
   ram        INTEGER NOT NULL CHECK (ram >= 0),
   cpu        INTEGER NOT NULL CHECK (cpu >= 0),
+  -- The RAM of the command at its last sample. The reading of the machine already holds it.
+  used_ram   INTEGER NOT NULL DEFAULT 0 CHECK (used_ram >= 0),
   state      TEXT    NOT NULL CHECK (state IN ('waiting', 'held', 'leftover')),
   pid        INTEGER NOT NULL,
   pid_start  INTEGER NOT NULL,
@@ -110,6 +118,9 @@ CREATE TABLE meta (
 ) STRICT;
 `;
 
+/** The part of the held shares that the commands do not use yet, over the rows that do not wait. The reading of the machine does not hold it. */
+const PROMISED_RAM = "COALESCE(SUM(MAX(ram - used_ram, 0)), 0)";
+
 /**
  * Admits one run: the first in the order of arrival whose share fits in the free budget. A run that fits goes
  * past a head that does not fit, so that small runs do not wait behind a large one for no reason. Once the head
@@ -117,17 +128,23 @@ CREATE TABLE meta (
  * cannot starve it. A share is at most the budget: a command whose recorded peak is above the budget waits for
  * a free budget and runs alone, where a refusal would never end, because the key of the command does not change
  * with its parallelism. Each grant changes the free share of the next, thus the statement admits one row.
+ *
+ * The budget knows only the permits. A VM, an editor, and an agent also take RAM, thus a share must also fit in the
+ * room that the machine has now. That room can stay too small for ever, and a lane must not stop for ever. Thus a
+ * very hungry head runs when no other command holds a permit, with the RAM that there is.
  */
 const GRANT = `
 UPDATE permits SET state = 'held', granted_ms = $now, ram = MIN(ram, $ram), cpu = MIN(cpu, $cpu)
 WHERE id = (
   SELECT w.id
   FROM permits AS w,
-    (SELECT $ram - COALESCE(SUM(ram), 0) AS ram, $cpu - COALESCE(SUM(cpu), 0) AS cpu FROM permits WHERE state <> 'waiting') AS free,
+    (SELECT MIN($ram - COALESCE(SUM(ram), 0), $available - ${PROMISED_RAM}) AS ram, $cpu - COALESCE(SUM(cpu), 0) AS cpu FROM permits WHERE state <> 'waiting') AS free,
     (SELECT id, arrived_ms FROM permits WHERE state = 'waiting' ORDER BY id LIMIT 1) AS head
   WHERE w.state = 'waiting'
-    AND MIN(w.ram, $ram) <= free.ram AND MIN(w.cpu, $cpu) <= free.cpu
-    AND (w.id = head.id OR $now - head.arrived_ms < $hungry)
+    AND (
+      (MIN(w.ram, $ram) <= free.ram AND MIN(w.cpu, $cpu) <= free.cpu AND (w.id = head.id OR $now - head.arrived_ms < $hungry))
+      OR (w.id = head.id AND $now - head.arrived_ms >= $hungry AND NOT EXISTS (SELECT 1 FROM permits WHERE state = 'held'))
+    )
   ORDER BY w.id
   LIMIT 1
 )
@@ -181,6 +198,7 @@ export class PermitStore {
   readonly #db: Database;
   readonly #machine: string;
   readonly #opts: PermitStoreOpts;
+  #warnedRam = false;
 
   private constructor(db: Database, machine: string, opts: PermitStoreOpts) {
     this.#db = db;
@@ -200,6 +218,7 @@ export class PermitStore {
   /** Puts the run in the queue and admits what fits. The share of the answer is the reservation: at most the budget. */
   take(who: string, foot: Footprint): { id: number; token: string; state: PermitState; foot: Footprint } {
     const token = randomUUID();
+    const available = this.#available();
     return this.#db
       .transaction(() => {
         const now = this.#opts.now();
@@ -208,7 +227,7 @@ export class PermitStore {
           .query("INSERT INTO permits (who, ram, cpu, state, pid, pid_start, token, arrived_ms) VALUES ($who, $ram, $cpu, 'waiting', $pid, $start, $token, $now)")
           .run({ who, ram: foot.ram, cpu: foot.cpu, pid: this.#opts.pid, start: this.#opts.pidStart, token, now });
         const id = Number(lastInsertRowid);
-        this.#settle(now, budget);
+        this.#settle(now, budget, available);
         return { ...this.#permit(id, budget), token };
       })
       .immediate();
@@ -216,11 +235,12 @@ export class PermitStore {
 
   /** A run that waits polls this. A permit that is not in the ledger is an error: the ledger took it back from a run that it judged dead. */
   state(id: number): PermitState {
+    const available = this.#available();
     return this.#db
       .transaction(() => {
         const now = this.#opts.now();
         const budget = budgetFor(this.#machine);
-        this.#settle(now, budget);
+        this.#settle(now, budget, available);
         return this.#permit(id, budget).state;
       })
       .immediate();
@@ -235,17 +255,23 @@ export class PermitStore {
     this.#db.query("UPDATE permits SET pgid = $pgid, pgid_start = $start WHERE id = $id").run({ id, pgid, start: Math.floor(this.#opts.now() / 1000) });
   }
 
+  /** Records the RAM that the command of the permit uses now, so that the ledger does not count it as a promise and as used RAM. */
+  measure(id: number, ram: number): void {
+    this.#db.query("UPDATE permits SET used_ram = $ram WHERE id = $id").run({ id, ram });
+  }
+
   /**
    * The release admits the runs that fit, in the same transaction: a waiting run sees its grant at its next poll. A
    * command can end and leave processes in its group. Then `leftover` is their measured load: the row keeps only that
    * load, and it goes with the group.
    */
   release(id: number, leftover?: Footprint): void {
+    const available = this.#available();
     this.#db
       .transaction(() => {
-        if (leftover) this.#db.query("UPDATE permits SET state = 'leftover', ram = $ram, cpu = $cpu WHERE id = $id").run({ id, ram: leftover.ram, cpu: leftover.cpu });
+        if (leftover) this.#db.query("UPDATE permits SET state = 'leftover', ram = $ram, used_ram = $ram, cpu = $cpu WHERE id = $id").run({ id, ram: leftover.ram, cpu: leftover.cpu });
         else this.#db.query("DELETE FROM permits WHERE id = $id").run({ id });
-        this.#settle(this.#opts.now(), budgetFor(this.#machine));
+        this.#settle(this.#opts.now(), budgetFor(this.#machine), available);
       })
       .immediate();
   }
@@ -258,14 +284,15 @@ export class PermitStore {
 
   /** Takes back the permits of dead runs first, thus the status shows only live runs. */
   status(): PermitStatus {
+    const available = this.#available();
     return this.#db
       .transaction((): PermitStatus => {
         const now = this.#opts.now();
         const budget = budgetFor(this.#machine);
-        this.#settle(now, budget);
+        this.#settle(now, budget, available);
         const sums = this.#db
-          .query<{ held_ram: number; held_cpu: number; free_ram: number; free_cpu: number }, { ram: number; cpu: number }>(
-            "SELECT COALESCE(SUM(ram), 0) AS held_ram, COALESCE(SUM(cpu), 0) AS held_cpu, $ram - COALESCE(SUM(ram), 0) AS free_ram, $cpu - COALESCE(SUM(cpu), 0) AS free_cpu FROM permits WHERE state <> 'waiting'",
+          .query<{ held_ram: number; held_cpu: number; free_ram: number; free_cpu: number; promised_ram: number }, { ram: number; cpu: number }>(
+            `SELECT COALESCE(SUM(ram), 0) AS held_ram, COALESCE(SUM(cpu), 0) AS held_cpu, $ram - COALESCE(SUM(ram), 0) AS free_ram, $cpu - COALESCE(SUM(cpu), 0) AS free_cpu, ${PROMISED_RAM} AS promised_ram FROM permits WHERE state <> 'waiting'`,
           )
           .get({ ram: budget.ram, cpu: budget.cpu });
         const holders = this.#db
@@ -282,6 +309,7 @@ export class PermitStore {
           budget,
           held: { ram: sums?.held_ram ?? 0, cpu: sums?.held_cpu ?? 0 },
           free: { ram: sums?.free_ram ?? budget.ram, cpu: sums?.free_cpu ?? budget.cpu },
+          room: available === undefined ? undefined : available - (sums?.promised_ram ?? 0),
           holders: holders.map((h) => ({ id: h.id, who: h.who, foot: { ram: h.ram, cpu: h.cpu }, group: h.pgid, ended: h.state === "leftover" })),
           queue: queue.map((q) => ({ who: q.who, foot: { ram: q.ram, cpu: q.cpu }, waitedMs: q.waited_ms, hungry: q.hungry === 1 })),
         };
@@ -317,16 +345,26 @@ export class PermitStore {
   }
 
   /** Takes back the permits of dead runs, then admits the queue. When runs still wait, the start check finds the pids that the system gave again. */
-  #settle(now: number, budget: Footprint): void {
+  #settle(now: number, budget: Footprint, available: number | undefined): void {
     this.#remove(this.#dead());
-    this.#drain(now, budget);
+    this.#drain(now, budget, available);
     if (!this.#waiting() || !this.#startCheckDue(now)) return;
     const starts = this.#opts.starts();
     if (!starts) {
       console.error(PS_FAILED);
       return;
     }
-    if (this.#remove(this.#dead(starts)) > 0) this.#drain(now, budget);
+    if (this.#remove(this.#dead(starts)) > 0) this.#drain(now, budget, available);
+  }
+
+  /** Each caller reads the machine before its transaction: `sysctl` is slow on a full machine, and the write lock stops each other run. */
+  #available(): number | undefined {
+    const available = this.#opts.availableRam();
+    if (available !== undefined) return available - RAM_RESERVE_MIB;
+    // A run that waits reads the machine at each poll.
+    if (!this.#warnedRam) console.error(RAM_UNKNOWN);
+    this.#warnedRam = true;
+    return undefined;
   }
 
   #dead(starts?: Map<number, number>): number[] {
@@ -342,9 +380,9 @@ export class PermitStore {
     return this.#db.query("DELETE FROM permits WHERE id IN (SELECT value FROM json_each($ids))").run({ ids: JSON.stringify(ids) }).changes;
   }
 
-  #drain(now: number, budget: Footprint): void {
-    const grant = this.#db.query<{ id: number }, { now: number; ram: number; cpu: number; hungry: number }>(GRANT);
-    for (;;) if (grant.get({ now, ram: budget.ram, cpu: budget.cpu, hungry: HUNGRY_AFTER_MS }) === null) return;
+  #drain(now: number, budget: Footprint, available = Number.MAX_SAFE_INTEGER): void {
+    const grant = this.#db.query<{ id: number }, { now: number; ram: number; cpu: number; available: number; hungry: number }>(GRANT);
+    for (;;) if (grant.get({ now, ram: budget.ram, cpu: budget.cpu, available, hungry: HUNGRY_AFTER_MS }) === null) return;
   }
 
   #waiting(): boolean {

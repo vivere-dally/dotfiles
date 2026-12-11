@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_PERMIT_STORE_OPTS, PermitStore, processStarts, REMEMBERED_KEYS, REMEMBERED_RUNS, START_CHECK_MS } from "../lib/permit-store.ts";
-import { type Footprint, HUNGRY_AFTER_MS, statusMarkdown } from "../lib/permits.ts";
+import { type Footprint, HUNGRY_AFTER_MS, RAM_RESERVE_MIB, statusMarkdown } from "../lib/permits.ts";
 import { writeJson } from "../lib/state.ts";
 
 const f = (ram: number, cpu = ram): Footprint => ({ ram, cpu });
@@ -15,6 +15,8 @@ let now: number;
 let procs: Map<number, number>;
 let groups: Set<number>;
 let psFails: boolean;
+/** The RAM of the fake machine that a new run can take, in MiB. Undefined when the machine gives no reading. */
+let availableRam: number | undefined;
 const stores: PermitStore[] = [];
 
 beforeEach(() => {
@@ -24,6 +26,7 @@ beforeEach(() => {
   procs = new Map();
   groups = new Set();
   psFails = false;
+  availableRam = 1_000_000;
 });
 
 afterEach(() => {
@@ -33,7 +36,7 @@ afterEach(() => {
 /** The store of one wrapper process. The process lives until the test removes it from `procs`. */
 const wrapper = (pid: number): PermitStore => {
   procs.set(pid, 0);
-  const store = PermitStore.open(machine, { pid, pidStart: 0, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => (psFails ? undefined : new Map(procs)) });
+  const store = PermitStore.open(machine, { pid, pidStart: 0, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => (psFails ? undefined : new Map(procs)), availableRam: () => availableRam });
   stores.push(store);
   return store;
 };
@@ -154,6 +157,81 @@ describe("the ledger", () => {
   });
 });
 
+describe("the RAM that the machine has", () => {
+  test("a run that fits in the budget waits while other programs hold the RAM, and starts when the RAM is there", () => {
+    availableRam = RAM_RESERVE_MIB + 40;
+    const a = wrapper(101);
+    const waiting = a.take("a", f(50));
+    expect(waiting.state).toBe("waiting");
+    expect(wrapper(102).take("b", f(40)).state).toBe("held");
+    availableRam = RAM_RESERVE_MIB + 90;
+    expect(a.state(waiting.id)).toBe("held");
+  });
+
+  test("a held run keeps the part of its share that it does not use yet, and the part that it uses counts one time", () => {
+    availableRam = RAM_RESERVE_MIB + 80;
+    const a = wrapper(101);
+    const held = a.take("a", f(50));
+    const b = wrapper(102);
+    const waiting = b.take("b", f(40));
+    expect([held.state, waiting.state, b.status().room]).toEqual(["held", "waiting", 30]);
+    // The command of `a` now uses 45 of its 50 MiB, and another program gave 10 MiB back.
+    a.measure(held.id, 45);
+    availableRam = RAM_RESERVE_MIB + 45;
+    expect(b.state(waiting.id)).toBe("held");
+  });
+
+  test("a run above its share holds no negative part, so it makes no room for another run", () => {
+    availableRam = RAM_RESERVE_MIB + 60;
+    const a = wrapper(101);
+    const held = a.take("a", f(20));
+    a.measure(held.id, 70);
+    availableRam = RAM_RESERVE_MIB + 10;
+    expect(wrapper(102).take("b", f(30)).state).toBe("waiting");
+    expect(a.status().room).toBe(10);
+  });
+
+  test("the RAM never comes: the head runs alone after its wait, and the runs behind it wait for its end", () => {
+    availableRam = 0;
+    const a = wrapper(101);
+    const head = a.take("head", f(90));
+    const b = wrapper(102);
+    const next = b.take("next", f(10));
+    now += HUNGRY_AFTER_MS - 1;
+    expect([a.state(head.id), b.state(next.id)]).toEqual(["waiting", "waiting"]);
+    now += 1;
+    expect([a.state(head.id), b.state(next.id)]).toEqual(["held", "waiting"]);
+    now += HUNGRY_AFTER_MS;
+    expect(b.state(next.id)).toBe("waiting");
+    a.release(head.id);
+    expect(b.state(next.id)).toBe("held");
+  });
+
+  test("a load that an ended command left does not stop the run that goes alone", () => {
+    const a = wrapper(101);
+    const ended = a.take("ended", f(50));
+    a.attach(ended.id, 500);
+    groups.add(500);
+    a.release(ended.id, f(5));
+    const whole = wrapper(102).take("whole", f(100));
+    expect(whole.state).toBe("waiting");
+    now += HUNGRY_AFTER_MS;
+    expect(a.status().holders.map((h) => h.who)).toEqual(["ended", "whole"]);
+  });
+
+  test("a machine that gives no reading leaves the budget as the only limit, and warns one time for each wrapper", () => {
+    availableRam = undefined;
+    const warnings = captureErrors(() => {
+      const a = wrapper(101);
+      expect(a.take("a", f(60)).state).toBe("held");
+      expect(wrapper(102).take("b", f(60)).state).toBe("waiting");
+      expect(a.status().room).toBeUndefined();
+    });
+    const warning = "bell-labs permit: the machine gave no reading of its RAM, thus only the budget limits a run.";
+    expect(warnings).toEqual([warning, warning]);
+  });
+});
+
 describe("the liveness of a permit", () => {
   test("a row stays while its wrapper or its command group lives, and leaves at the next transaction of any run when both are dead", () => {
     const a = wrapper(101);
@@ -184,6 +262,7 @@ describe("the liveness of a permit", () => {
         }
         return new Map(procs);
       },
+      availableRam: () => availableRam,
     });
     stores.push(a);
     const held = a.take("a", f(70));
@@ -275,8 +354,9 @@ describe("the status", () => {
     wrapper(102).take("api-265 api:vitest run", f(50));
     now += HUNGRY_AFTER_MS;
     const a = wrapper(103);
+    availableRam = RAM_RESERVE_MIB + 85;
     expect(statusMarkdown(a.status()).split("\n")).toEqual([
-      "Budget: 100 MiB, 100% of a core. Held: 60 MiB, 60% of a core. Free: 40 MiB, 40% of a core.",
+      "Budget: 100 MiB, 100% of a core. Held: 60 MiB, 60% of a core. Free: 40 MiB, 40% of a core. The machine has RAM for 25 MiB more.",
       "",
       "| Permit | Who | Reserved | Group |",
       "| --- | --- | --- | --- |",
@@ -365,8 +445,8 @@ describe("with the real machine", () => {
     const script = join(machine, "claim.ts");
     await Bun.write(
       script,
-      `import { PermitStore } from ${JSON.stringify(join(import.meta.dir, "..", "lib", "permit-store.ts"))};
-const store = PermitStore.open(process.env.MACHINE ?? "");
+      `import { DEFAULT_PERMIT_STORE_OPTS, PermitStore } from ${JSON.stringify(join(import.meta.dir, "..", "lib", "permit-store.ts"))};
+const store = PermitStore.open(process.env.MACHINE ?? "", { ...DEFAULT_PERMIT_STORE_OPTS, availableRam: () => 1_000_000 });
 let maxHeld = 0;
 let waited = 0;
 for (let i = 0; i < 10; i++) {

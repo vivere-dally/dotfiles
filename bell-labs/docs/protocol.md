@@ -84,10 +84,12 @@ Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attem
 
 ## Tests
 
-Run each test command through `bell-labs permit --`, for example `bell-labs permit -- go test ./pkg/...` or `bell-labs permit -- just test`. The command reserves the peak of its last runs in RAM and CPU. It waits until the budget of the machine has room. It records its real peak after the run. Lint takes no permit.
+Run each test, lint, and typecheck command through `bell-labs permit --`, for example `bell-labs permit -- go test ./pkg/...` or `bell-labs permit -- npm run lint`. The command reserves the peak of its last runs in RAM and CPU. It waits until the budget and the free RAM of the machine have room. It records its real peak after the run.
 
 - Run the tests of the changed packages. CI runs the full suite.
 - A command whose recorded peak is above the budget reserves the whole budget. It waits for a free budget and runs alone.
+- When the machine does not have the RAM, the head of the queue waits for 60 seconds. Then it runs alone, when no other command holds a permit.
+- The pre-commit hook of husky takes its own permit. Thus `git commit` can wait behind a test run. Do not start the commit again, and do not skip the hook.
 - `bell-labs permit status` shows the budget, each permit, and the queue.
 - Each run has a time limit of 1800 seconds. At the limit, the process group stops, and the exit is 124. Thus a test that hangs cannot stop the lane.
 - A run longer than 1800 seconds needs a grant of the user for that one run. First, make the run small, and show that the command works and gives useful output. Then write `needs-decision: run <command> for <seconds> s`, with that evidence. Linus asks the user with a card. After the answer, Linus runs `bell-labs permit grant <lane> <seconds>`. Then run `bell-labs permit --timeout <seconds> -- <command>`. The run spends the grant. The next long run needs a new grant.

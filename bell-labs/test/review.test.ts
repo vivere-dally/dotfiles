@@ -208,6 +208,26 @@ describe("review theo", () => {
     expect(pi[9]).toContain(`- Head SHA: ${head}`);
   });
 
+  test("a lockfile larger than 1 MiB gives only its stat line, and the source change stays in the diff", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const lock = Array.from({ length: 40_000 }, (_, i) => `  - pypi: https://example.com/pkg-${i}.whl\n`).join("");
+    expect(lock.length).toBeGreaterThan(1 << 20);
+    commit(clone, "env/pixi.lock", lock, "Add the lock");
+    const fake = (cmd: string): Result => ({ ok: true, out: cmd === "gh" ? "body" : "Verdict: ok", err: "" });
+    reviewTheo(clone, "264", undefined, undefined, { run: fake, pi: "pi", model: "m" });
+    const diff = readFileSync(join(clone, "tmp", "review.diff"), "utf8");
+    expect(diff).toContain("+export const a = 1;");
+    expect(diff).not.toContain("pkg-1.whl");
+    expect(diff).toContain("## Lockfiles (stat only, generated)");
+    expect(diff).toMatch(/env\/pixi\.lock \| 40000 \+{1,}/);
+  });
+
+  test("a base that git does not know is an error that names the range", () => {
+    const head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const fake = (): Result => ({ ok: true, out: "", err: "" });
+    expect(() => reviewTheo(clone, "264", "no-such-base", undefined, { run: fake, pi: "pi", model: "m" })).toThrow(`git diff no-such-base...${head}: `);
+  });
+
   test("a failed Pi run names the fallback", () => {
     commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
     const fake = (cmd: string): Result => (cmd === "gh" ? { ok: true, out: "body", err: "" } : { ok: false, out: "", err: "no model" });

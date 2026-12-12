@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { list } from "./clones.ts";
 import { panel } from "./panel.ts";
@@ -20,6 +20,12 @@ export const FINDING_FORMAT = [
 export type ReviewOpts = { run: (cmd: string, args: string[], cwd?: string, input?: string) => Result; pi: string; model: string };
 export const DEFAULT_REVIEW_OPTS: ReviewOpts = { run, pi: "pi", model: "zai/glm-5.4" };
 
+/**
+ * Generated lockfiles. The manifests next to them state the dependencies, and the CI of a repo checks each lock, thus the
+ * review diff gives a lockfile as one stat line. A lockfile can be larger than the whole change.
+ */
+const LOCKFILES = ["pixi.lock", "Cargo.lock", "bun.lock", "bun.lockb", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock", "go.sum"];
+
 const defaultBase = (top: string) => git(top, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out || "origin/main";
 
 /**
@@ -31,21 +37,26 @@ export const reviewTheo = (cwd: string, issue: string, base?: string, lane?: str
   if (!top) throw new Error(`${cwd} is not in a git repository`);
   const head = git(top, "rev-parse", "HEAD").out;
   const from = base ?? defaultBase(top);
-  const diff = git(top, "diff", `${from}...${head}`);
-  if (!diff.ok) throw new Error(`git diff ${from}...${head}: ${diff.err}`);
+  const range = `${from}...${head}`;
+  mkdirSync(join(top, "tmp"), { recursive: true });
+  const diffFile = join(top, "tmp", "review.diff");
+  // `--output` writes the diff to the file, thus no diff passes through the output buffer of a process, whatever its size.
+  const diff = git(top, "diff", `--output=${diffFile}`, range, "--", ".", ...LOCKFILES.map((f) => `:(exclude,glob)**/${f}`));
+  if (!diff.ok) throw new Error(`git diff ${range}: ${diff.err}`);
+  const locks = git(top, "diff", "--stat=1000", range, "--", ...LOCKFILES.map((f) => `:(glob)**/${f}`));
+  if (!locks.ok) throw new Error(`git diff --stat ${range}: ${locks.err}`);
+  if (locks.out) appendFileSync(diffFile, `\n## Lockfiles (stat only, generated)\n\n${locks.out}\n`);
   const body = opts.run("gh", ["issue", "view", issue], top);
   if (!body.ok) throw new Error(`gh issue view ${issue}: ${body.err}`);
   // `--comments` prints the comments only, thus the body needs its own call.
   const comments = opts.run("gh", ["issue", "view", issue, "--comments"], top);
-  mkdirSync(join(top, "tmp"), { recursive: true });
-  writeFileSync(join(top, "tmp", "review.diff"), `${diff.out}\n`);
   writeFileSync(join(top, "tmp", "review-issue.md"), `${body.out}\n\n## Comments\n\n${comments.out || "(none)"}\n`);
   const task = [
     // The usage dashboard counts the Pi session of Theo toward the lane that this line names.
     lane ? `Do the security review of lane ${lane}, for the issue ${issue}.` : `Do the security review of the change for the issue ${issue}.`,
     "",
     "- The issue is in tmp/review-issue.md.",
-    `- The diff is in tmp/review.diff (${from}...${head}). The working tree is checked out at that head SHA.`,
+    `- The diff is in tmp/review.diff (${range}). Each generated lockfile has only its stat line at the end. The working tree is checked out at that head SHA.`,
     `- Head SHA: ${head}`,
     "",
     "Give each finding in this format:",

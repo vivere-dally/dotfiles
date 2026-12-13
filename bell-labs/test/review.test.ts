@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { list } from "../lib/clones.ts";
 import { land, landPr, type LandOpts, revert, verify } from "../lib/landing.ts";
-import { checkFindings, parseLedger, reviewTheo, sameChange } from "../lib/review.ts";
+import { checkFindings, DEFAULT_REVIEW_OPTS, parseLedger, reviewTheo, sameChange } from "../lib/review.ts";
 import { DEFAULT_SESSION_OPTS, halt, isHalted, kill, peek, registeredSessions, resume, type SessionOpts, spawn } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, type Result, run, writeJson } from "../lib/state.ts";
 
@@ -250,10 +250,34 @@ describe("review theo", () => {
     expect(() => reviewTheo(clone, "264", "no-such-base", undefined, { run: fake, pi: "pi", model: "m" })).toThrow(`git diff no-such-base...${head}: `);
   });
 
+  test("Pi runs with the time limit of a Theo run, 25 minutes by default", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const limits: (number | undefined)[] = [];
+    const fake = (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number): Result => {
+      if (cmd === "pi") limits.push(timeoutMs);
+      return { ok: true, out: cmd === "gh" ? "body" : "Verdict: ok", err: "" };
+    };
+    reviewTheo(clone, "264", undefined, undefined, { ...DEFAULT_REVIEW_OPTS, run: fake });
+    expect(limits).toEqual([1_500_000]);
+  });
+
+  test("a Pi run that passes its time limit stops, and the error names the limit and the fallback", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const slow = join(root, "slow-pi");
+    writeFileSync(slow, "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
+    const viaGh = (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number): Result =>
+      cmd === "gh" ? { ok: true, out: "body", err: "" } : run(cmd, args, cwd, input, env, timeoutMs);
+    const started = Date.now();
+    expect(() => reviewTheo(clone, "264", undefined, undefined, { run: viaGh, pi: slow, model: "m", timeoutMs: 300 })).toThrow(
+      "pi ran for 0.3 s, the time limit of a Theo run. Give the same task to the theo-de-raadt agent",
+    );
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
   test("a failed Pi run names the fallback", () => {
     commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
     const fake = (cmd: string): Result => (cmd === "gh" ? { ok: true, out: "body", err: "" } : { ok: false, out: "", err: "no model" });
-    expect(() => reviewTheo(clone, "264", undefined, undefined, { run: fake, pi: "pi", model: "m" })).toThrow(
+    expect(() => reviewTheo(clone, "264", undefined, undefined, { run: fake, pi: "pi", model: "m", timeoutMs: 1000 })).toThrow(
       "pi failed (no model). Give the same task to the theo-de-raadt agent",
     );
   });

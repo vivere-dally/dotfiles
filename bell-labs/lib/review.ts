@@ -17,8 +17,14 @@ export const FINDING_FORMAT = [
   "- `not ok`: the approach is wrong. The change needs a different design.",
 ].join("\n");
 
-export type ReviewOpts = { run: (cmd: string, args: string[], cwd?: string, input?: string) => Result; pi: string; model: string };
-export const DEFAULT_REVIEW_OPTS: ReviewOpts = { run, pi: "pi", model: "zai/glm-5.4" };
+export type ReviewOpts = {
+  run: (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number) => Result;
+  pi: string;
+  model: string;
+  /** The time limit of the Pi run. A Theo run on GLM takes 10 to 25 minutes, thus a hung run cannot hold a lane longer. */
+  timeoutMs: number;
+};
+export const DEFAULT_REVIEW_OPTS: ReviewOpts = { run, pi: "pi", model: "zai/glm-5.4", timeoutMs: 25 * 60 * 1000 };
 
 /**
  * Generated lockfiles. The manifests next to them state the dependencies, and the CI of a repo checks each lock, thus the
@@ -76,7 +82,8 @@ export const reviewTheo = (cwd: string, issue: string, base?: string, lane?: { i
   ].join("\n");
   const theo = agentBody(readFileSync(join(CLAUDE_AGENTS, "theo-de-raadt.md"), "utf8"));
   const args = ["-p", "--model", opts.model, "--thinking", "high", "--tools", "read,grep,find,ls", "--append-system-prompt", theo, task];
-  const r = opts.run(opts.pi, args, top);
+  const r = opts.run(opts.pi, args, top, undefined, undefined, opts.timeoutMs);
+  if (r.timedOut) throw new Error(`pi ran for ${opts.timeoutMs / 1000} s, the time limit of a Theo run. Give the same task to the theo-de-raadt agent`);
   if (!r.ok) throw new Error(`pi failed (${r.err || "no output"}). Give the same task to the theo-de-raadt agent`);
   const file = join(top, "tmp", "review-theo.md");
   writeFileSync(file, `${r.out}\n`);

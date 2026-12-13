@@ -12,11 +12,13 @@ export const pathsFor = (home: string, machine = join(homedir(), ".bell-labs")):
   machine,
 });
 
-export type Result = { ok: boolean; out: string; err: string };
+/** `timedOut`: the command ran for `timeoutMs` and got SIGTERM. */
+export type Result = { ok: boolean; out: string; err: string; timedOut?: boolean };
 
-export const run = (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv): Result => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", input, env: env ?? process.env });
-  return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.error?.message ?? "").trim() };
+export const run = (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number): Result => {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", input, env: env ?? process.env, timeout: timeoutMs });
+  const timedOut = r.error !== undefined && "code" in r.error && r.error.code === "ETIMEDOUT";
+  return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.error?.message ?? "").trim(), ...(timedOut ? { timedOut } : {}) };
 };
 
 export const git = (cwd: string, ...args: string[]): Result => run("git", args, cwd);

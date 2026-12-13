@@ -71,7 +71,7 @@ export const renderRole = (role: Role, harness: Harness): string =>
   ROLE_PROMPTS[role].map((file) => renderPrompt(readFileSync(file, "utf8").trim(), harness)).join("\n\n");
 
 const THEO =
-  "Run `bell-labs review theo --issue <issue> --base <base>`. It writes the diff and the issue into `tmp/`, runs Theo on GLM through Pi, and prints the report (also in `tmp/review-theo.md`).";
+  "Run `bell-labs review theo --issue <issue> --base <base>`. It writes the diff and the issue into `tmp/`, runs Theo on GLM through Pi, and prints the report (also in `tmp/review-theo.md`). A run takes 10 to 25 minutes, and stops at 25 minutes.";
 
 /** The lines that each role prompt shares, kept in code so that a command and a prompt use one text. */
 const COMMON_TEXT: Record<string, string> = { finding_format: FINDING_FORMAT };
@@ -86,7 +86,7 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
     watch_start: 'If no `bell-labs watch` task runs in this session, start it as a background task (section "Events").',
     watch: "`bell-labs watch` waits for a lane state that needs you, prints the pending events, and stops. Run it as a background task, so that its end starts your next turn. Then:",
     watch_again: "Start `bell-labs watch` again.",
-    theo: `${THEO} If it fails, give the same task to the \`theo-de-raadt\` agent.`,
+    theo: `${THEO} Run it as a background task. If it fails, give the same task to the \`theo-de-raadt\` agent.`,
   },
   pi: {
     agent_tool: "the `subagent` tool",
@@ -96,7 +96,7 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
     watch_start: "The `bell-labs` extension runs `bell-labs watch` for you, and sends you the pending events as a message.",
     watch: "The `bell-labs` extension runs `bell-labs watch`, and sends you the pending events as a message. Then:",
     watch_again: "The extension starts the watcher again when your turn ends.",
-    theo: `${THEO} If it fails, write \`needs-decision:\` with the error.`,
+    theo: `${THEO} Give the bash tool a timeout of 1800 seconds. If it fails, write \`needs-decision:\` with the error.`,
   },
 };
 

@@ -196,7 +196,7 @@ describe("review theo", () => {
       if (cmd === "gh") return { ok: true, out: args.includes("--comments") ? "a comment" : "the issue body", err: "" };
       return { ok: true, out: "Verdict: ok, on " + head, err: "" };
     };
-    const r = reviewTheo(join(clone, "src"), "https://github.com/o/r/issues/264", undefined, "api-264", { run: fake, pi: "pi", model: "zai/glm-5.3" });
+    const r = reviewTheo(join(clone, "src"), "https://github.com/o/r/issues/264", undefined, { id: "api-264", ledger: join(paths.state, "lanes", "api-264", "findings.md") }, { run: fake, pi: "pi", model: "zai/glm-5.3" });
     expect(r).toMatchObject({ head, base: "origin/main", report: `Verdict: ok, on ${head}` });
     expect(readFileSync(join(clone, "tmp", "review.diff"), "utf8")).toContain("+export const a = 1;");
     expect(readFileSync(join(clone, "tmp", "review-issue.md"), "utf8")).toBe("the issue body\n\n## Comments\n\na comment\n");
@@ -206,6 +206,28 @@ describe("review theo", () => {
     expect(pi[8]).toStartWith("You are Theo de Raadt of Bell Labs.");
     expect(pi[9]).toStartWith("Do the security review of lane api-264, for the issue https://github.com/o/r/issues/264.\n");
     expect(pi[9]).toContain(`- Head SHA: ${head}`);
+    expect(pi[9]).not.toContain("review-findings.md");
+  });
+
+  test("the ledger of the lane goes to Theo with the rule for rejected findings, and a run with no ledger removes an old copy", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    ledger({ verdicts: [["theo-de-raadt", "ok concept", "abc"]], findings: [["T3", "theo-de-raadt", "minor", "a cap on the input", "rejected", "the schema caps it"]] });
+    const tasks: string[] = [];
+    const fake = (cmd: string, args: string[]): Result => {
+      if (cmd === "pi") tasks.push(args.at(-1) ?? "");
+      return { ok: true, out: cmd === "gh" ? "body" : "Verdict: ok", err: "" };
+    };
+    const lane = { id: "api-264", ledger: join(paths.state, "lanes", "api-264", "findings.md") };
+    reviewTheo(clone, "264", undefined, lane, { run: fake, pi: "pi", model: "m" });
+    const copy = join(clone, "tmp", "review-findings.md");
+    expect(readFileSync(copy, "utf8")).toBe(readFileSync(lane.ledger, "utf8"));
+    expect(tasks[0]).toContain(
+      "- The findings ledger of the earlier rounds is in tmp/review-findings.md. For each finding with the disposition `rejected`, judge its reason: accept the rejection, or say why it is wrong. Do not raise a rejected finding again as a new finding. Number your new findings after the highest id in the ledger.",
+    );
+
+    reviewTheo(clone, "264", undefined, { id: "api-265", ledger: join(paths.state, "lanes", "api-265", "findings.md") }, { run: fake, pi: "pi", model: "m" });
+    expect(existsSync(copy)).toBe(false);
+    expect(tasks[1]).not.toContain("review-findings.md");
   });
 
   test("a lockfile larger than 1 MiB gives only its stat line, and the source change stays in the diff", () => {

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { list } from "./clones.ts";
 import { panel } from "./panel.ts";
@@ -29,10 +29,10 @@ const LOCKFILES = ["pixi.lock", "Cargo.lock", "bun.lock", "bun.lockb", "package-
 const defaultBase = (top: string) => git(top, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out || "origin/main";
 
 /**
- * Runs Theo on GLM through Pi. Pi gives Theo no shell and no network, thus the diff and
- * the issue go into files first. The report also goes to `tmp/review-theo.md`.
+ * Runs Theo on GLM through Pi. Pi gives Theo no shell and no network, thus the diff, the issue,
+ * and the findings ledger of the lane go into files first. The report also goes to `tmp/review-theo.md`.
  */
-export const reviewTheo = (cwd: string, issue: string, base?: string, lane?: string, opts: ReviewOpts = DEFAULT_REVIEW_OPTS): { head: string; base: string; file: string; report: string } => {
+export const reviewTheo = (cwd: string, issue: string, base?: string, lane?: { id: string; ledger: string }, opts: ReviewOpts = DEFAULT_REVIEW_OPTS): { head: string; base: string; file: string; report: string } => {
   const top = git(cwd, "rev-parse", "--show-toplevel").out;
   if (!top) throw new Error(`${cwd} is not in a git repository`);
   const head = git(top, "rev-parse", "HEAD").out;
@@ -51,11 +51,22 @@ export const reviewTheo = (cwd: string, issue: string, base?: string, lane?: str
   // `--comments` prints the comments only, thus the body needs its own call.
   const comments = opts.run("gh", ["issue", "view", issue, "--comments"], top);
   writeFileSync(join(top, "tmp", "review-issue.md"), `${body.out}\n\n## Comments\n\n${comments.out || "(none)"}\n`);
+  // Without the ledger, each run is a first review, and Theo raises a finding that the lane rejected again.
+  // A clone serves many lanes, thus a run with no ledger removes the copy of an earlier lane.
+  const ledger = join(top, "tmp", "review-findings.md");
+  const hasLedger = lane !== undefined && existsSync(lane.ledger);
+  if (hasLedger) copyFileSync(lane.ledger, ledger);
+  else rmSync(ledger, { force: true });
   const task = [
     // The usage dashboard counts the Pi session of Theo toward the lane that this line names.
-    lane ? `Do the security review of lane ${lane}, for the issue ${issue}.` : `Do the security review of the change for the issue ${issue}.`,
+    lane ? `Do the security review of lane ${lane.id}, for the issue ${issue}.` : `Do the security review of the change for the issue ${issue}.`,
     "",
     "- The issue is in tmp/review-issue.md.",
+    ...(hasLedger
+      ? [
+          "- The findings ledger of the earlier rounds is in tmp/review-findings.md. For each finding with the disposition `rejected`, judge its reason: accept the rejection, or say why it is wrong. Do not raise a rejected finding again as a new finding. Number your new findings after the highest id in the ledger.",
+        ]
+      : []),
     `- The diff is in tmp/review.diff (${range}). Each generated lockfile has only its stat line at the end. The working tree is checked out at that head SHA.`,
     `- Head SHA: ${head}`,
     "",

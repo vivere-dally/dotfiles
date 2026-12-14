@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Shows the paths that use the most disk space, as a tree, largest first. du runs in parallel.
+set -euo pipefail
+
+usage() {
+    cat >&2 <<'EOF'
+usage: disk-hogs [-d depth] [-m min-size] [-j jobs] [path...]
+  Show each path under PATH (default: $HOME) that uses at least MIN-SIZE, largest first.
+  -d depth     levels below each path (default 4)
+  -m min-size  the smallest size to show, with K, M, or G (default 1G)
+  -j jobs      du processes at the same time (default: the CPU count)
+  For paths that your user cannot read, run it with sudo, for example: sudo disk-hogs /System/Volumes/Data
+EOF
+    exit 2
+}
+
+to_kib() {
+    local number=${1%[KkMmGg]}
+    [[ $number =~ ^[0-9]+$ ]] || usage
+    case $1 in
+        *[Gg]) echo $((number * 1048576)) ;;
+        *[Mm]) echo $((number * 1024)) ;;
+        *) echo "$number" ;;
+    esac
+}
+
+depth=4
+min=1G
+jobs=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
+while getopts d:m:j:h opt; do
+    case $opt in
+        d) depth=$OPTARG ;;
+        m) min=$OPTARG ;;
+        j) jobs=$OPTARG ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+[[ $depth =~ ^[1-9][0-9]*$ && $jobs =~ ^[1-9][0-9]*$ ]] || usage
+(($#)) || set -- "$HOME"
+
+MIN_KIB=$(to_kib "$min")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export DEPTH=$depth MIN_KIB WORK=$work
+
+# The level of a path below ROOT. Each awk program below starts with these functions.
+readonly PATHS='
+    BEGIN { root = ENVIRON["ROOT"]; prefix = root == "/" ? "/" : root "/" }
+    function level(p,   rest) {
+        if (p == root) return 0
+        rest = substr(p, length(prefix) + 1)
+        return gsub("/", "/", rest) + 1
+    }
+    function parent(p) {
+        sub("/[^/]*$", "", p)
+        return p == "" ? "/" : p
+    }'
+
+# Each du worker keeps only the rows that print, and the rows of its units, which add to the levels above.
+# A worker writes its own file: the parallel du processes write in blocks, thus one shared pipe tears their lines.
+export KEEP="$PATHS"'
+    {
+        lvl = level($2)
+        if (lvl <= ENVIRON["UNIT"] || (lvl <= ENVIRON["DEPTH"] && $1 >= ENVIRON["MIN_KIB"] + 0)) print
+    }'
+
+readonly TREE="$PATHS"'
+    function human(kib) {
+        if (kib >= 1048576) return sprintf("%.1fG", kib / 1048576)
+        if (kib >= 1024) return sprintf("%.1fM", kib / 1024)
+        return kib "K"
+    }
+    {
+        size[$2] += $1
+        depth_of[$2] = lvl = level($2)
+        # The levels above the units have no du row, thus each unit adds itself to them.
+        if (lvl <= ENVIRON["UNIT"])
+            for (p = $2; p != root; ) { p = parent(p); size[p] += $1; depth_of[p] = level(p) }
+    }
+    END {
+        total = size[root] ? size[root] : 1
+        for (p in size) {
+            if (p != root && size[p] < ENVIRON["MIN_KIB"] + 0) continue
+            # Each level of the key sorts the siblings largest first, and a child after its parent.
+            key = ""
+            for (a = p; ; a = parent(a)) {
+                key = sprintf("%016d\034%s\035", 1e15 - size[a], a) key
+                if (a == root) break
+            }
+            pad = sprintf("%" (2 * depth_of[p]) "s", "")
+            printf "%s\t%8s %5.1f%%  %s%s\n", key, human(size[p]), 100 * size[p] / total, pad, p
+        }
+    }'
+
+scan() {
+    export ROOT=$1
+    [[ $ROOT == / ]] || ROOT=${ROOT%/}
+    [[ -d $ROOT ]] || { echo "disk-hogs: $ROOT is not a directory" >&2; return 1; }
+    # One du for each entry 2 levels down, thus one large child still spreads over the jobs.
+    export UNIT=$((depth < 2 ? depth : 2))
+    rm -f "$work"/rows.*
+    # du and find exit 1 for each path that they cannot read. The errors file reports those paths.
+    {
+        find "$ROOT" -xdev -mindepth "$UNIT" -maxdepth "$UNIT" -print0 || true
+        find "$ROOT" -xdev -mindepth 1 -maxdepth $((UNIT - 1)) ! -type d -print0 || true
+    } 2>>"$work/errors" |
+        xargs -0 -P "$jobs" -n 16 sh -c \
+            'du -akx "$@" 2>>"$WORK/errors" | LC_ALL=C awk -F "\t" "$KEEP" >"$(mktemp "$WORK/rows.XXXXXX")"' sh || true
+    cat "$work"/rows.* 2>/dev/null | LC_ALL=C awk -F '\t' "$TREE" | LC_ALL=C sort | cut -f 2-
+}
+
+for root in "$@"; do
+    df -h "$root" | tail -1 | awk '{ printf "%s: %s used of %s, %s free\n", $NF, $3, $2, $4 }'
+    scan "$root"
+    echo
+done
+
+if [[ -s $work/errors ]]; then
+    echo "disk-hogs: $(wc -l <"$work/errors" | tr -d ' ') paths were not readable, and their sizes are missing. Examples:" >&2
+    head -3 "$work/errors" >&2
+    echo "Run it with sudo, or give the terminal Full Disk Access." >&2
+fi
+if command -v tmutil >/dev/null; then
+    snapshots=$(tmutil listlocalsnapshots / 2>/dev/null | grep -c com.apple || true)
+    ((snapshots == 0)) || echo "Local Time Machine snapshots: $snapshots. du does not count their space. See: tmutil listlocalsnapshots /"
+fi
+echo "du counts each APFS clone in full, thus clones of the same files (for example node_modules from bun) show more space than the disk lost."

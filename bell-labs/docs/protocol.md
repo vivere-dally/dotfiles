@@ -43,14 +43,14 @@ A lane has one line in `lanes/<lane>/status`. Ken writes it again at each change
 
 | Line | Meaning |
 | --- | --- |
-| `working: <what> next: <step>` | Ken works. `next:` is the step that a restart continues from. |
+| `working: <what> next: <step>` | Ken works, or waits for its restart at the context limit. `next:` is the step that a restart continues from. |
 | `waiting-ci: <run URL>` | Ken waits for CI. |
 | `waiting-user: <card id>` | Ken waits for an answer of the user. |
 | `waiting-verify: <PR URL>` | The proof is in the report. `bell-labs verify` checks it, and the approval of a person where the repo needs one. |
 | `waiting-approval: <PR URL>` | `bell-labs verify` checked the proof, and the PR waits only for the approval of a person. Linus makes a card. |
 | `waiting-merge: <PR URL>` | `bell-labs verify` checked the proof. The PR is ready for the landing queue. |
 | `needs-decision: <question>` | Ken cannot continue without an answer. |
-| `parked: <reason>` | The lane stopped at a clean state. Linus restarts it or closes it. |
+| `parked: <reason>` | Linus or Dijkstra stopped the lane, for example with a halt. Linus restarts it or closes it. |
 | `done: <PR URL> merged` | The PR merged. |
 
 Progress is a named quantity that decreases: open tasks, failing tests, or open findings. A lane whose quantity does not decrease for 15 minutes is stalled. The wait states are not stalls.
@@ -135,7 +135,7 @@ An open card stays in `cards.md`. The answer goes into `DECISIONS.md`, and the c
 
 ## Restarts
 
-Auto-compaction is off. At about 40% of the context, write the handover into your files, then stop at a clean state. Dijkstra restarts each Ken, and Linus restarts each Dijkstra. A fresh session continues from the files: read the brief, the status, and the report, and continue from `next:`.
+Auto-compaction is off. At about 40% of the context, write the handover into your files, then stop. A Ken keeps the status `working:` with `next:`, because that is not a park. Dijkstra restarts each Ken, and Linus restarts each Dijkstra. A fresh session continues from the files: read the brief, the status, and the report, and continue from `next:`.
 
 ## Consent
 

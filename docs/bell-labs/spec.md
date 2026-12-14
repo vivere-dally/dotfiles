@@ -77,7 +77,7 @@ The status file holds one line:
 
 | State | Meaning | Exit |
 | --- | --- | --- |
-| `working: <what> next: <step>` | The lane works. | Any other state |
+| `working: <what> next: <step>` | The lane works, or waits for its restart at the context limit. | Any other state |
 | `waiting-ci: <run URL>` | The lane waits for CI. | CI ends |
 | `waiting-user: <card id>` | The lane waits for a card. | The user answers |
 | `waiting-verify: <PR URL>` | The proof is in the report and waits for `bell-labs verify`. | `verify` writes `waiting-merge:` or `waiting-approval:`, or Dijkstra steers the gap |

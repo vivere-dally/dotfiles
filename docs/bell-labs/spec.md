@@ -125,7 +125,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 
     Each reviewer prompt starts from the goal (find each defect). Its list of points is the minimum of the review, not its limit. Each finding has a severity and a confidence, and Ken sorts them.
 
-    Before a recheck, Ken fixes the class of each finding, not only the named case. Ken makes sure that each new test of a fix fails without the fix, and reads the fixes for a new state, path, or limit. After a failed round on a change of states, Ken writes a behavior table into `design.md`, with a test for each cell.
+    Before a recheck, Ken fixes the class of each finding, not only the named case. Ken makes sure that each new test of a fix fails without the fix, and reads the fixes for a new state, path, or limit. A `hard` or `extreme` lane writes a responsibility map into `design.md` before its first code, and Linus checks it. Another lane writes the map after its first failed round.
 18. After 2 failed review rounds, Linus raises the lane one rung (`--raise 1`, section 13), and spawns it again. Past the top rung, or after one more failed round, the open findings become a card.
 19. Ken folds the review fixes into the commits that they fix (`git commit --fixup`, `git rebase --autosquash`), because merges are rebases and each commit lands on `main`. After the autosquash, the tree must be the same as the reviewed tree. If it is not, the difference gets a review.
 20. Ken does `opsx sync` and `opsx archive` as the last commit. Each repo ignores `openspec/changes/archive/`.

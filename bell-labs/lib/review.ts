@@ -15,6 +15,8 @@ export const FINDING_FORMAT = [
   "- `ok`: the change can merge when each finding has a disposition.",
   "- `ok concept`: the approach is correct, but the code must change before the merge. Name the findings that must be fixed.",
   "- `not ok`: the approach is wrong. The change needs a different design.",
+  "",
+  "When `openspec/changes/*/design.md` has a responsibility map, check the code against each rule of it. A finding names the rule that it breaks. A defect that no rule covers is a gap of the map: say so in the finding.",
 ].join("\n");
 
 export type ReviewOpts = {

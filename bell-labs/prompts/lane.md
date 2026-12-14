@@ -6,7 +6,7 @@ When the harness refuses a command that a step needs (auto mode in Claude Code, 
 
 1. **Health of main.** Run `gh run list --branch <default> --limit 3`. If the default branch is red or flaky, find the root cause, write `needs-decision: <cause>`, and stop.
 2. **Branch.** Run `git switch -c <branch from the brief> <base from the brief>`.
-3. **Explore.** Read the issue with `gh issue view`. Obey `opsx:explore` with the issue as the input, and write a small probe of the real code. Then obey `opsx:ff`. When the objective does not make sense or a decision has no clear answer, write `needs-decision:` and wait.
+3. **Explore.** Read the issue with `gh issue view`. Obey `opsx:explore` with the issue as the input, and write a small probe of the real code. Then obey `opsx:ff`. When the objective does not make sense or a decision has no clear answer, write `needs-decision:` and wait. When the `Profile` line of the brief says `hard` or `extreme`, write the responsibility map (below) before the first code. Then write `needs-decision: the responsibility map is ready in <path>`, and wait for Linus.
 4. **Artifact audit.** Run Codex one time:
    `codex exec --sandbox read-only --ephemeral --color never -o tmp/codex-audit.md "Use the viv-opsx-artifact-check skill to audit the OpenSpec change <change>. Read the issue <URL> and the relevant code. Do not edit a file."`
    Fix each critical finding that you accept. Record each finding in the report.
@@ -17,10 +17,10 @@ When the harness refuses a command that a step needs (auto mode in Claude Code, 
 9. **Review.** When CI is green, run `bell-labs panel`. It names the reviewers from the diff. Give each reviewer the issue URL, the spec paths, the diff range `<base>...<head SHA>`, the head SHA, and the finding format below. Give them no part of your report.
    - `ken-thompson-review` and `michael-stonebraker-review`: run them as agents, each on the model and the effort of the section "Your rung" of your prompt.
    - `theo-de-raadt`: {{theo}}
-10. **Findings.** Keep the findings ledger `lanes/$BELL_LABS_ID/findings.md` (protocol template): one verdict row for each reviewer of the panel, and one row for each finding. Give each finding a disposition: `fixed`, or `rejected` with a reason (a follow-up issue is a reason). Each review must end at `ok` on the head SHA. After an `ok concept` or a `not ok`, fix the named findings, and do these steps before the recheck:
+10. **Findings.** Keep the findings ledger `lanes/$BELL_LABS_ID/findings.md` (protocol template): one verdict row for each reviewer of the panel, and one row for each finding. Give each finding a disposition: `fixed`, or `rejected` with a reason (a follow-up issue is a reason). Each review must end at `ok` on the head SHA. After an `ok concept` or a `not ok`, look for a chain first: a finding that a fix or a workaround of your earlier round caused. Start its Finding cell with `chain: <id of the earlier finding>`. If you find a chain, fix nothing, and obey "The step back" (below). Else fix the named findings, and do these steps before the recheck:
    - **The class.** Name the class of each finding, for example "an unchecked path spelling" or "a stop that a second place decides". Find each other case of that class in the change, and fix it. The reviewers confirm the work. They must not find the cases one round at a time.
    - **The fixes.** Make sure that each new test of a fix fails without the fix. Run the tests of the changed packages. Then read the diff of the fixes as a reviewer. A fix can add a state, a path, or a limit. Give each new state and path a test, and give each new limit a measurement.
-   - **The behavior table.** When a round fails on a change of states (for example a lifecycle, a stop, or concurrent work), write a behavior table into the `design.md` of the change. Each row is a state. Each column is an event, with failure, timeout, cancel, restart, and unexpected input included. Each cell gives the correct result. Write a test for each cell, and make sure that the code obeys the table, cell by cell.
+   - **The responsibility map.** After the first failed round, write the map (below) if the change has none. Put each finding in a rule of the map. A finding with no rule shows a gap of the map: fix the map first, then the code.
 
    Then get a recheck from the reviewer that gave the verdict, and write its new verdict into the row. A recheck examines the fixed findings, the rejected findings, and each defect that a fix caused. After 2 failed review rounds, write `needs-decision:` for Linus, also when each finding is small, because only Linus can raise the rung of the lane.
 11. **Clean history.** Merges are rebases, thus each commit lands on the default branch. Fold each fix into the commit that it fixes: `git commit --fixup <sha>`, then `git rebase --autosquash <base>`. After the autosquash, `git diff <last reviewed head> HEAD` must be empty. Push with `--force-with-lease`.
@@ -31,6 +31,27 @@ When the harness refuses a command that a step needs (auto mode in Claude Code, 
 The finding format for reviewers:
 
 {{finding_format}}
+
+## The responsibility map
+
+The map is a section of the `design.md` of the change, and it is the contract of the reviews. Each row is one rule that the change must keep: the rule, the `file:line` that enforces it or `missing`, its test, and the ids of its findings. Write a test for each rule, and make sure that the code obeys each rule. Add a table for each of these that the change has:
+
+- Access: caller, action, and owner of the data, with the answer.
+- Copies: each cache or copy of state, with its key, its writer, its invalidation, and its maximum staleness.
+- Concurrency: each pair of operations that can run at the same time, with the result.
+
+End the map with the questions for the user.
+
+## The step back
+
+A chain shows that the change does not cover the general case, and more fixes make the quality worse. Stop the fixes. Read the issue, the PR, each review, and the code of the system around the change as one whole. Then write `lanes/$BELL_LABS_ID/step-back.md`:
+
+- Why the rounds do not converge.
+- The root cause in the existing code: the general case, not its instances.
+- The responsibility map, in the `design.md` of the change.
+- One or more paths, each with its cost.
+
+Write `needs-decision: step back in <path>`, and wait. Build only the path that Linus gives you.
 
 In a stack, the base of the brief is the branch of the lane below, and your PR targets that branch. When the PR below lands, `bell-labs land` moves your PR to the default branch, and Linus steers you to rebase on it. Review the diff against your base, not against the default branch.
 

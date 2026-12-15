@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Removes the Cargo build variants that no build used since the run before.
+
+Cargo keeps one folder for each build variant of a unit, in target/<profile>/build/<package>/<hash>/,
+and never removes an old one. Each run first removes the variants that no build used since the run
+before, then marks the rest: it sets the access time of each fingerprint file to one second before its modify
+time. A build that uses a variant reads its fingerprint, and the read moves the access time past the
+modify time. macOS and relatime update an access time on a read only when it is older than the
+modify time, thus the mark must be older, not equal.
+"""
+
+import argparse
+import fcntl
+import os
+import shutil
+import sys
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+STAMP = ".cargo-trim-stamp"
+LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
+
+
+def fail(message):
+    print(f"cargo-trim: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def target_of(path):
+    path = Path(path).resolve()
+    if path.name == "target" and path.is_dir():
+        return path
+    if (path / "target").is_dir():
+        return path / "target"
+    fail(f"{path} has no target folder")
+
+
+def profiles(target):
+    """target/<profile> and target/<triple>/<profile>: each folder with a build folder and a Cargo lock."""
+    found = []
+    for level1 in (p for p in target.iterdir() if p.is_dir()):
+        for folder in (level1, *(p for p in level1.iterdir() if p.is_dir())):
+            if (folder / "build").is_dir() and any((folder / lock).exists() for lock in LOCKS):
+                found.append(folder)
+    return found
+
+
+def variants(profile):
+    build = profile / "build"
+    return [v for package in build.iterdir() if package.is_dir() for v in package.iterdir() if v.is_dir()]
+
+
+def fingerprints(variant):
+    folder = variant / "fingerprint"
+    return [f for f in folder.iterdir() if f.is_file()] if folder.is_dir() else []
+
+
+def used(variant, since_ns):
+    for f in fingerprints(variant):
+        st = f.stat()
+        if st.st_mtime_ns > since_ns or st.st_atime_ns > st.st_mtime_ns:
+            return True
+    return False
+
+
+def arm(profile):
+    for variant in variants(profile):
+        for f in fingerprints(variant):
+            st = f.stat()
+            os.utime(f, ns=(st.st_mtime_ns - 1_000_000_000, st.st_mtime_ns))
+    (profile / STAMP).touch()
+
+
+def freed_bytes(folder):
+    """A file with another hard link keeps its blocks, thus only files with one link count."""
+    total = 0
+    for root, _, files in os.walk(folder):
+        for name in files:
+            st = os.lstat(os.path.join(root, name))
+            if st.st_nlink == 1:
+                total += st.st_blocks * 512
+    return total
+
+
+def tracks_reads(profile):
+    """With noatime, no read moves an access time, and each variant would look unused."""
+    probe = profile / ".cargo-trim-probe"
+    probe.write_text("probe\n")
+    past = time.time_ns() - 10_000_000_000
+    os.utime(probe, ns=(past - 1_000_000_000, past))
+    probe.read_text()
+    tracked = probe.stat().st_atime_ns > past
+    probe.unlink()
+    return tracked
+
+
+def gib(n):
+    return f"{n / 2**30:.1f} GiB"
+
+
+def trim(profile, min_hours, dry_run):
+    with ExitStack() as stack:
+        for lock in LOCKS:
+            path = profile / lock
+            if not path.exists():
+                continue
+            handle = stack.enter_context(open(path, "rb"))
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "skipped: a cargo build holds the lock"
+        if not tracks_reads(profile):
+            return "skipped: this volume does not record file reads (noatime)"
+
+        stamp = profile / STAMP
+        if not stamp.exists():
+            if dry_run:
+                return "dry run: not armed yet, thus no variant can be judged"
+            arm(profile)
+            return f"armed: the next run removes each build variant that no build uses before it, after {min_hours} h"
+
+        age_h = (time.time() - stamp.stat().st_mtime) / 3600
+        if age_h < min_hours:
+            return f"armed {age_h:.1f} h ago: run again after {min_hours} h"
+
+        since = stamp.stat().st_mtime_ns
+        unused = [v for v in variants(profile) if fingerprints(v) and not used(v, since)]
+        size = sum(freed_bytes(v) for v in unused)
+        if dry_run:
+            return f"dry run: would remove {len(unused)} unused build variants, about {gib(size)}"
+        for v in unused:
+            shutil.rmtree(v)
+        arm(profile)
+        return f"removed {len(unused)} unused build variants, about {gib(size)}, and armed the rest"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Remove the Cargo build variants that no build used since the run before.")
+    parser.add_argument("paths", nargs="*", default=["."], help="a Cargo project or its target folder (default: .)")
+    parser.add_argument("--min-hours", type=float, default=24, help="the least time between two runs that remove (default 24)")
+    parser.add_argument("-n", "--dry-run", action="store_true", help="show what a run removes, and change nothing")
+    args = parser.parse_args()
+    for path in args.paths:
+        target = target_of(path)
+        found = profiles(target)
+        if not found:
+            print(f"{target}: no build folder of the new Cargo layout")
+        for profile in found:
+            print(f"{profile}: {trim(profile, args.min_hours, args.dry_run)}")
+
+
+if __name__ == "__main__":
+    main()

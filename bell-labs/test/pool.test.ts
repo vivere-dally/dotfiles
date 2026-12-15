@@ -23,7 +23,7 @@ const sh = (cwd: string, ...args: string[]): string => {
   return r.stdout.trim();
 };
 
-type Fixture = { root: string; seed: string; paths: Paths; calls: string[][]; opts: CloneOpts };
+type Fixture = { root: string; seed: string; paths: Paths; calls: string[][]; trims: string[]; opts: CloneOpts };
 
 const addRepo = (root: string, home: string, repo: string, ignoreEnv: boolean): string => {
   const origin = join(root, `${repo}.git`);
@@ -54,8 +54,13 @@ beforeEach(() => {
     api: { envFiles: { ".env": { slotEnv: { COMPOSE_PROJECT_NAME: "{clone}", APP_PORT: "{port:8090}", DB_PG_PORT: "{port:5432}", API_URL: "http://localhost:{port:8090}" } } } },
   });
   const calls: string[][] = [];
-  const opts: CloneOpts = { docker: (args) => (calls.push(args), { ok: true, out: "", err: "" }), gh: () => ({ ok: true, out: "[]", err: "" }) };
-  fx = { root, seed, paths, calls, opts };
+  const trims: string[] = [];
+  const opts: CloneOpts = {
+    docker: (args) => (calls.push(args), { ok: true, out: "", err: "" }),
+    gh: () => ({ ok: true, out: "[]", err: "" }),
+    trimCargo: (target) => (trims.push(target), { ok: true, out: "", err: "" }),
+  };
+  fx = { root, seed, paths, calls, trims, opts };
 });
 
 const envOf = (path: string) => readFileSync(join(path, ".env"), "utf8");
@@ -145,6 +150,25 @@ describe("clone acquire", () => {
     expect(again).toMatchObject({ clone: "api-eddard-stark", slot: 1, created: false });
     expect(existsSync(join(again.path, "tmp"))).toBe(false);
     expect(sh(again.path, "rev-parse", "HEAD")).toBe(sh(fx.seed, "rev-parse", "HEAD"));
+  });
+
+  test("a freed clone with a Cargo target folder gets its unused build variants trimmed, and a clone without one is not trimmed", () => {
+    const first = acquire(fx.paths, "api", "api-264", fx.opts);
+    expect(fx.trims).toEqual([]);
+    release(fx.paths, first.clone, "api-264");
+    mkdirSync(join(first.path, "target"));
+    acquire(fx.paths, "api", "api-301", fx.opts);
+    expect(fx.trims).toEqual([join(first.path, "target")]);
+  });
+
+  test("a trim that fails gives a warning with its error, and the clone is still given", () => {
+    const first = acquire(fx.paths, "api", "api-264", fx.opts);
+    release(fx.paths, first.clone, "api-264");
+    mkdirSync(join(first.path, "target"));
+    const failing: CloneOpts = { ...fx.opts, trimCargo: () => ({ ok: false, out: "", err: "spawnSync cargo-trim ENOENT" }) };
+    const again = acquire(fx.paths, "api", "api-301", failing);
+    expect(again.clone).toBe("api-eddard-stark");
+    expect(again.warnings).toContain("cargo-trim failed in api-eddard-stark: spawnSync cargo-trim ENOENT");
   });
 
   test("a clone of a repo that is not on GitHub gets a warning: no server rule stops a push to its default branch", () => {

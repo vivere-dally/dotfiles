@@ -29,8 +29,12 @@ export type RepoConfig = {
   mergePolicy?: "self" | "approval";
 };
 
-export type CloneOpts = { docker: (args: string[]) => Result; gh: (args: string[]) => Result };
-export const DEFAULT_CLONE_OPTS: CloneOpts = { docker: (args) => run("docker", args), gh: (args) => run("gh", args) };
+export type CloneOpts = { docker: (args: string[]) => Result; gh: (args: string[]) => Result; trimCargo: (target: string) => Result };
+export const DEFAULT_CLONE_OPTS: CloneOpts = {
+  docker: (args) => run("docker", args),
+  gh: (args) => run("gh", args),
+  trimCargo: (target) => run("cargo-trim", [target]),
+};
 
 const registryFile = (paths: Paths) => join(paths.state, "clones.json");
 const slotsFile = (paths: Paths) => join(paths.machine, "slots.json");
@@ -242,6 +246,11 @@ const prepare = (paths: Paths, clone: Clone, opts: CloneOpts): { slot: number; b
   linkMemory(path, sharedMemoryDir(paths, repo));
   if (config.deny?.length) addDenyRules(path, config.deny);
   warnings.push(...resetSlot(name, opts));
+  const target = join(path, "target");
+  if (existsSync(target)) {
+    const trimmed = opts.trimCargo(target);
+    if (!trimmed.ok) warnings.push(`cargo-trim failed in ${name}: ${trimmed.err}`);
+  }
   if (config.setup) {
     const setup = run("sh", ["-c", config.setup], path);
     if (!setup.ok) throw new Error(`setup of ${name} failed: ${setup.err}`);
@@ -299,7 +308,7 @@ export const leaseClone = (paths: Paths, repo: string, lane: string, pick: Clone
  * Gives a clone of `repo` that no lane holds to `lane`, or makes a new clone when each
  * clone is held. A clean clone comes first. The leftover work of an interrupted lane
  * goes into a stash. The clone ends on a fresh default branch, with an empty `tmp/`,
- * its slot keys in `.env`, its memory linked, and its slot stack reset.
+ * its slot keys in `.env`, its memory linked, its slot stack reset, and its unused Cargo builds trimmed.
  */
 export const acquire = (paths: Paths, repo: string, lane: string, opts: CloneOpts = DEFAULT_CLONE_OPTS): Acquired => {
   const base = join(paths.home, repo);

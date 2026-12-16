@@ -12,6 +12,7 @@ type StatusInput = {
   transcript_path?: string;
   /** Only agy sends it. It is empty before the first turn. */
   conversation_id?: string;
+  cwd?: string;
 };
 
 // Claude Code and agy are the only writers of this stdin, and each field is optional in the type.
@@ -24,8 +25,9 @@ const used = agy ? (input.conversation_id && window?.context_window_size ? (100 
 const transcript = agy
   ? input.conversation_id && join(homedir(), ".gemini", "antigravity-cli", "brain", input.conversation_id, ".system_generated", "logs", "transcript_full.jsonl")
   : input.transcript_path;
-const home = process.env.BELL_LABS_HOME;
-// The home settings of Linus name only the home, thus a session with no role in its home is Linus.
+// The home settings of Linus on Claude Code name only the home, thus a session with no role in its home is Linus.
+// A plain agy has no Bell Labs environment, thus a session in a home folder is Linus.
+const home = process.env.BELL_LABS_HOME ?? (agy ? input.cwd : undefined);
 const session = home ? detectSession(process.env, home) : undefined;
 
 if (session && typeof used === "number") {

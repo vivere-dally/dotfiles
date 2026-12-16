@@ -5,11 +5,11 @@ import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, dijkstraWatch, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
-import { DEFAULT_WRAP_OPTS, halt, harnessAncestor, isLaneRole, kill, peek, PROTOCOL, psRow, registeredSessions, renderRole, resume, type Role, SESSION_SETTINGS, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, wrap, writeLinusSettings } from "../lib/sessions.ts";
+import { AGY_SANDBOX, agyWarnings, DEFAULT_WRAP_OPTS, halt, harnessAncestor, isLaneRole, kill, peek, PROTOCOL, psRow, registeredSessions, renderRole, resume, type Role, SESSION_SETTINGS, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, wrap, writeAgyRules, writeLinusSettings } from "../lib/sessions.ts";
 import { type Harness, HARNESSES, isDifficulty, isHarness, loadModels, modelsMarkdown, profileFor, recordLinus } from "../lib/rungs.ts";
 import { writeAgyAgents, writePiAgents } from "../lib/pi-agents.ts";
 import { judgePush } from "../lib/push-guard.ts";
-import { agyHookAnswer, type AgyHookInput } from "../lib/agy-hook.ts";
+import { type AgyHookAnswer, agyHookAnswer, type AgyHookInput } from "../lib/agy-hook.ts";
 import { checkFindings, reviewAgent, reviewCodex, reviewTheo } from "../lib/review.ts";
 import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.ts";
 import { existsSync, readFileSync } from "node:fs";
@@ -21,7 +21,7 @@ import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 
 const USAGE = `Usage: bell-labs <command>
 
-  init                                   Make the state folder, and make plain claude in the home folder start Linus
+  init                                   Make the state folder, and make plain claude or agy in the home folder start Linus
   start [--harness <claude|pi|agy>]      What each Linus session runs first: init, tmp weekly, then the prompt of Linus,
                                          the protocol, the handover, the open cards, the pending events, and the sessions.
                                          Records the harness of Linus, whose default profile a spawn takes
@@ -117,7 +117,7 @@ const main = async (all: string[]): Promise<unknown> => {
   }
   switch (command) {
     case "init":
-      return { made: init(paths), settings: writeLinusSettings(paths) };
+      return { made: init(paths), settings: writeLinusSettings(paths), warnings: writeAgyRules(paths.home, "linus") };
     case "start":
       return startText(paths, harnessFlag ?? "claude");
     case "models": {
@@ -270,7 +270,7 @@ const section = (title: string, file: string): string =>
   `## ${title}\n\n${existsSync(file) ? readFileSync(file, "utf8").trim() || "(empty)" : "(missing)"}`;
 
 /**
- * The output of the SessionStart hook of Linus in Claude Code, and of the `bell-labs`
+ * The output of the SessionStart hook of Linus in Claude Code and in agy, and of the `bell-labs`
  * extension in Pi. Each harness adds it to the context of the session. The harness of Linus
  * goes into the state folder, and a spawn without `--profile` takes the default profile of that harness.
  */
@@ -283,15 +283,16 @@ const startText = (paths: Paths, harness: Harness): string => {
   if (role && role !== "linus") return "";
   recordLinus(paths, harness);
   if (harness === "claude") writeLinusSettings(paths);
+  const warnings = harness === "claude" ? statusLineWarnings() : harness === "agy" ? [...writeAgyRules(paths.home, "linus"), ...agyWarnings()] : [];
   const cleaned = weeklyTmpClean(paths);
   const events = pending(paths);
-  const warnings = harness === "claude" ? statusLineWarnings() : [];
   return [
     "# Bell Labs start",
     `Home: ${paths.home}. ${cleaned ? "The weekly cleanup deleted tmp/." : "The weekly cleanup of tmp/ is not due."}`,
     ...(warnings.length ? [`## Warnings for the user\n\n${warnings.map((w) => `- ${w}`).join("\n")}`] : []),
     renderRole("linus", harness),
     readFileSync(PROTOCOL, "utf8").trim(),
+    ...(harness === "agy" ? [AGY_SANDBOX] : []),
     section("Handover", join(paths.state, "handover.md")),
     section("Open cards", join(paths.state, "cards.md")),
     `## Pending events\n\n${events.length ? events.map((e) => `- ${e.id}: ${e.lane} ${e.status}`).join("\n") : "(none)"}`,
@@ -355,11 +356,12 @@ const guardPush = async (): Promise<void> => {
 
 /** agy fails open when a hook crashes or prints an answer that it does not know, thus each error also answers `{}`. */
 const agyHook = async (): Promise<void> => {
-  let answer: Record<string, string> = {};
+  let answer: AgyHookAnswer = {};
   try {
     const deny = (JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions?: { deny?: string[] } }).permissions?.deny ?? [];
     // agy is the only writer of this stdin, and the answer reads each field as optional.
-    answer = agyHookAnswer(JSON.parse(await Bun.stdin.text()) as AgyHookInput, process.env, deny);
+    const input = JSON.parse(await Bun.stdin.text()) as AgyHookInput;
+    answer = agyHookAnswer(input, process.env, { denyRules: deny, startText: (home) => startText(pathsFor(home, join(homedir(), ".bell-labs")), "agy") });
   } catch {
     // No decision: the tool runs.
   }

@@ -8,13 +8,23 @@ export type AgyHookInput = {
   toolCall?: { name?: string; args?: { CommandLine?: unknown; Cwd?: unknown; BypassSandbox?: unknown } };
 };
 
+export type AgyHookOpts = {
+  denyRules: string[];
+  /** The start text of the Linus of a home: `bell-labs start --harness agy`. */
+  startText: (home: string) => string;
+};
+
+export type AgyHookAnswer = { decision?: "deny"; reason?: string; injectSteps?: { systemMessage: { systemMessage: string } }[] };
+
 /**
  * The answer of `bell-labs agy-hook` to one hook event of agy. agy parses an answer strictly, and an
- * answer with an unknown key fails open, thus each answer is a deny or `{}`. A deny holds also under
- * `--dangerously-skip-permissions`, the flag of each spawned session. Only a Bell Labs session gets a
- * deny: the hook is in the global hooks file of the user, and each plain agy session runs it too.
+ * answer with an unknown key fails open, thus each answer is a deny, the start text, or `{}`. A deny
+ * holds also under `--dangerously-skip-permissions`, the flag of each spawned session. Only a Bell Labs
+ * session gets an answer: the hook is in the global hooks file of the user, and each plain agy session
+ * runs it too.
  */
-export const agyHookAnswer = (input: AgyHookInput, env: Record<string, string | undefined>, denyRules: string[]): Record<string, string> => {
+export const agyHookAnswer = (input: AgyHookInput, env: Record<string, string | undefined>, opts: AgyHookOpts): AgyHookAnswer => {
+  if (input.hookEventName === "SessionStart") return linusStart(input, env, opts);
   if (input.hookEventName !== "PreToolUse" || input.toolCall?.name !== "run_command") return {};
   const command = input.toolCall.args?.CommandLine;
   if (typeof command !== "string") return {};
@@ -27,10 +37,21 @@ export const agyHookAnswer = (input: AgyHookInput, env: Record<string, string | 
   const sessionCwd = input.cwd;
   const session = sessionCwd ? detectSession(env, sessionCwd) : env.BELL_LABS_ROLE ? detectSession(env, "") : undefined;
   if (!session && env.BELL_LABS_ROLE !== "review") return {};
-  const rule = deniedBy(command, denyMatchers(denyRules));
+  const rule = deniedBy(command, denyMatchers(opts.denyRules));
   if (rule) return { decision: "deny", reason: `Bell Labs denies this command (${rule})` };
   // The flag of the session lets a lease push run, thus only the deny of the push guard applies here.
   const pushCwd = typeof input.toolCall.args?.Cwd === "string" ? input.toolCall.args.Cwd : sessionCwd;
   const push = pushCwd && command.includes("--force-with-lease") ? judgePush(command, pushCwd) : undefined;
   return push?.decision === "deny" ? { decision: "deny", reason: push.reason } : {};
+};
+
+/**
+ * The user starts Linus with a plain agy in the home folder. A spawned session in that folder has its role in
+ * its environment, and gets its prompt from its agent file. agy adds the message after the first message of the
+ * user, and it keeps about 49 KB of it.
+ */
+const linusStart = (input: AgyHookInput, env: Record<string, string | undefined>, opts: AgyHookOpts): AgyHookAnswer => {
+  const session = input.cwd && !env.BELL_LABS_ROLE ? detectSession(env, input.cwd) : undefined;
+  const text = session?.role === "linus" ? opts.startText(session.home) : "";
+  return text ? { injectSteps: [{ systemMessage: { systemMessage: text } }] } : {};
 };

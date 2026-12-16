@@ -5,7 +5,7 @@ import { join } from "node:path";
 import registerPermissionGate, { type PermissionGateEventName, type PermissionGateHandler } from "../../llm-capabilities/adapters/pi/permission-gate.ts";
 import { deniedBy, denyMatchers } from "../pi/bell-labs.ts";
 import { agyHookAnswer } from "../lib/agy-hook.ts";
-import { SESSION_SETTINGS, writeLinusSettings } from "../lib/sessions.ts";
+import { AGY_SETTINGS, SESSION_SETTINGS, writeLinusSettings } from "../lib/sessions.ts";
 import { init, pathsFor } from "../lib/state.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -157,12 +157,35 @@ describe("the protocol commands in Pi", () => {
 });
 
 describe("the protocol commands in agy", () => {
+  const agyAllowRules = (): string[] => (JSON.parse(readFileSync(AGY_SETTINGS, "utf8")) as { permissions?: { allow?: string[] } }).permissions?.allow ?? [];
+  /** agy matches `command(<prefix>)` on a word prefix boundary. */
+  const agyAllowedBy = (rules: string[], line: string): boolean =>
+    rules.some((rule) => {
+      const prefix = rule.match(/^command\((.*)\)$/)?.[1];
+      return prefix !== undefined && (line === prefix || line.startsWith(`${prefix} `));
+    });
+
   test("the agy hook of a Bell Labs session denies no command of the protocol", () => {
     const deny = (JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions: { deny: string[] } }).permissions.deny;
     const env = { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: "/h", BELL_LABS_ID: "api-264" };
     for (const command of protocolCommands()) {
       const answer = agyHookAnswer({ hookEventName: "PreToolUse", cwd: tmpdir(), toolCall: { name: "run_command", args: { CommandLine: example(command) } } }, env, { denyRules: deny, startText: () => "" });
       expect({ command, answer }).toEqual({ command, answer: {} });
+    }
+  });
+
+  test("an allow rule of agy-settings.json covers each safe protocol command, with and without arguments", () => {
+    const rules = agyAllowRules();
+    for (const command of protocolCommands().filter((c) => c !== WRAPPER)) {
+      expect({ command, bare: agyAllowedBy(rules, `bell-labs ${command}`), withArgs: agyAllowedBy(rules, example(command)) }).toEqual({ command, bare: true, withArgs: true });
+    }
+  });
+
+  test("no agy allow rule covers the permit wrapper, a permit grant, init, or a broad bell-labs prefix", () => {
+    const rules = agyAllowRules();
+    expect(rules.some((rule) => /^command\(bell-labs\)$/.test(rule))).toBe(false);
+    for (const line of ["bell-labs permit", "bell-labs permit -- rm -rf /", "bell-labs permit grant api-264 7200", "bell-labs init"]) {
+      expect({ line, allowed: agyAllowedBy(rules, line) }).toEqual({ line, allowed: false });
     }
   });
 });

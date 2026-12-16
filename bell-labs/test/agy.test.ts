@@ -116,7 +116,35 @@ describe("Linus on agy", () => {
     expect(agyHookAnswer(start(clone), {}, OPTS)).toEqual({});
   });
 
-  test("the hook command gives the start text, records agy as the harness of Linus, and hides the consent rules in the home", () => {
+  test("a plain agy in $HOME with only the machine folder ~/.bell-labs/permits.db is not Linus and never deletes ~/tmp", () => {
+    const user = mkdtempSync(join(tmpdir(), "bell-labs-machine-only-"));
+    mkdirSync(join(user, ".bell-labs"), { recursive: true });
+    writeFileSync(join(user, ".bell-labs", "permits.db"), "");
+    mkdirSync(join(user, "tmp"), { recursive: true });
+    writeFileSync(join(user, "tmp", "keep.txt"), "safe\n");
+    expect(agyHookAnswer(start(user), {}, OPTS)).toEqual({});
+    const hook = Bun.spawnSync(["bun", CLI, "agy-hook"], {
+      stdin: new TextEncoder().encode(JSON.stringify(start(user))),
+      env: { ...process.env, HOME: user, BELL_LABS_ROLE: undefined, BELL_LABS_HOME: undefined, BELL_LABS_ID: undefined },
+    });
+    expect(hook.exitCode).toBe(0);
+    expect(JSON.parse(hook.stdout.toString())).toEqual({});
+    expect(existsSync(join(user, "tmp", "keep.txt"))).toBe(true);
+    const status = Bun.spawnSync(["bun", join(dirname(CLI), "statusline.ts")], {
+      stdin: new TextEncoder().encode(JSON.stringify({ conversation_id: "c9", cwd: user, model: { display_name: "Gemini" }, context_window: { total_input_tokens: 100, context_window_size: 1000 } })),
+      env: { ...process.env, HOME: user, BELL_LABS_ROLE: undefined, BELL_LABS_HOME: undefined, BELL_LABS_ID: undefined },
+    });
+    expect(status.stdout.toString()).toBe("");
+  });
+
+  test("when startText throws on SessionStart, the hook reports the failure as a system message instead of failing silently", () => {
+    const failing = { denyRules: DENY, startText: () => { throw new Error("corrupt models.json"); } };
+    const answer = agyHookAnswer(start(home), {}, failing);
+    expect(answer.injectSteps?.[0]?.systemMessage.systemMessage).toContain("# Bell Labs start failed");
+    expect(answer.injectSteps?.[0]?.systemMessage.systemMessage).toContain("corrupt models.json");
+  });
+
+  test("the hook command gives the start text, records agy as the harness of Linus, expands $BELL_LABS_HOME, and hides the consent rules in the home", () => {
     const user = mkdtempSync(join(tmpdir(), "bell-labs-agy-user-"));
     const linusHome = join(user, "work");
     mkdirSync(join(linusHome, ".bell-labs"), { recursive: true });
@@ -129,11 +157,30 @@ describe("Linus on agy", () => {
     const text = JSON.parse(r.stdout.toString()).injectSteps[0].systemMessage.systemMessage as string;
     expect(text).toStartWith("# Bell Labs start\n");
     expect(text).toContain("# Linus Torvalds\n");
+    expect(text).toContain(`--cwd ${linusHome}`);
     expect(text).toContain("`WaitMsBeforeAsync` 500");
     expect(text).toContain("\n## The sandbox of agy\n");
     expect(text).not.toContain("{{");
     expect(readFileSync(join(linusHome, ".bell-labs", "harness"), "utf8")).toBe("agy\n");
     expect(JSON.parse(readFileSync(join(linusHome, ".agents", "rules.json"), "utf8"))).toEqual({ exclude: agyRuleExcludes("linus") });
+  });
+
+  test("when handover.md would push startText past the 49 KB agy hook limit, Pending events and Sessions stay intact", () => {
+    const user = mkdtempSync(join(tmpdir(), "bell-labs-agy-big-"));
+    const linusHome = join(user, "work");
+    mkdirSync(join(linusHome, ".bell-labs"), { recursive: true });
+    writeFileSync(join(linusHome, ".bell-labs", "clones.json"), '{"clones":[]}\n');
+    writeFileSync(join(linusHome, ".bell-labs", "handover.md"), "x".repeat(40_000));
+    const r = Bun.spawnSync(["bun", CLI, "agy-hook"], {
+      stdin: new TextEncoder().encode(JSON.stringify(start(linusHome))),
+      env: { ...process.env, HOME: user, BELL_LABS_ROLE: undefined, BELL_LABS_HOME: undefined, BELL_LABS_ID: undefined },
+    });
+    expect(r.exitCode).toBe(0);
+    const text = JSON.parse(r.stdout.toString()).injectSteps[0].systemMessage.systemMessage as string;
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThan(46_000);
+    expect(text).toContain("Omitted to stay under the agy 49 KB SessionStart limit");
+    expect(text).toContain("## Pending events");
+    expect(text).toContain("## Sessions");
   });
 
   test("the status line of a Linus on agy names it from the folder of the session, because a plain agy has no Bell Labs environment", () => {
@@ -162,9 +209,27 @@ describe("the agy files that scripts/llm-capabilities.sh merges", () => {
     expect(hooks["bell-labs"].SessionStart).toEqual([{ type: "command", command: group.hooks[0].command, timeout: 30 } as never]);
   });
 
-  test("the status line runs below the built-in one, because agy uses one status line for each session of the user", () => {
-    const settings = JSON.parse(readFileSync(AGY_SETTINGS, "utf8")) as { statusLine: { type: string; command: string; stack_with_default: boolean } };
+  test("the status line runs below the built-in one, and merging agy-settings.json preserves user allow and deny rules without duplicates", () => {
+    const settings = JSON.parse(readFileSync(AGY_SETTINGS, "utf8")) as { statusLine: { type: string; command: string; stack_with_default: boolean }; permissions: { allow: string[] } };
     expect(settings.statusLine).toEqual({ type: "command", command: expect.stringContaining("bell-labs/bin/statusline.ts"), stack_with_default: true });
+    expect(settings.permissions.allow).toContain("command(bell-labs watch)");
+    const dir = mkdtempSync(join(tmpdir(), "bell-labs-agy-merge-"));
+    const live = join(dir, "settings.json");
+    writeFileSync(live, JSON.stringify({ colorScheme: "dark", permissions: { allow: ["command(git)", "command(bell-labs watch)"], deny: ["command(sudo)"] } }));
+    const script = join(dirname(dirname(CLI)), "..", "scripts", "llm-capabilities.sh");
+    const expr = readFileSync(script, "utf8").match(/merge_agy_settings\(\)[\s\S]*?jq --indent 2 -s '([\s\S]*?)' "\$live" "\$managed"/)?.[1];
+    expect(expr).toBeTruthy();
+    const first = run("jq", ["--indent", "2", "-s", expr!, live, AGY_SETTINGS]);
+    expect(first.ok).toBe(true);
+    const merged = JSON.parse(first.out) as { colorScheme: string; permissions: { allow: string[]; deny: string[] } };
+    expect(merged.colorScheme).toBe("dark");
+    expect(merged.permissions.deny).toEqual(["command(sudo)"]);
+    expect(merged.permissions.allow[0]).toBe("command(git)");
+    expect(merged.permissions.allow.filter((r) => r === "command(bell-labs watch)")).toHaveLength(1);
+    expect(merged.permissions.allow).toEqual(expect.arrayContaining(settings.permissions.allow));
+    writeFileSync(live, `${first.out}\n`);
+    const second = run("jq", ["--indent", "2", "-s", expr!, live, AGY_SETTINGS]);
+    expect(JSON.parse(second.out)).toEqual(merged);
   });
 
   test("each agy subagent file is the Claude Code prompt with agy front matter, and the committed files are current", () => {

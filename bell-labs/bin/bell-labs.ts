@@ -269,6 +269,9 @@ const main = async (all: string[]): Promise<unknown> => {
 const section = (title: string, file: string): string =>
   `## ${title}\n\n${existsSync(file) ? readFileSync(file, "utf8").trim() || "(empty)" : "(missing)"}`;
 
+/** agy keeps about 49 KB of a SessionStart systemMessage; trim large state files before that cap so events stay intact. */
+const AGY_START_MAX_BYTES = 46_000;
+
 /**
  * The output of the SessionStart hook of Linus in Claude Code and in agy, and of the `bell-labs`
  * extension in Pi. Each harness adds it to the context of the session. The harness of Linus
@@ -286,18 +289,28 @@ const startText = (paths: Paths, harness: Harness): string => {
   const warnings = harness === "claude" ? statusLineWarnings() : harness === "agy" ? [...writeAgyRules(paths.home, "linus"), ...agyWarnings()] : [];
   const cleaned = weeklyTmpClean(paths);
   const events = pending(paths);
-  return [
-    "# Bell Labs start",
-    `Home: ${paths.home}. ${cleaned ? "The weekly cleanup deleted tmp/." : "The weekly cleanup of tmp/ is not due."}`,
-    ...(warnings.length ? [`## Warnings for the user\n\n${warnings.map((w) => `- ${w}`).join("\n")}`] : []),
-    renderRole("linus", harness),
-    readFileSync(PROTOCOL, "utf8").trim(),
-    ...(harness === "agy" ? [AGY_SANDBOX] : []),
-    section("Handover", join(paths.state, "handover.md")),
-    section("Open cards", join(paths.state, "cards.md")),
-    `## Pending events\n\n${events.length ? events.map((e) => `- ${e.id}: ${e.lane} ${e.status}`).join("\n") : "(none)"}`,
-    `## Sessions\n\n${sessionsMarkdown(paths)}`,
-  ].join("\n\n");
+  const linusPrompt = harness === "agy" ? renderRole("linus", harness).replaceAll("$BELL_LABS_HOME", paths.home) : renderRole("linus", harness);
+  const handoverFile = join(paths.state, "handover.md");
+  const cardsFile = join(paths.state, "cards.md");
+  const assemble = (handover: string, cards: string) =>
+    [
+      "# Bell Labs start",
+      `Home: ${paths.home}. ${cleaned ? "The weekly cleanup deleted tmp/." : "The weekly cleanup of tmp/ is not due."}`,
+      ...(warnings.length ? [`## Warnings for the user\n\n${warnings.map((w) => `- ${w}`).join("\n")}`] : []),
+      linusPrompt,
+      readFileSync(PROTOCOL, "utf8").trim(),
+      ...(harness === "agy" ? [AGY_SANDBOX] : []),
+      handover,
+      cards,
+      `## Pending events\n\n${events.length ? events.map((e) => `- ${e.id}: ${e.lane} ${e.status}`).join("\n") : "(none)"}`,
+      `## Sessions\n\n${sessionsMarkdown(paths)}`,
+    ].join("\n\n");
+  const full = assemble(section("Handover", handoverFile), section("Open cards", cardsFile));
+  if (harness !== "agy" || Buffer.byteLength(full, "utf8") <= AGY_START_MAX_BYTES) return full;
+  return assemble(
+    `## Handover\n\n(Omitted to stay under the agy 49 KB SessionStart limit. Read ${handoverFile}.)`,
+    `## Open cards\n\n(Omitted to stay under the agy 49 KB SessionStart limit. Read ${cardsFile}.)`,
+  );
 };
 
 const defaultPrompt = (paths: Paths, role: Role, id: string): string =>

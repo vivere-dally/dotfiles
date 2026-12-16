@@ -243,6 +243,40 @@ if [[ $(readlink "$CODEX_SYSTEM" 2>/dev/null) != "$STABLE/src/settings/codex/con
     fi
 fi
 
+# Like merge_json_file, but preserves existing permissions.allow entries in order
+# and appends any missing managed entries so agy keeps the allow list of the user.
+merge_agy_settings() {
+    local live=$1 managed=$2 tmp
+    if ours "$live"; then
+        rm "$live"
+    elif [[ -L $live ]]; then
+        move_aside "$live"
+    fi
+    if [[ -f $live ]]; then
+        tmp=$(mktemp "$live.XXXXXX")
+        if jq --indent 2 -s '
+            .[0] as $live | .[1] as $managed | ($live * $managed) as $merged
+            | if ($live.permissions.allow // null) != null or ($managed.permissions.allow // null) != null then
+                $merged
+                | .permissions.allow = (
+                    (($live.permissions.allow // []) + ($managed.permissions.allow // []))
+                    | reduce .[] as $item ([]; if index($item) then . else . + [$item] end)
+                  )
+              else
+                $merged
+              end
+        ' "$live" "$managed" >"$tmp"; then
+            chmod 600 "$tmp"
+            mv "$tmp" "$live"
+        else
+            rm -f "$tmp"
+            echo "agy: $live is not valid JSON, thus it stays as it is." >&2
+        fi
+    else
+        install -m 600 "$managed" "$live"
+    fi
+}
+
 # agy (Antigravity): copies, because agy denies a read through a link that points out
 # of its config folder ("hardcoded system protection boundary rule"). The list of the
 # copies from the last run lets a deleted skill or rule leave as well.
@@ -286,9 +320,10 @@ if [[ -d $AGY_CONFIG || -d $HOME/.gemini/antigravity-cli ]]; then
     mv "$AGY_OWNED.new" "$AGY_OWNED"
     merge_json_file "$AGY_CONFIG/hooks.json" "$SRC/adapters/agy/hooks.json" agy
     merge_json_file "$AGY_CONFIG/hooks.json" "$DOTFILES/bell-labs/settings/agy-hooks.json" agy
-    # agy uses one status line for each session. Bell Labs adds its line below the built-in one.
+    # agy uses one status line and one settings file for each session. Bell Labs adds
+    # its line below the built-in one and appends its safe subcommand allow rules.
     mkdir -p "$HOME/.gemini/antigravity-cli"
-    merge_json_file "$HOME/.gemini/antigravity-cli/settings.json" "$DOTFILES/bell-labs/settings/agy-settings.json" agy
+    merge_agy_settings "$HOME/.gemini/antigravity-cli/settings.json" "$DOTFILES/bell-labs/settings/agy-settings.json"
 else
     echo "agy: $AGY_CONFIG does not exist. Run scripts/install-agy.sh and agy login, then this script again."
 fi

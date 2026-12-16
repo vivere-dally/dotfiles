@@ -3,5 +3,35 @@
     "type": "command",
     "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/statusline.ts\"",
     "stack_with_default": true
+  },
+  "permissions": {
+    "allow": [
+      "command(bell-labs clone acquire)",
+      "command(bell-labs clone release)",
+      "command(bell-labs dijkstra-watch)",
+      "command(bell-labs events ack)",
+      "command(bell-labs findings check)",
+      "command(bell-labs halt)",
+      "command(bell-labs help)",
+      "command(bell-labs kill)",
+      "command(bell-labs land)",
+      "command(bell-labs models)",
+      "command(bell-labs panel)",
+      "command(bell-labs peek)",
+      "command(bell-labs permit status)",
+      "command(bell-labs resume)",
+      "command(bell-labs review agent)",
+      "command(bell-labs review codex)",
+      "command(bell-labs review theo)",
+      "command(bell-labs revert)",
+      "command(bell-labs sessions)",
+      "command(bell-labs spawn)",
+      "command(bell-labs start)",
+      "command(bell-labs steer)",
+      "command(bell-labs teardown)",
+      "command(bell-labs verify)",
+      "command(bell-labs watch)",
+      "command(bell-labs wrap)"
+    ]
   }
 }

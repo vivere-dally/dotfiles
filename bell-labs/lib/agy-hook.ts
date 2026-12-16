@@ -52,6 +52,12 @@ export const agyHookAnswer = (input: AgyHookInput, env: Record<string, string | 
  */
 const linusStart = (input: AgyHookInput, env: Record<string, string | undefined>, opts: AgyHookOpts): AgyHookAnswer => {
   const session = input.cwd && !env.BELL_LABS_ROLE ? detectSession(env, input.cwd) : undefined;
-  const text = session?.role === "linus" ? opts.startText(session.home) : "";
-  return text ? { injectSteps: [{ systemMessage: { systemMessage: text } }] } : {};
+  if (session?.role !== "linus") return {};
+  try {
+    const text = opts.startText(session.home);
+    return text ? { injectSteps: [{ systemMessage: { systemMessage: text } }] } : {};
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { injectSteps: [{ systemMessage: { systemMessage: `# Bell Labs start failed\n\nHome: ${session.home}\nError: ${message}\n\nTell the user that Bell Labs could not start Linus, and give this error.` } }] };
+  }
 };

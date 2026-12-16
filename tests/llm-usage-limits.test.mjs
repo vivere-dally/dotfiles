@@ -12,6 +12,7 @@ import { collectLimits, parseAgyUsage, parseZaiLimits, renderLimits } from '../.
 
 const run = promisify(execFile)
 const LIMITS_PATH = fileURLToPath(new URL('../.local/lib/llm-usage/limits.mjs', import.meta.url))
+const BIN_PATH = fileURLToPath(new URL('../.local/bin/llm-usage', import.meta.url))
 const HOUR = 3_600_000
 
 function isolatedEnv(root, extra = {}) {
@@ -219,4 +220,26 @@ test('a non-positive --watch interval falls back to 60 seconds instead of spinni
   })
 
   assert.equal(lines.length, 1)
+})
+
+test('llm-usage limits finds node through NVM_DIR when PATH has only system directories', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'llm-usage-limits-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const nvmDir = join(root, '.nvm')
+  await mkdir(nvmDir, { recursive: true })
+  await writeFile(
+    join(nvmDir, 'nvm.sh'),
+    'nvm() { if [[ $1 == which && $2 == default ]]; then printf "%s\\n" "$TEST_NODE"; fi; }\n',
+  )
+
+  const { stdout } = await run(BIN_PATH, ['limits', '--json'], {
+    env: isolatedEnv(root, {
+      PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+      NVM_DIR: nvmDir,
+      TEST_NODE: process.execPath,
+    }),
+    timeout: 10_000,
+  })
+  const rows = JSON.parse(stdout)
+  assert.deepEqual(rows.map((r) => r.provider), ['Claude', 'z.ai', 'agy'])
 })

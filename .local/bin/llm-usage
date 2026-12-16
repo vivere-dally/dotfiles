@@ -4,22 +4,56 @@ set -euo pipefail
 # Keep reports stable across machines and across ccusage releases.
 readonly CCUSAGE_VERSION=20.0.23
 
+# GUI launchers such as Rex run with launchd's minimal PATH, without Homebrew or nvm.
+find_node() {
+    if command -v node >/dev/null 2>&1; then
+        command -v node
+        return
+    fi
+    local candidate
+    for candidate in "$HOME/homebrew/bin/node" /opt/homebrew/bin/node /usr/local/bin/node; do
+        if [[ -x $candidate ]]; then
+            printf '%s\n' "$candidate"
+            return
+        fi
+    done
+    export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+    if [[ -s $NVM_DIR/nvm.sh ]]; then
+        set +u
+        # shellcheck source=/dev/null
+        . "$NVM_DIR/nvm.sh"
+        set -u
+        local nvm_node
+        if nvm_node=$(nvm which default 2>/dev/null) && [[ -x $nvm_node ]]; then
+            printf '%s\n' "$nvm_node"
+            return
+        fi
+    fi
+    return 1
+}
+
 if [[ ${1:-} == limits ]]; then
     shift
-    command -v node >/dev/null 2>&1 || {
+    node_bin=$(find_node) || {
         echo "llm-usage limits: node is required" >&2
         exit 127
     }
-    exec node "$(dirname "${BASH_SOURCE[0]}")/../lib/llm-usage/limits.mjs" "$@"
+    exec "$node_bin" "$(dirname "${BASH_SOURCE[0]}")/../lib/llm-usage/limits.mjs" "$@"
 fi
 
 if [[ ${1:-} == dashboard ]]; then
     shift
-    if ! command -v node >/dev/null 2>&1; then
+    node_bin=$(find_node) || {
         echo "llm-usage dashboard: node is required" >&2
         exit 127
+    }
+    exec "$node_bin" "$(dirname "${BASH_SOURCE[0]}")/../lib/llm-usage/dashboard.mjs" "$@"
+fi
+
+if ! command -v npx >/dev/null 2>&1; then
+    if node_bin=$(find_node); then
+        export PATH="$(dirname "$node_bin"):$PATH"
     fi
-    exec node "$(dirname "${BASH_SOURCE[0]}")/../lib/llm-usage/dashboard.mjs" "$@"
 fi
 
 if ! command -v npx >/dev/null 2>&1; then

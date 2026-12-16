@@ -621,6 +621,20 @@ describe("spawn on an agy profile", () => {
     expect(existsSync(agentFile("api-264"))).toBe(false);
   });
 
+  test("an agy session sets AGY_CLI_AUTO_COMPACT_OVERRIDE=90% so auto-compaction does not race the 40% restart, and teardown clears stale context", () => {
+    const agy = fakeClaude("agy-compact-env", 'echo "COMPACT=$AGY_CLI_AUTO_COMPACT_OVERRIDE"; exec sleep 300');
+    const o: SessionOpts = { ...opts(agy, (cmd) => cmd === "sleep"), programs: { claude: "false", pi: "false", agy } };
+    const clone = repo();
+    mkdirSync(join(paths.state, "context"), { recursive: true });
+    writeFileSync(join(paths.state, "context", "api-269"), "43\n");
+    spawn(paths, { role: "ken", id: "api-269", cwd: clone, profile: "gemini", difficulty: "easy" }, o);
+    expect(existsSync(join(paths.state, "context", "api-269"))).toBe(false);
+    expect(peek(paths, "api-269", 20, o)).toContain("COMPACT=90%");
+    writeFileSync(join(paths.state, "context", "api-269"), "41\n");
+    teardown(paths, "api-269", o);
+    expect(existsSync(join(paths.state, "context", "api-269"))).toBe(false);
+  });
+
   test("the clone hides the consent and conversation rules of the user from a Ken, and git ignores the rules file", () => {
     const clone = repo();
     spawn(paths, { role: "ken", id: "api-265", cwd: clone, profile: "gemini", difficulty: "easy" }, echoAgy("agy-rules"));
@@ -825,6 +839,23 @@ describe("events", () => {
     expect(r.stdout.toString().trim()).toBe("ken api-264 · Gemini 4 Carbon (High) · ctx 40%");
     expect(readFileSync(join(paths.state, "context", "api-264"), "utf8")).toBe("40\n");
     expect(readFileSync(join(paths.state, "transcript", "api-264"), "utf8")).toBe(`${join(user, ".gemini", "antigravity-cli", "brain", "c0nv", ".system_generated", "logs", "transcript_full.jsonl")}\n`);
+  });
+
+  test("when an agy conversation compacts itself, the status line keeps its peak context and resets on a new conversation", () => {
+    const user = join(paths.home, "user");
+    const runStatus = (conversation_id: string, total_input_tokens: number) =>
+      Bun.spawnSync(["bun", join(import.meta.dir, "..", "bin", "statusline.ts")], {
+        stdin: new TextEncoder().encode(
+          JSON.stringify({ conversation_id, model: { display_name: "Gemini 4 Neon (High)" }, context_window: { total_input_tokens, context_window_size: 1_048_576 } }),
+        ),
+        env: { ...process.env, HOME: user, BELL_LABS_HOME: paths.home, BELL_LABS_ID: "api-270", BELL_LABS_ROLE: "ken" },
+      });
+    runStatus("conv-a", 450_888);
+    expect(readFileSync(join(paths.state, "context", "api-270"), "utf8")).toBe("43\n");
+    runStatus("conv-a", 41_943);
+    expect(readFileSync(join(paths.state, "context", "api-270"), "utf8")).toBe("43\n");
+    runStatus("conv-b", 41_943);
+    expect(readFileSync(join(paths.state, "context", "api-270"), "utf8")).toBe("4\n");
   });
 
   test("before the first turn, an agy session records nothing, and an agy session outside Bell Labs adds no text to the built-in line", () => {

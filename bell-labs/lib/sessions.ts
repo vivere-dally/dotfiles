@@ -426,9 +426,20 @@ export const piArgs = (a: LaunchArgs, systemPrompt: string): string[] => [
 /**
  * Nobody answers a confirmation in a Bell Labs pane, thus the Pi permission gate denies
  * instead of asking. A Ken works in its clone and writes its status into the state folder.
+ * agy has no switch to turn auto-compaction off, and its ~512K default ceiling sits too close
+ * to Bell Labs' 40% (~419K) restart mark, so push compaction to 90% so the restart comes first.
  */
 const harnessEnv = (paths: Paths, harness: Harness): Record<string, string> =>
-  harness === "pi" ? { PI_GATE_MODE: "unattended", PI_GATE_WRITE_ROOTS: paths.state } : {};
+  harness === "pi"
+    ? { PI_GATE_MODE: "unattended", PI_GATE_WRITE_ROOTS: paths.state }
+    : harness === "agy"
+      ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: "90%" }
+      : {};
+
+const clearSessionTrace = (paths: Paths, id: string): void => {
+  rmSync(join(paths.state, "context", id), { force: true });
+  rmSync(join(paths.state, "transcript", id), { force: true });
+};
 
 export const muxOf = (kind: MuxKind, opts: SessionOpts): Mux => (kind === "rex" ? rexMux(opts.rex) : tmuxMux(opts.tmux));
 
@@ -487,6 +498,7 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
     const guard = opts.agyGuardError();
     if (guard) throw new Error(guard);
   }
+  clearSessionTrace(paths, a.id);
   const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, harness) };
   const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.id, isLaneRole(a.role) ? choice : undefined);
   if (harness === "claude") trustFolder(a.cwd, opts.claudeConfig);
@@ -602,6 +614,7 @@ export const teardown = (paths: Paths, id: string, opts: SessionOpts = DEFAULT_S
   });
   rmSync(join(paths.state, "prompts", `${id}-${record.harness}.md`), { force: true });
   if (record.harness === "agy") rmSync(agyAgentFile(paths, id, opts), { force: true });
+  clearSessionTrace(paths, id);
   if (isLaneRole(record.role)) appendOutcome(paths, record);
 };
 
@@ -674,6 +687,7 @@ export const kill = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): { 
     muxOf(s.mux, opts).close(s.target);
     rmSync(join(paths.state, "prompts", `${s.id}-${s.harness}.md`), { force: true });
     if (s.harness === "agy") rmSync(agyAgentFile(paths, s.id, opts), { force: true });
+    clearSessionTrace(paths, s.id);
     return s.id;
   });
   writeJson(registryFile(paths), { sessions: [] });

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // The status line of each Bell Labs session. Claude Code and agy send the session data on
 // stdin. The context use goes to the state folder, where the supervisor reads it.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { detectSession } from "../pi/bell-labs.ts";
@@ -30,10 +30,20 @@ const transcript = agy
 const home = process.env.BELL_LABS_HOME ?? (agy ? input.cwd : undefined);
 const session = home ? detectSession(process.env, home) : undefined;
 
+const transcriptFile = session ? join(session.home, ".bell-labs", "transcript", session.id) : undefined;
+const sameConversation = Boolean(transcript && transcriptFile && existsSync(transcriptFile) && readFileSync(transcriptFile, "utf8").trim() === transcript);
+
 if (session && typeof used === "number") {
   const dir = join(session.home, ".bell-labs", "context");
+  const file = join(dir, session.id);
+  let recorded = Math.round(used);
+  // Keep the high-water mark within one conversation so an unexpected compaction cannot hide a 40% restart from Dijkstra.
+  if (sameConversation && existsSync(file)) {
+    const previous = Number(readFileSync(file, "utf8").trim());
+    if (Number.isFinite(previous) && previous > recorded) recorded = previous;
+  }
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, session.id), `${Math.round(used)}\n`);
+  writeFileSync(file, `${recorded}\n`);
 }
 
 // The Dijkstra watcher reads the time of the last write of the transcript, and of each transcript of a subagent beside it.

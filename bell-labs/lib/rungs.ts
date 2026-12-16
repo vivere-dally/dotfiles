@@ -2,8 +2,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Paths } from "./state.ts";
 
-export type Harness = "claude" | "pi";
-export const HARNESSES: Harness[] = ["claude", "pi"];
+export type Harness = "claude" | "pi" | "agy";
+export const HARNESSES: Harness[] = ["claude", "pi", "agy"];
 /** The list is the type, thus the membership check is the type check. */
 export const isHarness = (value: string | undefined): value is Harness => HARNESSES.some((h) => h === value);
 

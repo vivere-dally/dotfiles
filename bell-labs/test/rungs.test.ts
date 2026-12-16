@@ -36,8 +36,17 @@ describe("the shipped profiles", () => {
     expect(glm.dijkstra).toEqual({ model: "zai/glm-5.3-flash", effort: "high" });
   });
 
+  test("gemini: hydrogen for easy, carbon for medium, then neon to xhigh on agy, with a family id and the effort apart", () => {
+    const gemini = profile("gemini");
+    expect(gemini.harness).toBe("agy");
+    expect(gemini.rungs.map((r) => rungName(r.ken))).toEqual(["gemini-4-hydrogen:high", "gemini-4-hydrogen:xhigh", "gemini-4-carbon:high", "gemini-4-neon:high", "gemini-4-neon:xhigh"]);
+    expect(gemini.rungs.map((r) => rungName(r.review))).toEqual(["gemini-4-carbon:high", "gemini-4-neon:high", "gemini-4-neon:xhigh", "gemini-4-neon:xhigh", "gemini-4-neon:xhigh"]);
+    expect(DIFFICULTIES.map((d) => rungOf(gemini, d))).toEqual(["gemini-4-hydrogen:high", "gemini-4-carbon:high", "gemini-4-neon:high", "gemini-4-neon:xhigh"]);
+    expect(gemini.dijkstra).toEqual({ model: "gemini-4-hydrogen", effort: "high" });
+  });
+
   test("each harness has a default profile", () => {
-    expect(SHIPPED.default).toEqual({ claude: "claude", pi: "glm" });
+    expect(SHIPPED.default).toEqual({ claude: "claude", pi: "glm", agy: "gemini" });
   });
 });
 
@@ -96,7 +105,7 @@ describe("the profile of an instance", () => {
   test("without a models.json in the state folder, the instance gets the shipped file", () => {
     const models = loadModels(paths, opts);
     expect(models.file).toBe(shipped);
-    expect(Object.keys(models.profiles)).toEqual(["claude", "glm"]);
+    expect(Object.keys(models.profiles)).toEqual(["claude", "glm", "gemini"]);
   });
 
   test("a models.json in the state folder replaces the shipped file whole, with no merge", () => {

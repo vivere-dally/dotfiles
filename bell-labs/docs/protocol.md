@@ -33,7 +33,7 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | `handover.md` | Linus | What the next Linus must know |
 | `models.json` | The user | The profiles of this instance (section "The rung"). When it exists, it replaces the shipped profiles whole. |
 | `clones.json`, `sessions.json`, `events/`, `halt`, `harness`, `outcomes.md` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. `start` writes the harness of Linus, and the teardown of a Ken adds a row to `outcomes.md`. |
-| `context/<id>` | The status line on Claude Code, the `bell-labs` extension on Pi | The context use of each session, in percent. No command shows it, thus read the file. |
+| `context/<id>` | The status line on Claude Code and on agy, the `bell-labs` extension on Pi | The context use of each session, in percent. No command shows it, thus read the file. |
 
 `bell-labs help` lists the commands.
 

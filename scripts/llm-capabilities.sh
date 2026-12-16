@@ -16,8 +16,9 @@
 #             ste/core.ts, which holds each rule.
 #   agy       agy refuses to read a skill or a rule through a link that points out
 #             of ~/.gemini/config, thus it gets real copies there, and each rule
-#             file has the frontmatter that agy needs. Its STE gate goes into
-#             hooks.json by a merge.
+#             file has the frontmatter that agy needs. Its STE gate and the
+#             Bell Labs hook go into hooks.json by a merge, and the Bell Labs
+#             status line into the agy settings by a merge.
 set -euo pipefail
 
 DOTFILES="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -254,7 +255,7 @@ if [[ -d $AGY_CONFIG || -d $HOME/.gemini/antigravity-cli ]]; then
             [[ -n $rel && $rel != *..* ]] && rm -rf "${AGY_CONFIG:?}/$rel"
         done <"$AGY_OWNED"
     fi
-    mkdir -p "$AGY_CONFIG/skills" "$AGY_CONFIG/rules"
+    mkdir -p "$AGY_CONFIG/skills" "$AGY_CONFIG/rules" "$AGY_CONFIG/agents"
     : >"$AGY_OWNED.new"
     for skill in "$STABLE/agy/skills"/*/; do
         name=$(basename "$skill")
@@ -272,8 +273,22 @@ if [[ -d $AGY_CONFIG || -d $HOME/.gemini/antigravity-cli ]]; then
         install -m 444 "$rule" "$AGY_CONFIG/rules/$name"
         echo "rules/$name" >>"$AGY_OWNED.new"
     done
+    # The subagents of a Bell Labs lane. `bell-labs spawn` writes the agent of each session
+    # into the same folder, and its teardown removes it.
+    for agent in "$SRC/agy/agents"/*.md; do
+        name=$(basename "$agent")
+        if [[ -e $AGY_CONFIG/agents/$name ]]; then
+            move_aside "$AGY_CONFIG/agents/$name"
+        fi
+        install -m 444 "$agent" "$AGY_CONFIG/agents/$name"
+        echo "agents/$name" >>"$AGY_OWNED.new"
+    done
     mv "$AGY_OWNED.new" "$AGY_OWNED"
     merge_json_file "$AGY_CONFIG/hooks.json" "$SRC/adapters/agy/hooks.json" agy
+    merge_json_file "$AGY_CONFIG/hooks.json" "$DOTFILES/bell-labs/settings/agy-hooks.json" agy
+    # agy uses one status line for each session. Bell Labs adds its line below the built-in one.
+    mkdir -p "$HOME/.gemini/antigravity-cli"
+    merge_json_file "$HOME/.gemini/antigravity-cli/settings.json" "$DOTFILES/bell-labs/settings/agy-settings.json" agy
 else
     echo "agy: $AGY_CONFIG does not exist. Run scripts/install-agy.sh and agy login, then this script again."
 fi

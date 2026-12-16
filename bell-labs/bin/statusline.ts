@@ -1,15 +1,29 @@
 #!/usr/bin/env bun
-// The status line of each Bell Labs session. Claude Code sends the session data on
+// The status line of each Bell Labs session. Claude Code and agy send the session data on
 // stdin. The context use goes to the state folder, where the supervisor reads it.
 import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { detectSession } from "../pi/bell-labs.ts";
 
-type StatusInput = { model?: { display_name?: string }; context_window?: { used_percentage?: number | null }; transcript_path?: string };
+type StatusInput = {
+  model?: { display_name?: string };
+  context_window?: { used_percentage?: number | null; total_input_tokens?: number; context_window_size?: number };
+  transcript_path?: string;
+  /** Only agy sends it. It is empty before the first turn. */
+  conversation_id?: string;
+};
 
-// Claude Code is the only writer of this stdin, and each field is optional in the type.
+// Claude Code and agy are the only writers of this stdin, and each field is optional in the type.
 const input = JSON.parse((await Bun.stdin.text()) || "{}") as StatusInput;
-const used = input.context_window?.used_percentage;
+const agy = input.conversation_id !== undefined;
+const window = input.context_window;
+// The `used_percentage` of agy is relative to its compaction ceiling, about half of the window. Claude Code gives the use of the whole window, thus both harnesses restart at the same use.
+const used = agy ? (input.conversation_id && window?.context_window_size ? (100 * (window.total_input_tokens ?? 0)) / window.context_window_size : undefined) : window?.used_percentage;
+// The `transcript_path` of agy names a folder that agy does not write.
+const transcript = agy
+  ? input.conversation_id && join(homedir(), ".gemini", "antigravity-cli", "brain", input.conversation_id, ".system_generated", "logs", "transcript_full.jsonl")
+  : input.transcript_path;
 const home = process.env.BELL_LABS_HOME;
 // The home settings of Linus name only the home, thus a session with no role in its home is Linus.
 const session = home ? detectSession(process.env, home) : undefined;
@@ -21,11 +35,12 @@ if (session && typeof used === "number") {
 }
 
 // The Dijkstra watcher reads the time of the last write of the transcript, and of each transcript of a subagent beside it.
-if (session && input.transcript_path) {
+if (session && transcript) {
   const dir = join(session.home, ".bell-labs", "transcript");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, session.id), `${input.transcript_path}\n`);
+  writeFileSync(join(dir, session.id), `${transcript}\n`);
 }
 
 const parts = [session ? `${session.role} ${session.id}` : "bell-labs", input.model?.display_name, typeof used === "number" ? `ctx ${Math.round(used)}%` : undefined];
-console.log(parts.filter(Boolean).join(" · "));
+// agy runs this command for each session of the user, below its own line, thus a session outside Bell Labs adds no text.
+if (session || !agy) console.log(parts.filter(Boolean).join(" · "));

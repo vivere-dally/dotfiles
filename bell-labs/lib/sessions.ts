@@ -1,10 +1,10 @@
-import { appendFileSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { detectMux, type Mux, type MuxKind, type PaneLook, type Runner, rexMux, tmuxMux } from "./mux.ts";
 import { FINDING_FORMAT } from "./review.ts";
 import { chooseRung, type Choice, DEFAULT_RUNGS_OPTS, DIFFICULTIES, type Difficulty, type Harness, loadModels, profileFor, type Rung, rungName, type RungsOpts } from "./rungs.ts";
-import { readJson, run, update, writeFileAtomic, writeJson, type Paths } from "./state.ts";
+import { excludeLocally, readJson, run, update, writeFileAtomic, writeJson, type Paths } from "./state.ts";
 
 export type Role = "linus" | "dijkstra" | "ken" | "hipp";
 
@@ -32,6 +32,10 @@ export type SessionOpts = {
   rungs: RungsOpts;
   /** The warnings about the files of the status line. */
   statusLineWarnings: () => string[];
+  /** The folder where agy finds an agent by its name. A spawn writes the agent of each agy session there. */
+  agyAgents: string;
+  /** The warnings about the hook and the status line that agy must have from `scripts/llm-capabilities.sh`. */
+  agyWarnings: () => string[];
 };
 
 export const DEFAULT_SESSION_OPTS: SessionOpts = {
@@ -39,18 +43,24 @@ export const DEFAULT_SESSION_OPTS: SessionOpts = {
   rex: (args, input) => run("rex", args, undefined, input),
   current: () => detectMux(process.env),
   claudeConfig: join(process.env.CLAUDE_CONFIG_DIR ?? homedir(), ".claude.json"),
-  programs: { claude: "claude", pi: "pi" },
+  programs: { claude: "claude", pi: "pi", agy: "agy" },
   // Claude Code sets the title of its process to its version, thus tmux shows `2.1.330`.
   // Rex shows the name of the executable, which is also a version for the native install.
-  // Pi runs through Node, thus both show `node`.
-  isAgent: (harness, cmd) => (harness === "claude" ? cmd === "claude" || /^\d+\.\d+\.\d+$/.test(cmd) : cmd === "node" || cmd === "pi"),
+  // Pi runs through Node, thus both show `node`. agy shows `agy`.
+  isAgent: (harness, cmd) =>
+    harness === "claude" ? cmd === "claude" || /^\d+\.\d+\.\d+$/.test(cmd) : harness === "agy" ? cmd === "agy" : cmd === "node" || cmd === "pi",
   sleep: (ms) => Bun.sleepSync(ms),
   spawnTimeoutMs: 20_000,
   rungs: DEFAULT_RUNGS_OPTS,
   statusLineWarnings: () => statusLineWarnings(),
+  agyAgents: join(homedir(), ".gemini", "config", "agents"),
+  agyWarnings: () => agyWarnings(),
 };
 
 export const SESSION_SETTINGS = join(dirname(import.meta.dir), "settings", "session.json");
+/** `scripts/llm-capabilities.sh` merges these into the global hooks and settings of agy, which agy rewrites itself. */
+export const AGY_HOOKS = join(dirname(import.meta.dir), "settings", "agy-hooks.json");
+export const AGY_SETTINGS = join(dirname(import.meta.dir), "settings", "agy-settings.json");
 export const PROTOCOL = join(dirname(import.meta.dir), "docs", "protocol.md");
 
 /**
@@ -79,10 +89,20 @@ const CODEX =
 /** The lines that each role prompt shares, kept in code so that a command and a prompt use one text. */
 const COMMON_TEXT: Record<string, string> = { finding_format: FINDING_FORMAT };
 
+const AGENT_REVIEWERS = 'run them as agents, each on the model and the effort of the section "Your rung" of your prompt.';
+
+/** agy starts a new turn when a background command ends, and the user can type while it runs. */
+const AGY_BACKGROUND = "with the `run_command` tool and `WaitMsBeforeAsync` 500, so that it runs in the background and its end wakes you. Never add `&`: then its end wakes nobody";
+
+/** The OpenSpec skills of a repo are in `.claude/skills/`, and only Claude Code loads them. */
+const OPSX_SKILL_FILES =
+  "An `opsx:<name>` step is an OpenSpec skill of the repo, and {{harness}} does not load it. Read the `SKILL.md` of the matching `openspec-*` skill (for example `.claude/skills/openspec-explore/`, `openspec-ff-change/`, `openspec-sync-specs/`, `openspec-archive-change/`), and obey it.";
+
 /** The lines of a role prompt that differ between the harnesses. A role prompt names each one as `{{key}}`. */
 export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
   claude: {
     agent_tool: "the Agent tool",
+    reviewers: AGENT_REVIEWERS,
     opsx: "An `opsx:<name>` step is the `/opsx:<name>` command of the repo.",
     next_pass:
       "When the pass is complete, start `bell-labs dijkstra-watch $BELL_LABS_ID` as a background task. It ends when a lane needs you, or when its longest wait runs out, and its end starts your next pass with the reasons. Start it only as that background task. A watcher that a command starts with `&` wakes nobody, and Linus gets a `dijkstra:` event after 10 minutes.",
@@ -94,7 +114,8 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
   },
   pi: {
     agent_tool: "the `subagent` tool",
-    opsx: "An `opsx:<name>` step is an OpenSpec skill of the repo, and Pi does not load it. Read the `SKILL.md` of the matching `openspec-*` skill (for example `.claude/skills/openspec-explore/`, `openspec-ff-change/`, `openspec-sync-specs/`, `openspec-archive-change/`), and obey it.",
+    reviewers: AGENT_REVIEWERS,
+    opsx: OPSX_SKILL_FILES.replace("{{harness}}", "Pi"),
     next_pass:
       "When the pass is complete, stop. The `bell-labs` extension runs `bell-labs dijkstra-watch`, and starts your next pass with the reasons when a lane needs you, or when the longest wait runs out.",
     watch_start: "The `bell-labs` extension runs `bell-labs watch` for you, and sends you the pending events as a message.",
@@ -102,6 +123,17 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
     watch_again: "The extension starts the watcher again when your turn ends.",
     theo: `${THEO} Give the bash tool a timeout of 1800 seconds. If it fails, write \`needs-decision:\` with the error.`,
     codex: `${CODEX} Give the bash tool a timeout of 1800 seconds. If it fails, write \`needs-decision:\` with the error.`,
+  },
+  agy: {
+    agent_tool: "the `invoke_subagent` tool",
+    reviewers: `run each of them with \`bell-labs review agent <name> --issue <issue> --base <base>\`, ${AGY_BACKGROUND}. Run them at the same time as the other reviewers. The command runs the agent read-only on the reviewer rung of the section "Your rung" of your prompt, on the same files as Theo, and prints the report (also in \`tmp/review-<name>.md\`). It stops at 25 minutes. If it fails, write \`needs-decision:\` with the error.`,
+    opsx: OPSX_SKILL_FILES.replace("{{harness}}", "agy"),
+    next_pass: `When the pass is complete, run \`bell-labs dijkstra-watch $BELL_LABS_ID\` ${AGY_BACKGROUND}, and Linus gets a \`dijkstra:\` event after 10 minutes. Then end your turn. The watcher ends when a lane needs you, or when its longest wait runs out, and its end starts your next pass with the reasons.`,
+    watch_start: 'If no `bell-labs watch` command runs in the background of this session, start it (section "Events").',
+    watch: `\`bell-labs watch\` waits for a lane state that needs you, prints the pending events, and stops. Run it ${AGY_BACKGROUND}. Then:`,
+    watch_again: "Start `bell-labs watch` again in the background, as above.",
+    theo: `${THEO} Run it ${AGY_BACKGROUND}. If it fails, write \`needs-decision:\` with the error.`,
+    codex: `${CODEX} Run it ${AGY_BACKGROUND}. If it fails, write \`needs-decision:\` with the error.`,
   },
 };
 
@@ -117,11 +149,17 @@ const rungSection = (choice: Choice, harness: Harness): string =>
   [
     "## Your rung",
     "",
-    `Linus judged this lane \`${choice.difficulty}\`${choice.raise ? `, and raised it ${choice.raise} rung${choice.raise > 1 ? "s" : ""}` : ""}. You run on \`${choice.rung.model}\` at \`${choice.rung.effort}\`. Your reviewers \`ken-thompson-review\` and \`michael-stonebraker-review\` run on \`${choice.reviewer.model}\` at \`${choice.reviewer.effort}\`, so that the review sees what you miss. ${
-      // The `subagent` tool of Pi ignores `thinking` at a launch, and reads the thinking from the suffix of `model`.
-      harness === "pi" ? `Pass \`model: "${rungName(choice.reviewer)}"\` to the \`subagent\` call of each of them.` : "Pass that model and that effort to each of them."
-    } Stonebraker runs on your model.`,
+    `Linus judged this lane \`${choice.difficulty}\`${choice.raise ? `, and raised it ${choice.raise} rung${choice.raise > 1 ? "s" : ""}` : ""}. You run on \`${choice.rung.model}\` at \`${choice.rung.effort}\`. Your reviewers \`ken-thompson-review\` and \`michael-stonebraker-review\` run on \`${choice.reviewer.model}\` at \`${choice.reviewer.effort}\`, so that the review sees what you miss. ${REVIEWER_RUNG[harness](choice.reviewer)} Stonebraker runs on your model.`,
   ].join("\n");
+
+/** The text of the rung that tells a lane agent how its reviewers get their model. */
+const REVIEWER_RUNG: Record<Harness, (reviewer: Rung) => string> = {
+  claude: () => "Pass that model and that effort to each of them.",
+  // The `subagent` tool of Pi ignores `thinking` at a launch, and reads the thinking from the suffix of `model`.
+  pi: (reviewer) => `Pass \`model: "${rungName(reviewer)}"\` to the \`subagent\` call of each of them.`,
+  // An agy subagent takes a model tier and no effort, thus the reviewers run as print runs.
+  agy: () => "`bell-labs review agent` runs each of them on that rung. Give the `michael-stonebraker` agent the model `inherit`.",
+};
 
 /**
  * Writes the role prompt, the protocol, and the rung of the session into one file for that session.
@@ -199,6 +237,41 @@ export const writeLinusSettings = (paths: Paths): string => {
   writeJson(file, settings);
   return file;
 };
+/** The source of each rule file of the user, as `scripts/llm-capabilities.sh` builds it for agy. */
+const RULE_SOURCES = join(dirname(dirname(import.meta.dir)), "llm-capabilities", "rules");
+
+/**
+ * The names of the global rule files of agy that `role` does not get. agy has no exclude flag, but a
+ * workspace `.agents/rules.json` with `exclude` hides a global rule by its file name. A rendered rule
+ * keeps the name of its source, without `.template`.
+ */
+export const agyRuleExcludes = (role: Role): string[] => {
+  const skipped = ["conversation", "consent"].filter((layer) => !RULE_LAYERS[role].includes(layer));
+  return readdirSync(RULE_SOURCES)
+    .filter((file) => skipped.some((layer) => file.startsWith(`${layer}-`)))
+    .map((file) => file.replace(/\.template\.md$/, ".md"))
+    .sort();
+};
+
+/** The repository root of `folder`, else the folder: the unit of trust of Claude Code and of agy. */
+const repoRoot = (folder: string): string => {
+  const top = run("git", ["-C", folder, "rev-parse", "--show-toplevel"]);
+  return top.ok ? top.out : realpathSync(folder);
+};
+
+/**
+ * Writes `.agents/rules.json` of the workspace of an agy session, and makes git ignore it. A rules
+ * file that the repo tracks stays as it is: a change would go into the commits of the lane.
+ */
+export const writeAgyRules = (folder: string, role: Role): string[] => {
+  const file = join(folder, ".agents", "rules.json");
+  const top = run("git", ["-C", folder, "rev-parse", "--show-toplevel"]);
+  if (top.ok && run("git", ["-C", folder, "ls-files", "--error-unmatch", file]).ok) return [`${file} is a file of the repo, thus the session keeps each rule layer of the user`];
+  writeJson(file, { exclude: agyRuleExcludes(role) });
+  if (top.ok) excludeLocally(top.out, file, `/${relative(top.out, join(realpathSync(folder), ".agents", "rules.json"))}`);
+  return [];
+};
+
 /**
  * The files of the status line command of `session.json`. Without them, no context file
  * updates, and no restart at 40% comes: Claude Code gives no other signal.
@@ -209,6 +282,20 @@ export const statusLineWarnings = (home = homedir()): string[] => {
   return files
     .filter((file) => !existsSync(file))
     .map((file) => `${file} is missing: the status line cannot record the context use, thus no restart at 40% comes`);
+};
+
+/**
+ * agy rewrites both files, thus `scripts/llm-capabilities.sh` merges the Bell Labs keys into them. Without the
+ * hook, no deny rule and no push guard applies to a session that runs with `--dangerously-skip-permissions`.
+ */
+export const agyWarnings = (home = homedir()): string[] => {
+  const has = (file: string, text: string) => existsSync(file) && readFileSync(file, "utf8").includes(text);
+  const hooks = join(home, ".gemini", "config", "hooks.json");
+  const settings = join(home, ".gemini", "antigravity-cli", "settings.json");
+  return [
+    ...(has(hooks, " agy-hook") ? [] : [`${hooks} does not run bell-labs agy-hook: no deny rule and no push guard applies. Run scripts/llm-capabilities.sh`]),
+    ...(has(settings, "bell-labs/bin/statusline.ts") ? [] : [`${settings} has no Bell Labs status line: the session cannot record the context use, thus no restart at 40% comes. Run scripts/llm-capabilities.sh`]),
+  ];
 };
 
 export const muxSession = (paths: Paths): string => `bell-labs-${basename(paths.home).replace(/[^A-Za-z0-9_-]/g, "-")}`;
@@ -246,6 +333,51 @@ export const claudeArgs = (a: LaunchArgs, systemPrompt: string): string[] => [
   "--effort", a.effort,
   ...(a.role === "linus" ? [] : ["--", `/color ${ROLE_COLORS[a.role]}`]),
 ];
+
+/** The name of the agy agent of a session: agy finds an agent by name in one folder for all homes. */
+export const agyAgentName = (paths: Paths, id: string): string => `bl-${basename(paths.home)}-${id}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+
+/**
+ * The tools of an agy session. agy gives an agent with no `tools` list only a small read-only set, and a
+ * tool name that agy does not know can make the agent hang, thus the list is explicit and fixed.
+ */
+const AGY_TOOLS = ["read_file", "write_file", "edit_file", "run_command", "manage_task", "search_web", "ask_question", "update_steps", "define_subagent", "invoke_subagent", "manage_subagents", "send_message", "schedule"];
+/** A Dijkstra repairs nothing itself, thus it starts no subagent. */
+const NO_SUBAGENTS = new Set(["define_subagent", "invoke_subagent"]);
+
+/**
+ * The custom main agent of an agy session. Its body becomes the system prompt of agy, which keeps its own
+ * sections after it. A SessionStart message would come after the first user message, with a cap of about 49 KB.
+ */
+export const agyMainAgent = (name: string, role: SpawnedRole, prompt: string): string =>
+  [
+    "---",
+    `name: ${name}`,
+    `description: The Bell Labs ${role} session ${name}.`,
+    "mainAgent: true",
+    "subagent: false",
+    "tools:",
+    ...AGY_TOOLS.filter((tool) => role !== "dijkstra" || !NO_SUBAGENTS.has(tool)).map((tool) => `  - ${tool}`),
+    "---",
+    prompt.trimEnd(),
+    "",
+  ].join("\n");
+
+/**
+ * Nobody answers a permission prompt in a Bell Labs pane, thus agy approves each tool, and the global
+ * Bell Labs hook of agy (`agy-hook`) denies what the deny rules name. `--settings` holds for this session only: it trusts
+ * the clone with no dialog and changes no file of the user.
+ */
+export const agyArgs = (a: LaunchArgs, agent: string, trusted: string[]): string[] => [
+  "--agent", agent,
+  "--model", a.model,
+  "--effort", a.effort,
+  "--dangerously-skip-permissions",
+  "--settings", JSON.stringify({ trustedWorkspaces: trusted }),
+  ...(a.prompt ? ["-i", a.prompt] : []),
+];
+
+const agyAgentFile = (paths: Paths, id: string, opts: SessionOpts): string => join(opts.agyAgents, `${agyAgentName(paths, id)}.md`);
 
 /** The `bell-labs` Pi extension gives the deny rules and the status line that `--settings` gives Claude Code. */
 export const piArgs = (a: LaunchArgs, systemPrompt: string): string[] => [
@@ -286,8 +418,7 @@ export const paneState = (record: Pick<SessionRecord, "mux" | "target">, opts: S
  * can drop the entry, and the dialog then comes one time.
  */
 export const trustFolder = (folder: string, configFile: string): void => {
-  const top = run("git", ["-C", folder, "rev-parse", "--show-toplevel"]);
-  const root = top.ok ? top.out : realpathSync(folder);
+  const root = repoRoot(folder);
   const config = readJson<{ projects?: Record<string, Record<string, unknown>> }>(configFile, {});
   if (config.projects?.[root]?.hasTrustDialogAccepted === true) return;
   config.projects = { ...config.projects, [root]: { ...config.projects?.[root], hasTrustDialogAccepted: true } };
@@ -321,19 +452,26 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, harness) };
   const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.id, isLaneRole(a.role) ? choice : undefined);
   if (harness === "claude") trustFolder(a.cwd, opts.claudeConfig);
+  // The Pi extension records the context use itself.
+  const warnings = harness === "claude" ? opts.statusLineWarnings() : harness === "agy" ? opts.agyWarnings() : [];
   const launch: LaunchArgs = { role: a.role, id: a.id, prompt: a.prompt, model, effort };
-  const command = [opts.programs[harness], ...(harness === "pi" ? piArgs(launch, systemPrompt) : claudeArgs(launch, systemPrompt))];
-  const made = mux.open(session, names !== undefined, { name: a.id, cwd: a.cwd, env, command });
+  const role: SpawnedRole = a.role;
+  let args: string[];
+  if (harness === "agy") {
+    const agent = agyAgentName(paths, a.id);
+    writeFileAtomic(agyAgentFile(paths, a.id, opts), agyMainAgent(agent, role, readFileSync(systemPrompt, "utf8")));
+    // Linus starts in the home folder too, and one rules file serves each session of a folder: a Dijkstra there keeps the layers of Linus.
+    warnings.push(...writeAgyRules(a.cwd, realpathSync(a.cwd) === realpathSync(paths.home) ? "linus" : role));
+    args = agyArgs(launch, agent, [...new Set([a.cwd, repoRoot(a.cwd)])]);
+  } else args = harness === "pi" ? piArgs(launch, systemPrompt) : claudeArgs(launch, systemPrompt);
+  const made = mux.open(session, names !== undefined, { name: a.id, cwd: a.cwd, env, command: [opts.programs[harness], ...args] });
   if (!made.ok) throw new Error(`${kind} could not start ${a.id}: ${made.err}`);
   const target = made.out;
 
-  const role: SpawnedRole = a.role;
   const record: SessionRecord = {
     id: a.id, role, profile: profile.name, harness, mux: kind, target, cwd: a.cwd, spawnedAt: new Date().toISOString(), model, effort,
     ...(choice ? { difficulty: choice.difficulty, raise: choice.raise, reviewer: rungName(choice.reviewer) } : {}),
   };
-  // The Pi extension records the context use itself.
-  const warnings = harness === "claude" ? opts.statusLineWarnings() : [];
   for (let waited = 0; waited <= opts.spawnTimeoutMs; waited += 250) {
     const pane = mux.look(target);
     if (pane.exists && !pane.dead && opts.isAgent(harness, pane.command)) {
@@ -352,6 +490,7 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   }
   const output = mux.capture(target, 30).out;
   mux.close(target);
+  if (harness === "agy") rmSync(agyAgentFile(paths, a.id, opts), { force: true });
   return { ...record, running: false, detail: output || `the pane did not start ${harness}`, warnings };
 };
 
@@ -393,6 +532,7 @@ export const teardown = (paths: Paths, id: string, opts: SessionOpts = DEFAULT_S
     reg.sessions = reg.sessions.filter((s) => s.id !== id);
   });
   rmSync(join(paths.state, "prompts", `${id}-${record.harness}.md`), { force: true });
+  if (record.harness === "agy") rmSync(agyAgentFile(paths, id, opts), { force: true });
   if (isLaneRole(record.role)) appendOutcome(paths, record);
 };
 
@@ -464,6 +604,7 @@ export const kill = (paths: Paths, opts: SessionOpts = DEFAULT_SESSION_OPTS): { 
   const killed = registeredSessions(paths).map((s) => {
     muxOf(s.mux, opts).close(s.target);
     rmSync(join(paths.state, "prompts", `${s.id}-${s.harness}.md`), { force: true });
+    if (s.harness === "agy") rmSync(agyAgentFile(paths, s.id, opts), { force: true });
     return s.id;
   });
   writeJson(registryFile(paths), { sessions: [] });
@@ -498,11 +639,11 @@ export const wrap = (paths: Paths, wrapOpts: WrapOpts = DEFAULT_WRAP_OPTS, opts:
   return { closed, open };
 };
 
-/** The nearest ancestor of `pid` that runs `claude` or `pi`: the harness of the session whose tool runs this process. Pi sets the title of its process to `pi`. */
+/** The nearest ancestor of `pid` that runs `claude`, `pi`, or `agy`: the harness of the session whose tool runs this process. Pi sets the title of its process to `pi`. */
 export const harnessAncestor = (pid: number, ps: (pid: number) => { ppid: number; args: string } | undefined): number | undefined => {
   for (let at = ps(pid); at && at.ppid > 1; ) {
     const parent = ps(at.ppid);
-    if (parent && ["claude", "pi"].includes(basename(parent.args.trim().split(/\s+/)[0] ?? ""))) return at.ppid;
+    if (parent && ["claude", "pi", "agy"].includes(basename(parent.args.trim().split(/\s+/)[0] ?? ""))) return at.ppid;
     at = parent;
   }
   return undefined;

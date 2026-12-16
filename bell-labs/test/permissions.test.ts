@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import registerPermissionGate, { type PermissionGateEventName, type PermissionGateHandler } from "../../llm-capabilities/adapters/pi/permission-gate.ts";
 import { deniedBy, denyMatchers } from "../pi/bell-labs.ts";
+import { agyHookAnswer } from "../lib/agy-hook.ts";
 import { SESSION_SETTINGS, writeLinusSettings } from "../lib/sessions.ts";
 import { init, pathsFor } from "../lib/state.ts";
 
 const ROOT = join(import.meta.dir, "..");
-const SUBCOMMANDS = new Set(["acquire", "release", "ack", "check", "theo", "codex", "status"]);
+const SUBCOMMANDS = new Set(["acquire", "release", "ack", "check", "theo", "codex", "agent", "status"]);
 /** `bell-labs permit -- <command>` runs a command under a permit. No allow rule may cover it: auto mode would skip its classifier for each wrapped command, and the wrapper takes any command. */
 const WRAPPER = "permit";
 
@@ -39,7 +40,7 @@ const allowRules = (): string[] => (JSON.parse(readFileSync(SESSION_SETTINGS, "u
 
 describe("the protocol commands in Claude Code", () => {
   test("the documents name the commands that each role runs", () => {
-    expect(protocolCommands()).toEqual(expect.arrayContaining(["watch", "dijkstra-watch", "review theo", "verify", "land", "models", "revert", "spawn", "findings check", "clone acquire", "permit", "permit status"]));
+    expect(protocolCommands()).toEqual(expect.arrayContaining(["watch", "dijkstra-watch", "review theo", "review agent", "verify", "land", "models", "revert", "spawn", "findings check", "clone acquire", "permit", "permit status"]));
   });
 
   test("an allow rule of the session settings covers each command, with and without arguments, so auto mode does not ask its classifier", () => {
@@ -152,5 +153,16 @@ describe("the protocol commands in Pi", () => {
   test("the deny rules of the Bell Labs extension block no command", () => {
     const matchers = denyMatchers((JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions: { deny: string[] } }).permissions.deny);
     for (const command of protocolCommands()) expect({ command, denied: deniedBy(example(command), matchers) }).toEqual({ command, denied: undefined });
+  });
+});
+
+describe("the protocol commands in agy", () => {
+  test("the agy hook of a Bell Labs session denies no command of the protocol", () => {
+    const deny = (JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions: { deny: string[] } }).permissions.deny;
+    const env = { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: "/h", BELL_LABS_ID: "api-264" };
+    for (const command of protocolCommands()) {
+      const answer = agyHookAnswer({ hookEventName: "PreToolUse", cwd: tmpdir(), toolCall: { name: "run_command", args: { CommandLine: example(command) } } }, env, deny);
+      expect({ command, answer }).toEqual({ command, answer: {} });
+    }
   });
 });

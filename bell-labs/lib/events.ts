@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { verify } from "./landing.ts";
 import { DEFAULT_SESSION_OPTS, isHalted, paneStates, registeredSessions, type SessionOpts, type SessionRecord } from "./sessions.ts";
 import { readJson, withLock, writeJson, type Paths } from "./state.ts";
@@ -164,9 +164,31 @@ const laneList = (paths: Paths, id: string): string[] => {
   return existsSync(list) ? readFileSync(list, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
 };
 
+/** The transcript of an agy conversation: `brain/<conversation>/.system_generated/logs/transcript_full.jsonl`. */
+const AGY_TRANSCRIPT = /\/\.system_generated\/logs\/transcript_full\.jsonl$/;
+
+/**
+ * The transcripts of the subagents of a session. Claude Code keeps them in a folder beside the transcript.
+ * agy keeps one file for each subagent, named by the conversation of the subagent, whose transcript is
+ * in the folder of that conversation.
+ */
+const subagentTranscripts = (transcript: string): string[] => {
+  if (!AGY_TRANSCRIPT.test(transcript)) {
+    const dir = join(transcript.replace(/\.jsonl$/, ""), "subagents");
+    return existsSync(dir) ? readdirSync(dir).map((file) => join(dir, file)) : [];
+  }
+  const conversation = transcript.replace(AGY_TRANSCRIPT, "");
+  const dir = join(conversation, ".system_generated", "subagents");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((file) => file.endsWith(".json"))
+    .map((file) => join(dirname(conversation), file.replace(/\.json$/, ""), ".system_generated", "logs", "transcript_full.jsonl"))
+    .filter((file) => existsSync(file));
+};
+
 /**
  * The last write of the lane: its status file, its transcript, and each transcript of its subagents. The status line
- * of Claude Code and the Pi extension record the path of the transcript. With no transcript, the progress is unknown.
+ * of Claude Code and agy, and the Pi extension, record the path of the transcript. With no transcript, the progress is unknown.
  */
 const lastProgress = (paths: Paths, lane: string, written: number): number | undefined => {
   const record = join(paths.state, "transcript", lane);
@@ -174,8 +196,7 @@ const lastProgress = (paths: Paths, lane: string, written: number): number | und
   const transcript = readFileSync(record, "utf8").trim();
   if (!existsSync(transcript)) return undefined;
   let last = Math.max(written, statSync(transcript).mtimeMs);
-  const subagents = join(transcript.replace(/\.jsonl$/, ""), "subagents");
-  if (existsSync(subagents)) for (const file of readdirSync(subagents)) last = Math.max(last, statSync(join(subagents, file)).mtimeMs);
+  for (const file of subagentTranscripts(transcript)) last = Math.max(last, statSync(file).mtimeMs);
   return last;
 };
 

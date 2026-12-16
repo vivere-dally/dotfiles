@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { list } from "./clones.ts";
 import { panel } from "./panel.ts";
 import { agentBody, CLAUDE_AGENTS } from "./pi-agents.ts";
+import type { Rung } from "./rungs.ts";
 import { git, run, type Paths, type Result } from "./state.ts";
 
 /** The finding format that Ken gives each reviewer. The Ken prompt shows it as `{{finding_format}}`. */
@@ -23,12 +24,13 @@ export type ReviewOpts = {
   run: (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number) => Result;
   pi: string;
   codex: string;
+  agy: string;
   /** The model of Theo on Pi. Codex runs on the model of its own config. */
   model: string;
   /** The time limit of a review run. A Theo run on GLM takes 10 to 25 minutes, thus a hung run cannot hold a lane longer. */
   timeoutMs: number;
 };
-export const DEFAULT_REVIEW_OPTS: ReviewOpts = { run, pi: "pi", codex: "codex", model: "zai/glm-5.4", timeoutMs: 25 * 60 * 1000 };
+export const DEFAULT_REVIEW_OPTS: ReviewOpts = { run, pi: "pi", codex: "codex", agy: "agy", model: "zai/glm-5.4", timeoutMs: 25 * 60 * 1000 };
 
 /**
  * Generated lockfiles. The manifests next to them state the dependencies, and the CI of a repo checks each lock, thus the
@@ -124,6 +126,33 @@ export const reviewCodex = (cwd: string, issue: string, base?: string, lane?: { 
   if (!r.ok || !existsSync(file)) throw new Error(`codex failed (${r.err || "no report"}). Write needs-decision: with this error`);
   const report = readFileSync(file, "utf8").trim();
   return { head: files.head, base: files.base, file, report };
+};
+
+/** The reviewers of a lane that run as a print run on an agy lane: an agy subagent takes a model tier and no effort. */
+export const AGENT_REVIEWERS = ["ken-thompson-review", "michael-stonebraker-review"];
+
+/** agy print mode can stop at a plan and wait for an approval that nobody gives. */
+const FINAL_ANSWER = "Give the complete result as your final answer. Do not write a plan file, and do not ask for approval.";
+
+/**
+ * Runs a reviewer agent of a lane in agy print mode, on the reviewer rung of the lane, on the same files as Theo.
+ * Print mode has no system prompt flag, thus the prompt of the agent comes before the task. In print mode, a tool
+ * that needs a permission ends the run with no output, thus agy approves each tool. The deny rules stop each file
+ * write, and the sandbox stops each shell write outside the clone. The report also goes to `tmp/review-<agent>.md`.
+ */
+export const reviewAgent = (cwd: string, agent: string, issue: string, base: string | undefined, lane: { id: string; ledger: string } | undefined, rung: Rung, opts: ReviewOpts = DEFAULT_REVIEW_OPTS): { head: string; base: string; file: string; report: string } => {
+  if (!AGENT_REVIEWERS.includes(agent)) throw new Error(`review agent takes ${AGENT_REVIEWERS.join(" or ")}, not ${agent}`);
+  const files = reviewFiles(cwd, issue, base, lane, opts);
+  const task = reviewTask(lane ? `Do the review of lane ${lane.id}, for the issue ${issue}.` : `Do the review of the change for the issue ${issue}.`, files);
+  const body = agentBody(readFileSync(join(CLAUDE_AGENTS, `${agent}.md`), "utf8")).trim();
+  const settings = { trustedWorkspaces: [files.top], permissions: { deny: ["write_file(*)", "edit_file(*)"] } };
+  const args = ["-p", `${body}\n\n${task}\n\n${FINAL_ANSWER}`, "--model", rung.model, "--effort", rung.effort, "--sandbox", "--dangerously-skip-permissions", "--settings", JSON.stringify(settings)];
+  const r = opts.run(opts.agy, args, files.top, undefined, undefined, opts.timeoutMs);
+  if (r.timedOut) throw new Error(`agy ran for ${opts.timeoutMs / 1000} s, the time limit of a review run. Write needs-decision: with this error`);
+  if (!r.ok || !r.out) throw new Error(`agy failed (${r.err || "no report"}). Write needs-decision: with this error`);
+  const file = join(files.top, "tmp", `review-${agent}.md`);
+  writeFileSync(file, `${r.out}\n`);
+  return { head: files.head, base: files.base, file, report: r.out };
 };
 
 export type Verdict = { reviewer: string; verdict: string; sha: string };

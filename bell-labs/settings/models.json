@@ -27,14 +27,14 @@
     "gemini": {
       "harness": "agy",
       "rungs": [
-        { "ken": "gemini-4-hydrogen:high", "review": "gemini-4-carbon:high" },
+        { "ken": "gemini-4-hydrogen:high", "review": "gemini-4-neon:medium" },
         { "ken": "gemini-4-hydrogen:xhigh", "review": "gemini-4-neon:high" },
-        { "ken": "gemini-4-carbon:high", "review": "gemini-4-neon:xhigh" },
+        { "ken": "gemini-4-neon:medium", "review": "gemini-4-neon:xhigh" },
         { "ken": "gemini-4-neon:high", "review": "gemini-4-neon:xhigh" },
         { "ken": "gemini-4-neon:xhigh", "review": "gemini-4-neon:xhigh" }
       ],
       "difficulty": { "easy": 0, "medium": 2, "hard": 3, "extreme": 4 },
-      "dijkstra": "gemini-4-hydrogen:high"
+      "dijkstra": "gemini-4-hydrogen:medium"
     }
   }
 }

@@ -36,13 +36,13 @@ describe("the shipped profiles", () => {
     expect(glm.dijkstra).toEqual({ model: "zai/glm-5.3-flash", effort: "high" });
   });
 
-  test("gemini: hydrogen for easy, carbon for medium, then neon to xhigh on agy, with a family id and the effort apart", () => {
+  test("gemini: hydrogen at high and xhigh, then neon from medium to xhigh on agy, with no carbon and a family id apart from effort", () => {
     const gemini = profile("gemini");
     expect(gemini.harness).toBe("agy");
-    expect(gemini.rungs.map((r) => rungName(r.ken))).toEqual(["gemini-4-hydrogen:high", "gemini-4-hydrogen:xhigh", "gemini-4-carbon:high", "gemini-4-neon:high", "gemini-4-neon:xhigh"]);
-    expect(gemini.rungs.map((r) => rungName(r.review))).toEqual(["gemini-4-carbon:high", "gemini-4-neon:high", "gemini-4-neon:xhigh", "gemini-4-neon:xhigh", "gemini-4-neon:xhigh"]);
-    expect(DIFFICULTIES.map((d) => rungOf(gemini, d))).toEqual(["gemini-4-hydrogen:high", "gemini-4-carbon:high", "gemini-4-neon:high", "gemini-4-neon:xhigh"]);
-    expect(gemini.dijkstra).toEqual({ model: "gemini-4-hydrogen", effort: "high" });
+    expect(gemini.rungs.map((r) => rungName(r.ken))).toEqual(["gemini-4-hydrogen:high", "gemini-4-hydrogen:xhigh", "gemini-4-neon:medium", "gemini-4-neon:high", "gemini-4-neon:xhigh"]);
+    expect(gemini.rungs.map((r) => rungName(r.review))).toEqual(["gemini-4-neon:medium", "gemini-4-neon:high", "gemini-4-neon:xhigh", "gemini-4-neon:xhigh", "gemini-4-neon:xhigh"]);
+    expect(DIFFICULTIES.map((d) => rungOf(gemini, d))).toEqual(["gemini-4-hydrogen:high", "gemini-4-neon:medium", "gemini-4-neon:high", "gemini-4-neon:xhigh"]);
+    expect(gemini.dijkstra).toEqual({ model: "gemini-4-hydrogen", effort: "medium" });
   });
 
   test("each harness has a default profile", () => {

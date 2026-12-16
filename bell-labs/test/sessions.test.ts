@@ -605,9 +605,9 @@ describe("spawn on an agy profile", () => {
     const o = echoAgy("agy-rung");
     const clone = repo();
     const got = spawn(paths, { role: "ken", id: "api-264", cwd: clone, profile: "gemini", difficulty: "medium", prompt: "Read your brief" }, o);
-    expect(got).toMatchObject({ running: true, harness: "agy", profile: "gemini", model: "gemini-4-carbon", effort: "high", reviewer: "gemini-4-neon:xhigh" });
+    expect(got).toMatchObject({ running: true, harness: "agy", profile: "gemini", model: "gemini-4-neon", effort: "medium", reviewer: "gemini-4-neon:xhigh" });
     const screen = peek(paths, "api-264", 20, o).replace(/\n/g, "");
-    expect(screen).toContain(`--agent bl-work-api-264 --model gemini-4-carbon --effort high --dangerously-skip-permissions --add-dir ${paths.state} --settings`);
+    expect(screen).toContain(`--agent bl-work-api-264 --model gemini-4-neon --effort medium --dangerously-skip-permissions --add-dir ${paths.state} --settings`);
     expect(screen).toContain(`"trustedWorkspaces":["${clone}"`);
     expect(screen).toContain("-i Read your brief");
     const agent = readFileSync(agentFile("api-264"), "utf8");

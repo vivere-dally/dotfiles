@@ -1,0 +1,7 @@
+{
+  "statusLine": {
+    "type": "command",
+    "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/statusline.ts\"",
+    "stack_with_default": true
+  }
+}

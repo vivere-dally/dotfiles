@@ -1,11 +1,11 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { list } from "../lib/clones.ts";
 import { land, landPr, type LandOpts, revert, verify } from "../lib/landing.ts";
 import { DEFAULT_PANEL_OPTS } from "../lib/panel.ts";
-import { checkFindings, DEFAULT_REVIEW_OPTS, parseLedger, reviewCodex, reviewTheo, sameChange } from "../lib/review.ts";
+import { checkFindings, DEFAULT_REVIEW_OPTS, parseLedger, reviewAgent, reviewCodex, reviewTheo, sameChange } from "../lib/review.ts";
 import { DEFAULT_SESSION_OPTS, halt, isHalted, kill, peek, registeredSessions, resume, type SessionOpts, spawn } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, type Result, run, writeJson } from "../lib/state.ts";
 
@@ -316,6 +316,49 @@ describe("review codex", () => {
     commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
     const fake = (cmd: string): Result => (cmd === "gh" ? { ok: true, out: "body", err: "" } : { ok: false, out: "", err: "quota" });
     expect(() => reviewCodex(clone, "264", undefined, undefined, codexOpts(fake))).toThrow("codex failed (quota). Write needs-decision: with this error");
+  });
+});
+
+describe("review agent", () => {
+  const agyOpts = (fake: (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number) => Result) => ({ ...DEFAULT_REVIEW_OPTS, run: fake });
+  const lane = () => ({ id: "api-264", ledger: join(paths.state, "lanes", "api-264", "findings.md") });
+
+  test("runs the named reviewer in agy print mode on the reviewer rung, with its prompt before the task, read-only, and saves the report", () => {
+    const head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const calls: { cmd: string; args: string[]; cwd?: string; timeoutMs?: number }[] = [];
+    const fake = (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number): Result => {
+      calls.push({ cmd, args, cwd, timeoutMs });
+      return { ok: true, out: cmd === "gh" ? "body" : `Verdict: ok, on ${head}`, err: "" };
+    };
+    const r = reviewAgent(join(clone, "src"), "ken-thompson-review", "264", undefined, lane(), { model: "gemini-4-neon", effort: "xhigh" }, agyOpts(fake));
+    expect(r).toMatchObject({ head, base: "origin/main", report: `Verdict: ok, on ${head}` });
+    expect(readFileSync(join(clone, "tmp", "review-ken-thompson-review.md"), "utf8")).toBe(`Verdict: ok, on ${head}\n`);
+    const agy = calls.find((c) => c.cmd === "agy");
+    expect(agy?.timeoutMs).toBe(1_500_000);
+    const args = agy?.args ?? [];
+    expect(args[0]).toBe("-p");
+    expect(args.slice(2)).toEqual(["--model", "gemini-4-neon", "--effort", "xhigh", "--sandbox", "--dangerously-skip-permissions", "--settings", JSON.stringify({ trustedWorkspaces: [dirname(dirname(r.file))], permissions: { deny: ["write_file(*)", "edit_file(*)"] } })]);
+    const prompt = args[1];
+    expect(prompt).toStartWith("You are Ken Thompson");
+    expect(prompt).toContain("\n\nDo the review of lane api-264, for the issue 264.\n");
+    expect(prompt).toContain(`- Head SHA: ${head}`);
+    expect(prompt).toEndWith("\n\nGive the complete result as your final answer. Do not write a plan file, and do not ask for approval.");
+  });
+
+  test("takes only the reviewers that run as print runs", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const fake = (): Result => ({ ok: true, out: "body", err: "" });
+    expect(() => reviewAgent(clone, "michael-stonebraker", "264", undefined, undefined, { model: "m", effort: "e" }, agyOpts(fake))).toThrow(
+      "review agent takes ken-thompson-review or michael-stonebraker-review, not michael-stonebraker",
+    );
+  });
+
+  test("a failed agy run asks Linus, with the error", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const fake = (cmd: string): Result => (cmd === "gh" ? { ok: true, out: "body", err: "" } : { ok: false, out: "", err: "quota" });
+    expect(() => reviewAgent(clone, "michael-stonebraker-review", "264", undefined, undefined, { model: "m", effort: "e" }, agyOpts(fake))).toThrow(
+      "agy failed (quota). Write needs-decision: with this error",
+    );
   });
 });
 

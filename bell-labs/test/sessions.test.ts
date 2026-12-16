@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ack, dijkstraWatch, keepAwake, pending, scan, watch } from "../lib/events.ts";
 import { DIFFICULTIES, recordLinus } from "../lib/rungs.ts";
-import { claudeArgs, DEFAULT_SESSION_OPTS, haltFile, harnessAncestor, isHalted, kill, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, wrap, writeLinusSettings, writeSystemPrompt, registeredSessions } from "../lib/sessions.ts";
+import { agyArgs, agyMainAgent, agyRuleExcludes, claudeArgs, DEFAULT_SESSION_OPTS, haltFile, harnessAncestor, isHalted, kill, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, wrap, writeLinusSettings, writeSystemPrompt, registeredSessions } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
 
 // A test that runs the CLI several times starts bun for each run. While live lanes load the machine, each start can take more than a second.
@@ -32,9 +32,11 @@ const opts = (program: string, isAgent: (cmd: string) => boolean): SessionOpts =
   tmux,
   current: () => "tmux",
   claudeConfig: join(paths.home, "claude.json"),
-  programs: { claude: program, pi: program },
+  programs: { claude: program, pi: program, agy: program },
   isAgent: (_harness, cmd) => isAgent(cmd),
   spawnTimeoutMs: 3000,
+  agyAgents: join(paths.home, "agy-agents"),
+  agyWarnings: () => [],
 });
 
 beforeEach(() => {
@@ -383,7 +385,7 @@ describe("spawn on a profile", () => {
     expect(registeredSessions(paths).map((s) => s.id)).toEqual(["dijkstra-1", "api-301"]);
   });
 
-  test("the harness of a Linus is its nearest ancestor process that runs claude or pi", () => {
+  test("the harness of a Linus is its nearest ancestor process that runs claude, pi, or agy", () => {
     const tree: Record<number, { ppid: number; args: string }> = {
       400: { ppid: 300, args: "bun /home/bell-labs/bin/bell-labs.ts wrap" },
       300: { ppid: 200, args: "/bin/zsh -c bell-labs wrap" },
@@ -393,10 +395,14 @@ describe("spawn on a profile", () => {
       30: { ppid: 20, args: "/bin/bash -c bell-labs wrap" },
       20: { ppid: 1, args: "pi " },
       9: { ppid: 1, args: "/bin/zsh" },
+      7: { ppid: 6, args: "bun bell-labs.ts wrap" },
+      6: { ppid: 5, args: "/bin/zsh -c bell-labs wrap" },
+      5: { ppid: 1, args: "/Users/u/.local/bin/agy" },
     };
     const ps = (pid: number) => tree[pid];
     expect(harnessAncestor(400, ps)).toBe(200);
     expect(harnessAncestor(40, ps)).toBe(20);
+    expect(harnessAncestor(7, ps)).toBe(5);
     expect(harnessAncestor(9, ps)).toBeUndefined();
   });
 
@@ -543,6 +549,95 @@ describe("spawn on a profile", () => {
   });
 });
 
+describe("spawn on an agy profile", () => {
+  const echoAgy = (name: string): SessionOpts => {
+    const agy = fakeClaude(name, 'echo "ARGS $*"; exec sleep 300');
+    return { ...opts(agy, (cmd) => cmd === "sleep"), programs: { claude: "false", pi: "false", agy } };
+  };
+  const agentFile = (id: string) => join(paths.home, "agy-agents", `bl-work-${id}.md`);
+  const repo = (): string => {
+    const dir = join(bin, "clone-agy");
+    mkdirSync(dir, { recursive: true });
+    run("git", ["init", "-q", dir]);
+    return dir;
+  };
+
+  test("the launch names the agent of the session, the rung, no permission prompt, the trusted clone, and the prompt as the first turn", () => {
+    const args = agyArgs({ role: "ken", id: "api-264", model: "gemini-4-hydrogen", effort: "high", prompt: "Read your brief" }, "bl-work-api-264", ["/c/api"]);
+    expect(args).toEqual(["--agent", "bl-work-api-264", "--model", "gemini-4-hydrogen", "--effort", "high", "--dangerously-skip-permissions", "--settings", '{"trustedWorkspaces":["/c/api"]}', "-i", "Read your brief"]);
+    expect(agyArgs({ role: "dijkstra", id: "d", model: "m", effort: "e" }, "a", ["/h"])).not.toContain("-i");
+  });
+
+  test("the agent file is a main agent with an explicit tool list and the prompt as its body, and a Dijkstra gets no subagent tools", () => {
+    const ken = agyMainAgent("bl-work-api-264", "ken", "# Ken Thompson\n\nbody");
+    expect(ken).toStartWith("---\nname: bl-work-api-264\ndescription: The Bell Labs ken session bl-work-api-264.\nmainAgent: true\nsubagent: false\ntools:\n  - read_file\n");
+    expect(ken).toContain("  - run_command\n");
+    expect(ken).toContain("  - invoke_subagent\n");
+    expect(ken).toEndWith("---\n# Ken Thompson\n\nbody\n");
+    const dijkstra = agyMainAgent("bl-work-dijkstra-1", "dijkstra", "x");
+    expect(dijkstra).toContain("  - run_command\n");
+    expect(dijkstra).not.toContain("invoke_subagent");
+    expect(dijkstra).not.toContain("define_subagent");
+  });
+
+  test("a Ken starts as its own agy agent on the rung of its difficulty, and its prompt names the reviewer command", () => {
+    const o = echoAgy("agy-rung");
+    const clone = repo();
+    const got = spawn(paths, { role: "ken", id: "api-264", cwd: clone, profile: "gemini", difficulty: "medium", prompt: "Read your brief" }, o);
+    expect(got).toMatchObject({ running: true, harness: "agy", profile: "gemini", model: "gemini-4-carbon", effort: "high", reviewer: "gemini-4-neon:xhigh" });
+    const screen = peek(paths, "api-264", 20, o).replace(/\n/g, "");
+    expect(screen).toContain("--agent bl-work-api-264 --model gemini-4-carbon --effort high --dangerously-skip-permissions --settings");
+    expect(screen).toContain(`"trustedWorkspaces":["${clone}"`);
+    expect(screen).toContain("-i Read your brief");
+    const agent = readFileSync(agentFile("api-264"), "utf8");
+    expect(agent).toContain("\n# Ken Thompson\n");
+    expect(agent).toContain("bell-labs review agent");
+    expect(agent).toContain("Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `gemini-4-neon` at `xhigh`");
+    expect(agent).not.toContain("{{");
+    teardown(paths, "api-264", o);
+    expect(existsSync(agentFile("api-264"))).toBe(false);
+  });
+
+  test("the clone hides the consent and conversation rules of the user from a Ken, and git ignores the rules file", () => {
+    const clone = repo();
+    spawn(paths, { role: "ken", id: "api-265", cwd: clone, profile: "gemini", difficulty: "easy" }, echoAgy("agy-rules"));
+    const rules = JSON.parse(readFileSync(join(clone, ".agents", "rules.json"), "utf8"));
+    expect(rules).toEqual({ exclude: agyRuleExcludes("ken") });
+    expect(agyRuleExcludes("ken")).toEqual(expect.arrayContaining(["consent-git.md", "consent-engineering.md", "conversation-communication.md"]));
+    expect(agyRuleExcludes("ken").every((f) => /^(consent|conversation)-[a-z-]+\.md$/.test(f))).toBe(true);
+    expect(agyRuleExcludes("linus").every((f) => f.startsWith("consent-"))).toBe(true);
+    expect(run("git", ["-C", clone, "status", "--porcelain"]).out).toBe("");
+  });
+
+  test("a Dijkstra in the home keeps the layers of Linus, because Linus shares that folder", () => {
+    spawn(paths, { role: "dijkstra", id: "dijkstra-1", cwd: paths.home, profile: "gemini" }, echoAgy("agy-dijkstra"));
+    expect(JSON.parse(readFileSync(join(paths.home, ".agents", "rules.json"), "utf8"))).toEqual({ exclude: agyRuleExcludes("linus") });
+    expect(readFileSync(agentFile("dijkstra-1"), "utf8")).not.toContain("invoke_subagent");
+  });
+
+  test("a rules file that the repo tracks stays as it is, with a warning", () => {
+    const clone = repo();
+    mkdirSync(join(clone, ".agents"));
+    writeFileSync(join(clone, ".agents", "rules.json"), '{"entries":[]}\n');
+    run("git", ["-C", clone, "add", ".agents/rules.json"]);
+    const got = spawn(paths, { role: "ken", id: "api-266", cwd: clone, profile: "gemini", difficulty: "easy" }, echoAgy("agy-tracked"));
+    expect(readFileSync(join(clone, ".agents", "rules.json"), "utf8")).toBe('{"entries":[]}\n');
+    expect(got.warnings).toContain(`${join(clone, ".agents", "rules.json")} is a file of the repo, thus the session keeps each rule layer of the user`);
+  });
+
+  test("kill removes the agent file of each session", () => {
+    const o = echoAgy("agy-kill");
+    spawn(paths, { role: "ken", id: "api-267", cwd: repo(), profile: "gemini", difficulty: "easy" }, o);
+    kill(paths, o);
+    expect(existsSync(agentFile("api-267"))).toBe(false);
+  });
+
+  test("tmux shows agy as the command of its pane", () => {
+    expect(DEFAULT_SESSION_OPTS.isAgent("agy", "agy")).toBe(true);
+    expect(DEFAULT_SESSION_OPTS.isAgent("agy", "node")).toBe(false);
+  });
+});
+
 describe("steer, peek, and teardown", () => {
   test("a steered message arrives in the pane, with its lines", () => {
     const claude = fakeClaude("claude-cat", "exec cat");
@@ -649,6 +744,35 @@ describe("events", () => {
     expect(readFileSync(join(paths.state, "transcript", "api-264"), "utf8")).toBe("/p/4f1c.jsonl\n");
   });
 
+  test("the status line of an agy session records the use of the raw window, and the real transcript of the conversation", () => {
+    const user = join(paths.home, "user");
+    const payload = { conversation_id: "c0nv", transcript_path: "/wrong/transcript.jsonl", model: { display_name: "Gemini 4 Carbon (High)" }, context_window: { total_input_tokens: 419_431, context_window_size: 1_048_576, used_percentage: 81.9 } };
+    const r = Bun.spawnSync(["bun", join(import.meta.dir, "..", "bin", "statusline.ts")], {
+      stdin: new TextEncoder().encode(JSON.stringify(payload)),
+      env: { ...process.env, HOME: user, BELL_LABS_HOME: paths.home, BELL_LABS_ID: "api-264", BELL_LABS_ROLE: "ken" },
+    });
+    expect(r.stdout.toString().trim()).toBe("ken api-264 · Gemini 4 Carbon (High) · ctx 40%");
+    expect(readFileSync(join(paths.state, "context", "api-264"), "utf8")).toBe("40\n");
+    expect(readFileSync(join(paths.state, "transcript", "api-264"), "utf8")).toBe(`${join(user, ".gemini", "antigravity-cli", "brain", "c0nv", ".system_generated", "logs", "transcript_full.jsonl")}\n`);
+  });
+
+  test("before the first turn, an agy session records nothing, and an agy session outside Bell Labs adds no text to the built-in line", () => {
+    const empty = { conversation_id: "", context_window: { total_input_tokens: 0, context_window_size: 0 } };
+    const before = Bun.spawnSync(["bun", join(import.meta.dir, "..", "bin", "statusline.ts")], {
+      stdin: new TextEncoder().encode(JSON.stringify(empty)),
+      env: { ...process.env, BELL_LABS_HOME: paths.home, BELL_LABS_ID: "api-265", BELL_LABS_ROLE: "ken" },
+    });
+    expect(before.exitCode).toBe(0);
+    expect(existsSync(join(paths.state, "context", "api-265"))).toBe(false);
+    expect(existsSync(join(paths.state, "transcript", "api-265"))).toBe(false);
+    const plain = Bun.spawnSync(["bun", join(import.meta.dir, "..", "bin", "statusline.ts")], {
+      stdin: new TextEncoder().encode(JSON.stringify({ ...empty, conversation_id: "x", context_window: { total_input_tokens: 10, context_window_size: 100 } })),
+      env: { ...process.env, BELL_LABS_HOME: undefined, BELL_LABS_ID: undefined, BELL_LABS_ROLE: undefined },
+      cwd: bin,
+    });
+    expect(plain.stdout.toString()).toBe("");
+  });
+
   test("the status line of a Linus on Claude Code names it from its home, because the home settings name no role and no id", () => {
     const r = Bun.spawnSync(["bun", join(import.meta.dir, "..", "bin", "statusline.ts")], {
       stdin: new TextEncoder().encode(JSON.stringify({ model: { display_name: "Opus" }, context_window: { used_percentage: 40 } })),
@@ -740,6 +864,25 @@ describe("the watcher of a Dijkstra", () => {
       clock = minutes(37).getTime();
       expect(passWatch().reasons).toEqual(["no lane needed you for 3 s"]);
       clock = minutes(56).getTime();
+      expect(passWatch().reasons).toEqual(["api-264: no progress for 20 min"]);
+    });
+
+    test("a write of the transcript of an agy subagent is progress", () => {
+      const brain = join(paths.home, "brain");
+      const own = join(brain, "c1", ".system_generated", "logs", "transcript_full.jsonl");
+      const sub = join(brain, "s1", ".system_generated", "logs", "transcript_full.jsonl");
+      for (const file of [own, sub]) {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, "{}\n");
+      }
+      mkdirSync(join(brain, "c1", ".system_generated", "subagents"));
+      writeFileSync(join(brain, "c1", ".system_generated", "subagents", "s1.json"), "{}\n");
+      utimesSync(own, minutes(0), minutes(0));
+      utimesSync(sub, minutes(15), minutes(15));
+      writeFileSync(join(paths.state, "transcript", "api-264"), `${own}\n`);
+      clock = minutes(34).getTime();
+      expect(passWatch().reasons).toEqual(["no lane needed you for 3 s"]);
+      clock = minutes(35).getTime();
       expect(passWatch().reasons).toEqual(["api-264: no progress for 20 min"]);
     });
 

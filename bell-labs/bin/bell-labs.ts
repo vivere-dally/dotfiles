@@ -5,11 +5,12 @@ import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
 import { ack, dijkstraWatch, pending, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
-import { DEFAULT_WRAP_OPTS, halt, harnessAncestor, isLaneRole, kill, peek, PROTOCOL, psRow, renderRole, resume, type Role, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, wrap, writeLinusSettings } from "../lib/sessions.ts";
+import { DEFAULT_WRAP_OPTS, halt, harnessAncestor, isLaneRole, kill, peek, PROTOCOL, psRow, registeredSessions, renderRole, resume, type Role, SESSION_SETTINGS, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, wrap, writeLinusSettings } from "../lib/sessions.ts";
 import { type Harness, HARNESSES, isDifficulty, isHarness, loadModels, modelsMarkdown, profileFor, recordLinus } from "../lib/rungs.ts";
-import { writePiAgents } from "../lib/pi-agents.ts";
+import { writeAgyAgents, writePiAgents } from "../lib/pi-agents.ts";
 import { judgePush } from "../lib/push-guard.ts";
-import { checkFindings, reviewCodex, reviewTheo } from "../lib/review.ts";
+import { agyHookAnswer, type AgyHookInput } from "../lib/agy-hook.ts";
+import { checkFindings, reviewAgent, reviewCodex, reviewTheo } from "../lib/review.ts";
 import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -21,7 +22,7 @@ import { init, type Paths, pathsFor, weeklyTmpClean } from "../lib/state.ts";
 const USAGE = `Usage: bell-labs <command>
 
   init                                   Make the state folder, and make plain claude in the home folder start Linus
-  start [--harness <claude|pi>]          What each Linus session runs first: init, tmp weekly, then the prompt of Linus,
+  start [--harness <claude|pi|agy>]      What each Linus session runs first: init, tmp weekly, then the prompt of Linus,
                                          the protocol, the handover, the open cards, the pending events, and the sessions.
                                          Records the harness of Linus, whose default profile a spawn takes
   models [--profile <name>]              Show the ladder of the profile: each rung, the difficulties that start there,
@@ -62,10 +63,14 @@ const USAGE = `Usage: bell-labs <command>
   dijkstra-watch <id>                    Wait until a lane of the Dijkstra <id> needs it, or until its longest wait
                                          runs out, then print the reasons. Its end starts the next pass
   pi-agents                              Write the Pi files of the subagents from their Claude Code files
+  agy-agents                             Write the agy files of the subagents from their Claude Code files
   review theo --issue <issue> [--base <branch>]
                                          Run Theo on GLM through Pi for the branch in the current folder
   review codex --issue <issue> [--base <branch>]
                                          Run Codex, read-only, as a reviewer of correctness and security for the branch in the current folder
+  review agent <ken-thompson-review|michael-stonebraker-review> --issue <issue> [--base <branch>]
+                                         Run the reviewer agent in agy print mode, read-only, on the reviewer rung of the agy lane
+                                         BELL_LABS_ID, for the branch in the current folder
   findings check <lane> [--head <sha>]   Check the findings ledger of a lane against the panel and the head
   verify <lane>                          Check the proof of a lane at waiting-verify:, and write waiting-merge: when it holds
   land <lane> [--dry-run]                Merge the PR of a lane when each landing check holds on its head
@@ -73,6 +78,8 @@ const USAGE = `Usage: bell-labs <command>
   revert <pr>                            Open the revert PR of a merged PR
   guard-push                             The PreToolUse hook of a Bell Labs session: allow a force-push with a lease of a
                                          lane branch, and deny one of the default branch. Reads the hook input on stdin
+  agy-hook                               The hook of agy: deny a command of a Bell Labs session that a deny rule of the
+                                         session settings or the push guard denies. Reads the hook input on stdin
   halt                                   Park each lane at a clean state, and stop each Dijkstra
   kill                                   Stop each pane at once
   resume                                 End a halt, so that spawn runs again
@@ -100,7 +107,7 @@ const main = async (all: string[]): Promise<unknown> => {
     if (!value) throw new Error(`missing ${what}\n\n${USAGE}`);
     return value;
   };
-  const command = ["start", "models", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "verify", "land", "revert", "halt", "kill", "resume", "wrap", "permit"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
+  const command = ["start", "models", "panel", "spawn", "steer", "peek", "teardown", "sessions", "watch", "dijkstra-watch", "help", "pi-agents", "agy-agents", "verify", "land", "revert", "halt", "kill", "resume", "wrap", "permit"].includes(group ?? "") ? group : `${group} ${action ?? ""}`.trim();
   const harnessArg = flag(argv, "--harness");
   const harnessFlag = harnessArg && isHarness(harnessArg) ? harnessArg : undefined;
   if (harnessArg && !harnessFlag) throw new Error(`--harness takes ${HARNESSES.join(" or ")}, not ${harnessArg}`);
@@ -119,12 +126,15 @@ const main = async (all: string[]): Promise<unknown> => {
     }
     case "pi-agents":
       return { written: writePiAgents() };
+    case "agy-agents":
+      return { written: writeAgyAgents() };
     case "review theo":
-    case "review codex": {
+    case "review codex":
+    case "review agent": {
       const id = process.env.BELL_LABS_ID;
       const lane = id ? { id, ledger: join(paths.state, "lanes", id, "findings.md") } : undefined;
-      const review = command === "review theo" ? reviewTheo : reviewCodex;
-      const r = review(process.cwd(), need(flag(argv, "--issue"), "--issue <issue>"), flag(argv, "--base"), lane);
+      const issue = need(flag(argv, "--issue"), "--issue <issue>");
+      const r = command === "review agent" ? reviewAgent(process.cwd(), need(target, "<agent>"), issue, flag(argv, "--base"), lane, reviewerRung(paths, id)) : (command === "review theo" ? reviewTheo : reviewCodex)(process.cwd(), issue, flag(argv, "--base"), lane);
       return `${r.report}\n\n(Head ${r.head}, base ${r.base}. Saved in ${r.file}.)`;
     }
     case "findings check": {
@@ -292,6 +302,14 @@ const defaultPrompt = (paths: Paths, role: Role, id: string): string =>
     ? `You are the ${role === "ken" ? "Ken" : "Hipp"} of lane ${id}. Read your brief at ${join(paths.state, "lanes", id, "brief.md")}, then your status and report in the same folder, and continue.`
     : `You are ${id}. Read your lane list at ${join(paths.state, "dijkstra", id, "lanes")} and start your pass.`;
 
+/** The reviewer rung of an agy lane, which `spawn` recorded. */
+const reviewerRung = (paths: Paths, id: string | undefined): { model: string; effort: string } => {
+  const record = registeredSessions(paths).find((s) => s.id === id);
+  if (!record || record.harness !== "agy" || !record.reviewer) throw new Error(`review agent runs in an agy lane, and ${id ?? "this session"} is not one: run the agent as a subagent`);
+  const at = record.reviewer.lastIndexOf(":");
+  return { model: record.reviewer.slice(0, at), effort: record.reviewer.slice(at + 1) };
+};
+
 /** A session of a lane role. Linus, and a person at a terminal, have no role or the role `linus`. */
 const isLane = (env: NodeJS.ProcessEnv): boolean => env.BELL_LABS_ROLE !== undefined && env.BELL_LABS_ROLE !== "linus";
 
@@ -333,8 +351,26 @@ const guardPush = async (): Promise<void> => {
   }
 };
 
+/** agy fails open when a hook crashes or prints an answer that it does not know, thus each error also answers `{}`. */
+const agyHook = async (): Promise<void> => {
+  let answer: Record<string, string> = {};
+  try {
+    const deny = (JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions?: { deny?: string[] } }).permissions?.deny ?? [];
+    // agy is the only writer of this stdin, and the answer reads each field as optional.
+    answer = agyHookAnswer(JSON.parse(await Bun.stdin.text()) as AgyHookInput, process.env, deny);
+  } catch {
+    // No decision: the tool runs.
+  }
+  console.log(JSON.stringify(answer));
+};
+
 if (process.argv[2] === "guard-push") {
   await guardPush();
+  process.exit(0);
+}
+
+if (process.argv[2] === "agy-hook") {
+  await agyHook();
   process.exit(0);
 }
 

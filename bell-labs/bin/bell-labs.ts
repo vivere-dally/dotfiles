@@ -46,8 +46,8 @@ const USAGE = `Usage: bell-labs <command>
   peek <id> [--lines <n>]                Show the last lines of the pane
   permit [--repo <repo>] [--key <name>] [--timeout <seconds>] -- <command> [args...]
                                          Run the command under a permit. It reserves the predicted peak of the command in RAM and CPU, at
-                                         most the budget, and waits until the budget and the free RAM of the machine have room. After 60 s at
-                                         the head of the queue, it runs alone with the RAM that there is. It samples the process group of the
+                                         most the budget, and waits until the budget and the free RAM of the machine have room. When no
+                                         other command holds a permit, the head runs alone with the RAM that there is. It samples the process group of the
                                          command each second and records the peak for the next run, under the words of the command or --key.
                                          After the time limit
                                          (default 1800 s), the group gets SIGTERM, then SIGKILL after 10 s, and the exit is 124

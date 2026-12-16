@@ -13,8 +13,6 @@ const CLI = join(import.meta.dir, "..", "bin", "bell-labs.ts");
 
 let paths: Paths;
 let store: PermitStore;
-/** A `sysctl` with 100,000 free pages of 1 MiB. Without it, the RAM of the real machine decides if a CLI run waits. */
-let env: NodeJS.ProcessEnv;
 const opened: PermitStore[] = [];
 
 beforeEach(() => {
@@ -23,10 +21,6 @@ beforeEach(() => {
   init(paths);
   writeJson(join(paths.machine, "permits.json"), { budget: { ram: 1000, cpu: 1000 } });
   store = open();
-  const bin = join(paths.home, "fake-machine");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "sysctl"), "#!/bin/sh\nprintf '1048576\\n100000\\n0\\n0\\n'\n", { mode: 0o755 });
-  env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
 });
 
 afterEach(() => {
@@ -191,7 +185,7 @@ describe("a command under a permit", () => {
   });
 
   test("permit takes --timeout in seconds, and a run with no --timeout has 30 minutes", () => {
-    const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--timeout", "1", "--", "sleep", "30"], { encoding: "utf8", cwd: paths.home, env });
+    const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--timeout", "1", "--", "sleep", "30"], { encoding: "utf8", cwd: paths.home });
     expect([ran.status, ran.stderr]).toEqual([124, "bell-labs permit: the command ran for 1 s, its time limit, thus it gets SIGTERM, and SIGKILL after 10 s.\n"]);
     expect(PERMIT_TIMEOUT_S).toBe(1800);
   });
@@ -237,8 +231,8 @@ describe("a command under a permit", () => {
 });
 
 describe("the CLI", () => {
-  const cli = (...args: string[]) => spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, ...args], { encoding: "utf8", cwd: paths.home, env });
-  const cliApart = (...args: string[]) => Bun.spawn([process.execPath, CLI, "--home", paths.home, "--machine", paths.machine, ...args], { cwd: paths.home, stdout: "pipe", stderr: "pipe", env });
+  const cli = (...args: string[]) => spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, ...args], { encoding: "utf8", cwd: paths.home });
+  const cliApart = (...args: string[]) => Bun.spawn([process.execPath, CLI, "--home", paths.home, "--machine", paths.machine, ...args], { cwd: paths.home, stdout: "pipe", stderr: "pipe" });
 
   test("--key names the history of a command whose words name no command, such as the script of a commit hook", () => {
     const ran = cli("permit", "--repo", "api", "--key", "pre-commit", "--", "sh", "-e", "-c", "sleep 0.2");
@@ -312,7 +306,7 @@ describe("the CLI", () => {
     const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "permit", "--", "status", "--machine", other, "--repo", "owner/name", "--harness", "nope"], {
       encoding: "utf8",
       cwd: paths.home,
-      env: { ...env, HOME: user, PATH: `${bin}:${env.PATH}` },
+      env: { ...process.env, HOME: user, PATH: `${bin}:${process.env.PATH}` },
     });
     expect([ran.status, ran.stdout, ran.stderr]).toEqual([0, `ran --machine ${other} --repo owner/name --harness nope\n`, ""]);
     expect(existsSync(other)).toBe(false);
@@ -339,7 +333,7 @@ describe("the CLI", () => {
       const ran = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--repo", "api", "--", "sh", "-c", "sleep 0.2"], {
         encoding: "utf8",
         cwd: paths.home,
-        env: { ...env, BELL_LABS_PERMIT: variable },
+        env: { ...process.env, BELL_LABS_PERMIT: variable },
       });
       expect({ variable, status: ran.status, stderr: ran.stderr }).toEqual({ variable, status: 0, stderr: "" });
     }
@@ -371,7 +365,7 @@ describe("the CLI", () => {
       spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", paths.machine, ...args], {
         encoding: "utf8",
         cwd: paths.home,
-        env: { ...env, BELL_LABS_ROLE: role, BELL_LABS_ID: role ? "api-264" : undefined },
+        env: { ...process.env, BELL_LABS_ROLE: role, BELL_LABS_ID: role ? "api-264" : undefined },
       });
     const longRun = (role: string | undefined, seconds: string) => {
       const r = as(role, "permit", "--repo", "api", "--timeout", seconds, "--", "sh", "-c", "echo ran");
@@ -427,7 +421,7 @@ describe("the CLI", () => {
     expect([server.status, server.stderr]).toEqual([1, expect.stringContaining("permit status")]);
     expect(server.stderr).not.toContain("permit-server");
     const empty = join(paths.home, "empty-machine");
-    const status = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", empty, "permit", "status"], { encoding: "utf8", cwd: paths.home, env });
+    const status = spawnSync(process.execPath, [CLI, "--home", paths.home, "--machine", empty, "permit", "status"], { encoding: "utf8", cwd: paths.home });
     expect([status.status, status.stdout.startsWith("Budget: ")]).toEqual([0, true]);
     expect(existsSync(join(empty, "permits.db"))).toBe(true);
   });

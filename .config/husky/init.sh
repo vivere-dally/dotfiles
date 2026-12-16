@@ -4,7 +4,6 @@
 #
 # The pre-commit hook of a repo can check the types of the whole repo, which takes as much RAM as a test run. Thus the
 # hook of a Bell Labs lane waits for a permit. A permit refuses `git commit` itself, so it goes around the hook.
-if [ -n "${BELL_LABS_ROLE-}" ] && [ "${0##*/}" = pre-commit ] && [ "${HUSKY-}" != 0 ]; then
-  export PATH="node_modules/.bin:$PATH"
-  exec bell-labs permit --key pre-commit -- sh -e "$s" "$@"
+if [ -n "${BELL_LABS_ROLE-}" ] && [ "${BELL_LABS_ROLE-}" != linus ] && [ "${0##*/}" = pre-commit ] && [ "${HUSKY-}" != 0 ] && [ -n "${s-}" ] && [ -f "$s" ] && command -v bell-labs >/dev/null 2>&1; then
+  exec bell-labs permit --key pre-commit -- env PATH="node_modules/.bin:$PATH" sh -e "$s" "$@"
 fi

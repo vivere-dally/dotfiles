@@ -158,14 +158,34 @@ describe("the ledger", () => {
 });
 
 describe("the RAM that the machine has", () => {
-  test("a run that fits in the budget waits while other programs hold the RAM, and starts when the RAM is there", () => {
+  test("a solo run starts at once when live RAM is tight, and a second concurrent run waits until RAM is there or the holder releases", () => {
     availableRam = RAM_RESERVE_MIB + 40;
     const a = wrapper(101);
-    const waiting = a.take("a", f(50));
+    const held = a.take("a", f(50));
+    expect(held.state).toBe("held");
+    const b = wrapper(102);
+    const waiting = b.take("b", f(30));
     expect(waiting.state).toBe("waiting");
-    expect(wrapper(102).take("b", f(40)).state).toBe("held");
-    availableRam = RAM_RESERVE_MIB + 90;
-    expect(a.state(waiting.id)).toBe("held");
+    // While `a` holds a permit and promises 50 MiB, live RAM of 80 MiB leaves room for `b`.
+    availableRam = RAM_RESERVE_MIB + 80;
+    expect(b.state(waiting.id)).toBe("held");
+  });
+
+  test("a smaller run can go past a head that waits on live RAM, until the head turns hungry", () => {
+    availableRam = RAM_RESERVE_MIB + 60;
+    const a = wrapper(101);
+    const held = a.take("a", f(20));
+    expect(held.state).toBe("held");
+    const b = wrapper(102);
+    const big = b.take("big", f(50));
+    expect(big.state).toBe("waiting");
+    const c = wrapper(103);
+    expect(c.take("small", f(20)).state).toBe("held");
+    now += HUNGRY_AFTER_MS;
+    expect(wrapper(104).take("later", f(10)).state).toBe("waiting");
+    a.release(held.id);
+    // `small` still holds a permit, so `big` still waits until no other permit is held.
+    expect(b.state(big.id)).toBe("waiting");
   });
 
   test("a held run keeps the part of its share that it does not use yet, and the part that it uses counts one time", () => {
@@ -191,20 +211,21 @@ describe("the RAM that the machine has", () => {
     expect(a.status().room).toBe(10);
   });
 
-  test("the RAM never comes: the head runs alone after its wait, and the runs behind it wait for its end", () => {
+  test("the RAM never comes: runs serialize one at a time with no 60-second gap between them", () => {
     availableRam = 0;
     const a = wrapper(101);
     const head = a.take("head", f(90));
     const b = wrapper(102);
     const next = b.take("next", f(10));
-    now += HUNGRY_AFTER_MS - 1;
-    expect([a.state(head.id), b.state(next.id)]).toEqual(["waiting", "waiting"]);
-    now += 1;
-    expect([a.state(head.id), b.state(next.id)]).toEqual(["held", "waiting"]);
+    const c = wrapper(103);
+    const third = c.take("third", f(10));
+    expect([head.state, next.state, third.state]).toEqual(["held", "waiting", "waiting"]);
     now += HUNGRY_AFTER_MS;
-    expect(b.state(next.id)).toBe("waiting");
+    expect([b.state(next.id), c.state(third.id)]).toEqual(["waiting", "waiting"]);
     a.release(head.id);
-    expect(b.state(next.id)).toBe("held");
+    expect([b.state(next.id), c.state(third.id)]).toEqual(["held", "waiting"]);
+    b.release(next.id);
+    expect(c.state(third.id)).toBe("held");
   });
 
   test("a load that an ended command left does not stop the run that goes alone", () => {
@@ -229,6 +250,53 @@ describe("the RAM that the machine has", () => {
     });
     const warning = "bell-labs permit: the machine gave no reading of its RAM, thus only the budget limits a run.";
     expect(warnings).toEqual([warning, warning]);
+  });
+
+  test("an older ledger without used_ram migrates in place and clears its old RSS footprints", () => {
+    const oldDir = mkdtempSync(join(tmpdir(), "bell-labs-permit-migrate-"));
+    writeJson(join(oldDir, "permits.json"), { budget: f(100) });
+    const legacy = new Database(join(oldDir, "permits.db"), { create: true });
+    legacy.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE permits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        who TEXT NOT NULL,
+        ram INTEGER NOT NULL CHECK (ram >= 0),
+        cpu INTEGER NOT NULL CHECK (cpu >= 0),
+        state TEXT NOT NULL CHECK (state IN ('waiting', 'held', 'leftover')),
+        pid INTEGER NOT NULL,
+        pid_start INTEGER NOT NULL,
+        token TEXT NOT NULL,
+        pgid INTEGER,
+        pgid_start INTEGER,
+        arrived_ms INTEGER NOT NULL,
+        granted_ms INTEGER,
+        CHECK ((pgid IS NULL) = (pgid_start IS NULL))
+      ) STRICT;
+      CREATE TABLE footprints (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        key TEXT NOT NULL,
+        ram INTEGER NOT NULL CHECK (ram >= 0),
+        cpu INTEGER NOT NULL CHECK (cpu >= 0)
+      ) STRICT;
+      CREATE TABLE meta (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
+    `);
+    procs.set(201, 0);
+    legacy.exec("INSERT INTO permits (who, ram, cpu, state, pid, pid_start, token, arrived_ms, granted_ms) VALUES ('live', 40, 40, 'held', 201, 0, 'tok', 0, 0)");
+    legacy.exec("INSERT INTO footprints (key, ram, cpu) VALUES ('api:test', 50, 50)");
+    legacy.close();
+
+    const migrated = PermitStore.open(oldDir, { pid: 202, pidStart: 0, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => new Map(procs), availableRam: () => availableRam });
+    stores.push(migrated);
+    expect(migrated.status().holders.map((h) => h.who)).toEqual(["live"]);
+    expect(migrated.predict("api:test", f(25))).toEqual(f(25));
+    migrated.measure(1, 30);
+    migrated.record("api:test", f(80, 60));
+
+    // Re-opening an already-migrated ledger keeps its new physical-footprint history.
+    const reopened = PermitStore.open(oldDir, { pid: 203, pidStart: 0, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => new Map(procs), availableRam: () => availableRam });
+    stores.push(reopened);
+    expect(reopened.predict("api:test", f(25))).toEqual(f(80, 60));
   });
 });
 

@@ -9,7 +9,7 @@ import { DEFAULT_WRAP_OPTS, halt, harnessAncestor, isLaneRole, kill, peek, PROTO
 import { type Harness, HARNESSES, isDifficulty, isHarness, loadModels, modelsMarkdown, profileFor, recordLinus } from "../lib/rungs.ts";
 import { writePiAgents } from "../lib/pi-agents.ts";
 import { judgePush } from "../lib/push-guard.ts";
-import { checkFindings, reviewTheo } from "../lib/review.ts";
+import { checkFindings, reviewCodex, reviewTheo } from "../lib/review.ts";
 import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -62,6 +62,8 @@ const USAGE = `Usage: bell-labs <command>
   pi-agents                              Write the Pi files of the subagents from their Claude Code files
   review theo --issue <issue> [--base <branch>]
                                          Run Theo on GLM through Pi for the branch in the current folder
+  review codex --issue <issue> [--base <branch>]
+                                         Run Codex, read-only, as a reviewer of correctness and security for the branch in the current folder
   findings check <lane> [--head <sha>]   Check the findings ledger of a lane against the panel and the head
   verify <lane>                          Check the proof of a lane at waiting-verify:, and write waiting-merge: when it holds
   land <lane> [--dry-run]                Merge the PR of a lane when each landing check holds on its head
@@ -115,10 +117,12 @@ const main = async (all: string[]): Promise<unknown> => {
     }
     case "pi-agents":
       return { written: writePiAgents() };
-    case "review theo": {
+    case "review theo":
+    case "review codex": {
       const id = process.env.BELL_LABS_ID;
       const lane = id ? { id, ledger: join(paths.state, "lanes", id, "findings.md") } : undefined;
-      const r = reviewTheo(process.cwd(), need(flag(argv, "--issue"), "--issue <issue>"), flag(argv, "--base"), lane);
+      const review = command === "review theo" ? reviewTheo : reviewCodex;
+      const r = review(process.cwd(), need(flag(argv, "--issue"), "--issue <issue>"), flag(argv, "--base"), lane);
       return `${r.report}\n\n(Head ${r.head}, base ${r.base}. Saved in ${r.file}.)`;
     }
     case "findings check": {

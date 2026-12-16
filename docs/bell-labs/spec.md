@@ -117,7 +117,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 
 ### Review
 
-16. When CI is green, the panel script selects the reviewers from the diff paths: Ken (review) and Theo always, Stonebraker when the diff touches the database. Each review records the head SHA that it reviewed.
+16. When CI is green, the panel script selects the reviewers from the diff paths: Ken (review) and Theo always, Codex when the machine has the codex CLI, Stonebraker when the diff touches the database. Each review records the head SHA that it reviewed.
 17. Each finding gets a disposition: fixed, rejected with a reason, or open. A rejected finding goes back to the reviewer that raised it, for one recheck. A recheck examines the fixed findings, the rejected findings, and defects that a fix caused. Each review ends at `ok` on the head SHA:
     - `ok`: the change can merge when each finding has a disposition.
     - `ok concept`: the approach is correct, but the code must change before the merge. The reviewer names the findings that must be fixed, and a recheck gives the next verdict.

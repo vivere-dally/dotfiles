@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { list } from "../lib/clones.ts";
 import { land, landPr, type LandOpts, revert, verify } from "../lib/landing.ts";
-import { checkFindings, DEFAULT_REVIEW_OPTS, parseLedger, reviewTheo, sameChange } from "../lib/review.ts";
+import { DEFAULT_PANEL_OPTS } from "../lib/panel.ts";
+import { checkFindings, DEFAULT_REVIEW_OPTS, parseLedger, reviewCodex, reviewTheo, sameChange } from "../lib/review.ts";
 import { DEFAULT_SESSION_OPTS, halt, isHalted, kill, peek, registeredSessions, resume, type SessionOpts, spawn } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, type Result, run, writeJson } from "../lib/state.ts";
 
@@ -28,6 +29,8 @@ let clone: string;
 
 /** A home with one clone of `api`, leased to the lane `api-264`, on the branch `feat/264`. */
 beforeEach(() => {
+  // The machine of the test can have the codex CLI, and the panel must not depend on it.
+  DEFAULT_PANEL_OPTS.hasCodex = () => false;
   root = mkdtempSync(join(tmpdir(), "bell-labs-review-"));
   const origin = join(root, "origin.git");
   git(root, "init", "-q", "--bare", "-b", "main", origin);
@@ -280,6 +283,39 @@ describe("review theo", () => {
     expect(() => reviewTheo(clone, "264", undefined, undefined, { run: fake, pi: "pi", model: "m", timeoutMs: 1000 })).toThrow(
       "pi failed (no model). Give the same task to the theo-de-raadt agent",
     );
+  });
+});
+
+describe("review codex", () => {
+  const codexOpts = (fake: (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number) => Result) => ({ ...DEFAULT_REVIEW_OPTS, run: fake });
+
+  test("runs Codex read-only on the files of the review, with the ledger rule, and returns its last message", () => {
+    const head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    ledger({ verdicts: [["codex", "ok concept", "abc"]], findings: [["C1", "codex", "minor", "a cap", "rejected", "the schema caps it"]] });
+    const calls: { cmd: string; args: string[]; cwd?: string; timeoutMs?: number }[] = [];
+    const fake = (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number): Result => {
+      calls.push({ cmd, args, cwd, timeoutMs });
+      if (cmd === "gh") return { ok: true, out: "body", err: "" };
+      writeFileSync(args[args.indexOf("-o") + 1], `Verdict: ok, on ${head}\n`);
+      return { ok: true, out: "the log of codex", err: "" };
+    };
+    const r = reviewCodex(join(clone, "src"), "264", undefined, { id: "api-264", ledger: join(paths.state, "lanes", "api-264", "findings.md") }, codexOpts(fake));
+    expect(r).toMatchObject({ head, base: "origin/main", report: `Verdict: ok, on ${head}` });
+    expect(r.file).toEndWith("/tmp/review-codex.md");
+    const codex = calls.find((c) => c.cmd === "codex");
+    expect(codex?.args.slice(0, 5)).toEqual(["exec", "--sandbox", "read-only", "--ephemeral", "--color"]);
+    expect(codex?.timeoutMs).toBe(1_500_000);
+    const task = codex?.args.at(-1) ?? "";
+    expect(task).toStartWith("Do the review of lane api-264, for the issue 264: find each defect of correctness and of security.\n");
+    expect(task).toContain("tmp/review-findings.md");
+    expect(task).toContain(`- Head SHA: ${head}`);
+    expect(readFileSync(join(clone, "tmp", "review.diff"), "utf8")).toContain("+export const a = 1;");
+  });
+
+  test("a failed Codex run asks Linus, because no other agent replaces Codex", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const fake = (cmd: string): Result => (cmd === "gh" ? { ok: true, out: "body", err: "" } : { ok: false, out: "", err: "quota" });
+    expect(() => reviewCodex(clone, "264", undefined, undefined, codexOpts(fake))).toThrow("codex failed (quota). Write needs-decision: with this error");
   });
 });
 

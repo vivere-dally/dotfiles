@@ -7,11 +7,15 @@ export const DEFAULT_DB_PATHS = ["(^|/)(migrations?|sql|schema|db)/", "\\.sql$",
 
 export type Panel = { reviewers: string[]; databaseFiles: string[]; base: string };
 
+export type PanelOpts = { hasCodex: () => boolean };
+export const DEFAULT_PANEL_OPTS: PanelOpts = { hasCodex: () => Bun.which("codex") !== null };
+
 /**
  * The reviewers of a change, from its diff against the default branch: of `head`, or of the
- * branch in `cwd`. The builder does not choose them.
+ * branch in `cwd`. The builder does not choose them. Codex reviews each change on a machine
+ * that has the codex CLI.
  */
-export const panel = (paths: Paths, cwd: string, head = "HEAD"): Panel => {
+export const panel = (paths: Paths, cwd: string, head = "HEAD", opts: PanelOpts = DEFAULT_PANEL_OPTS): Panel => {
   const top = git(cwd, "rev-parse", "--show-toplevel").out;
   if (!top) throw new Error(`${cwd} is not in a git repository`);
   const branch = git(top, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out || "origin/main";
@@ -29,6 +33,6 @@ export const panel = (paths: Paths, cwd: string, head = "HEAD"): Panel => {
   return {
     base: branch,
     databaseFiles,
-    reviewers: ["ken-thompson-review", "theo-de-raadt", ...(databaseFiles.length ? ["michael-stonebraker-review"] : [])],
+    reviewers: ["ken-thompson-review", "theo-de-raadt", ...(opts.hasCodex() ? ["codex"] : []), ...(databaseFiles.length ? ["michael-stonebraker-review"] : [])],
   };
 };

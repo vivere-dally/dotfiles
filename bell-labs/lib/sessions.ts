@@ -73,6 +73,9 @@ export const renderRole = (role: Role, harness: Harness): string =>
 const THEO =
   "Run `bell-labs review theo --issue <issue> --base <base>`. It writes the diff and the issue into `tmp/`, runs Theo on GLM through Pi, and prints the report (also in `tmp/review-theo.md`). A run takes 10 to 25 minutes, and stops at 25 minutes.";
 
+const CODEX =
+  "When `bell-labs panel` names `codex`, run `bell-labs review codex --issue <issue> --base <base>` at the same time as the other reviewers. It runs Codex read-only on the same files as Theo, and prints the report (also in `tmp/review-codex.md`). It stops at 25 minutes.";
+
 /** The lines that each role prompt shares, kept in code so that a command and a prompt use one text. */
 const COMMON_TEXT: Record<string, string> = { finding_format: FINDING_FORMAT };
 
@@ -87,6 +90,7 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
     watch: "`bell-labs watch` waits for a lane state that needs you, prints the pending events, and stops. Run it as a background task, so that its end starts your next turn. Then:",
     watch_again: "Start `bell-labs watch` again.",
     theo: `${THEO} Run it as a background task. If it fails, give the same task to the \`theo-de-raadt\` agent.`,
+    codex: `${CODEX} Run it as a background task. If it fails, write \`needs-decision:\` with the error.`,
   },
   pi: {
     agent_tool: "the `subagent` tool",
@@ -97,6 +101,7 @@ export const HARNESS_TEXT: Record<Harness, Record<string, string>> = {
     watch: "The `bell-labs` extension runs `bell-labs watch`, and sends you the pending events as a message. Then:",
     watch_again: "The extension starts the watcher again when your turn ends.",
     theo: `${THEO} Give the bash tool a timeout of 1800 seconds. If it fails, write \`needs-decision:\` with the error.`,
+    codex: `${CODEX} Give the bash tool a timeout of 1800 seconds. If it fails, write \`needs-decision:\` with the error.`,
   },
 };
 

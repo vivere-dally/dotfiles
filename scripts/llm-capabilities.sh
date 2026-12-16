@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs llm-capabilities/ (skills, rules, and the STE gate) into each agent
-# harness: Claude Code, Codex, opencode, and pi. Safe to run again. The research
+# harness: Claude Code, Codex, opencode, pi, and agy (Antigravity). Safe to run again. The research
 # behind each path is in docs/research/harness-agnostic-capabilities.md.
 #
 #   build     llm-capabilities/render.ts writes one copy of the skills and rules
@@ -14,6 +14,10 @@
 #   STE gate  Claude Code: settings.json of the claude stow package. Codex:
 #             hooks.json. opencode: a plugin. pi: an extension. All four call
 #             ste/core.ts, which holds each rule.
+#   agy       agy refuses to read a skill or a rule through a link that points out
+#             of ~/.gemini/config, thus it gets real copies there, and each rule
+#             file has the frontmatter that agy needs. Its STE gate goes into
+#             hooks.json by a merge.
 set -euo pipefail
 
 DOTFILES="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -236,6 +240,41 @@ if [[ $(readlink "$CODEX_SYSTEM" 2>/dev/null) != "$STABLE/src/settings/codex/con
     else
         echo "Codex: run one time: sudo mkdir -p /etc/codex && sudo ln -sfn \"$STABLE/src/settings/codex/config.toml\" $CODEX_SYSTEM"
     fi
+fi
+
+# agy (Antigravity): copies, because agy denies a read through a link that points out
+# of its config folder ("hardcoded system protection boundary rule"). The list of the
+# copies from the last run lets a deleted skill or rule leave as well.
+AGY_CONFIG="$HOME/.gemini/config"
+if [[ -d $AGY_CONFIG ]]; then
+    AGY_OWNED="$AGY_CONFIG/.llm-capabilities-owned"
+    if [[ -f $AGY_OWNED ]]; then
+        while IFS= read -r rel; do
+            [[ -n $rel && $rel != *..* ]] && rm -rf "${AGY_CONFIG:?}/$rel"
+        done <"$AGY_OWNED"
+    fi
+    mkdir -p "$AGY_CONFIG/skills" "$AGY_CONFIG/rules"
+    : >"$AGY_OWNED.new"
+    for skill in "$STABLE/agy/skills"/*/; do
+        name=$(basename "$skill")
+        if [[ -e $AGY_CONFIG/skills/$name ]]; then
+            move_aside "$AGY_CONFIG/skills/$name"
+        fi
+        cp -RL "$skill" "$AGY_CONFIG/skills/$name"
+        echo "skills/$name" >>"$AGY_OWNED.new"
+    done
+    for rule in "$STABLE/agy/rules"/*.md; do
+        name=$(basename "$rule")
+        if [[ -e $AGY_CONFIG/rules/$name ]]; then
+            move_aside "$AGY_CONFIG/rules/$name"
+        fi
+        install -m 444 "$rule" "$AGY_CONFIG/rules/$name"
+        echo "rules/$name" >>"$AGY_OWNED.new"
+    done
+    mv "$AGY_OWNED.new" "$AGY_OWNED"
+    merge_json_file "$AGY_CONFIG/hooks.json" "$SRC/adapters/agy/hooks.json" agy
+else
+    echo "agy: $AGY_CONFIG does not exist. Run scripts/install-agy.sh and agy login, then this script again."
 fi
 
 # Last, because a link only goes stale once the build above has replaced what it

@@ -1,0 +1,4 @@
+{
+  "synthesizer": "start one subagent with the `invoke_subagent` tool and the `pro` model",
+  "publish_page": "Give the user the absolute path of the page."
+}

@@ -156,6 +156,21 @@ function buildTree(source: string, stage: string, values: Values, harness: strin
   }
 }
 
+/**
+ * agy loads a rule from its rules folder only with frontmatter, and it refuses to read
+ * a file through a link that points out of its config folder. Thus each rule becomes a
+ * real file with the frontmatter of the harness on the first line.
+ */
+function withRuleFrontmatter(rulesDir: string, frontmatter: string): void {
+  for (const name of readdirSync(rulesDir)) {
+    const path = join(rulesDir, name);
+    const text = readFileSync(path, "utf8");
+    rmSync(path);
+    writeFileSync(path, frontmatter + text);
+    chmodSync(path, 0o444);
+  }
+}
+
 function buildHarness(harness: string, stage: string): Rendered[] {
   const base = readJson(join(srcRoot, "harnesses", `${harness}.json`));
   const rendered: Rendered[] = [];
@@ -169,6 +184,7 @@ function buildHarness(harness: string, stage: string): Rendered[] {
   }
 
   buildTree(join(srcRoot, "rules"), join(stage, "rules"), base, harness, rendered);
+  if (base.rule_frontmatter) withRuleFrontmatter(join(stage, "rules"), base.rule_frontmatter);
 
   // Codex, opencode, and pi read one user instruction file each, thus the rules go
   // into one file for them, in layers. Claude Code reads the rules directory.

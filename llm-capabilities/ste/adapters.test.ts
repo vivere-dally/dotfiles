@@ -29,6 +29,29 @@ describe("command adapter", () => {
   });
 });
 
+describe("agy adapter", () => {
+  const runAgy = async (payload: object): Promise<string> => {
+    const child = Bun.spawn({ cmd: [process.execPath, join(import.meta.dir, "cli.ts")], cwd: projectDir, stdin: "pipe", stdout: "pipe" });
+    child.stdin.write(JSON.stringify(payload));
+    child.stdin.end();
+    expect(await child.exited).toBe(0);
+    return (await new Response(child.stdout).text()).trim();
+  };
+
+  test("denies an unsigned commit of run_command in the agy hook dialect", async () => {
+    const out = await runAgy({ hookEventName: "PreToolUse", cwd: projectDir, toolCall: { id: "call_1", name: "run_command", args: { CommandLine: unsignedCommit } } });
+    const answer = JSON.parse(out);
+    expect(answer.decision).toBe("deny");
+    expect(answer.reason).toContain("sign-off");
+  });
+
+  test("answers an empty object for a command that only quotes a commit", async () => {
+    const quoted = `grep -rn "${unsignedCommit.replace(/"/g, "'")}" docs`;
+    const out = await runAgy({ hookEventName: "PreToolUse", cwd: projectDir, toolCall: { id: "call_2", name: "run_command", args: { CommandLine: quoted } } });
+    expect(JSON.parse(out)).toEqual({});
+  });
+});
+
 describe("commit detection", () => {
   // The text of a commit command inside a quoted argument is not a commit.
   const quotedCommit = `grep -rn "${unsignedCommit.replace(/"/g, "'")}" docs`;

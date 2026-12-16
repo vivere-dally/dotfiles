@@ -22,11 +22,13 @@ export const FINDING_FORMAT = [
 export type ReviewOpts = {
   run: (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number) => Result;
   pi: string;
+  codex: string;
+  /** The model of Theo on Pi. Codex runs on the model of its own config. */
   model: string;
-  /** The time limit of the Pi run. A Theo run on GLM takes 10 to 25 minutes, thus a hung run cannot hold a lane longer. */
+  /** The time limit of a review run. A Theo run on GLM takes 10 to 25 minutes, thus a hung run cannot hold a lane longer. */
   timeoutMs: number;
 };
-export const DEFAULT_REVIEW_OPTS: ReviewOpts = { run, pi: "pi", model: "zai/glm-5.4", timeoutMs: 25 * 60 * 1000 };
+export const DEFAULT_REVIEW_OPTS: ReviewOpts = { run, pi: "pi", codex: "codex", model: "zai/glm-5.4", timeoutMs: 25 * 60 * 1000 };
 
 /**
  * Generated lockfiles. The manifests next to them state the dependencies, and the CI of a repo checks each lock, thus the
@@ -36,11 +38,13 @@ const LOCKFILES = ["pixi.lock", "Cargo.lock", "bun.lock", "bun.lockb", "package-
 
 const defaultBase = (top: string) => git(top, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out || "origin/main";
 
+type ReviewFiles = { top: string; head: string; base: string; range: string; hasLedger: boolean };
+
 /**
- * Runs Theo on GLM through Pi. Pi gives Theo no shell and no network, thus the diff, the issue,
- * and the findings ledger of the lane go into files first. The report also goes to `tmp/review-theo.md`.
+ * Writes the diff, the issue, and the findings ledger of the lane into `tmp/` of the clone, for a
+ * reviewer that runs as its own process.
  */
-export const reviewTheo = (cwd: string, issue: string, base?: string, lane?: { id: string; ledger: string }, opts: ReviewOpts = DEFAULT_REVIEW_OPTS): { head: string; base: string; file: string; report: string } => {
+const reviewFiles = (cwd: string, issue: string, base: string | undefined, lane: { id: string; ledger: string } | undefined, opts: ReviewOpts): ReviewFiles => {
   const top = git(cwd, "rev-parse", "--show-toplevel").out;
   if (!top) throw new Error(`${cwd} is not in a git repository`);
   const head = git(top, "rev-parse", "HEAD").out;
@@ -59,37 +63,67 @@ export const reviewTheo = (cwd: string, issue: string, base?: string, lane?: { i
   // `--comments` prints the comments only, thus the body needs its own call.
   const comments = opts.run("gh", ["issue", "view", issue, "--comments"], top);
   writeFileSync(join(top, "tmp", "review-issue.md"), `${body.out}\n\n## Comments\n\n${comments.out || "(none)"}\n`);
-  // Without the ledger, each run is a first review, and Theo raises a finding that the lane rejected again.
+  // Without the ledger, each run is a first review, and the reviewer raises a finding that the lane rejected again.
   // A clone serves many lanes, thus a run with no ledger removes the copy of an earlier lane.
   const ledger = join(top, "tmp", "review-findings.md");
   const hasLedger = lane !== undefined && existsSync(lane.ledger);
   if (hasLedger) copyFileSync(lane.ledger, ledger);
   else rmSync(ledger, { force: true });
-  const task = [
-    // The usage dashboard counts the Pi session of Theo toward the lane that this line names.
-    lane ? `Do the security review of lane ${lane.id}, for the issue ${issue}.` : `Do the security review of the change for the issue ${issue}.`,
+  return { top, head, base: from, range, hasLedger };
+};
+
+const reviewTask = (first: string, files: ReviewFiles): string =>
+  [
+    first,
     "",
     "- The issue is in tmp/review-issue.md.",
-    ...(hasLedger
+    ...(files.hasLedger
       ? [
           "- The findings ledger of the earlier rounds is in tmp/review-findings.md. For each finding with the disposition `rejected`, judge its reason: accept the rejection, or say why it is wrong. Do not raise a rejected finding again as a new finding. Number your new findings after the highest id in the ledger.",
         ]
       : []),
-    `- The diff is in tmp/review.diff (${range}). Each generated lockfile has only its stat line at the end. The working tree is checked out at that head SHA.`,
-    `- Head SHA: ${head}`,
+    `- The diff is in tmp/review.diff (${files.range}). Each generated lockfile has only its stat line at the end. The working tree is checked out at that head SHA.`,
+    `- Head SHA: ${files.head}`,
     "",
     "Give each finding in this format:",
     "",
     FINDING_FORMAT,
   ].join("\n");
+
+/**
+ * Runs Theo on GLM through Pi. Pi gives Theo no shell and no network, thus the diff, the issue,
+ * and the findings ledger of the lane go into files first. The report also goes to `tmp/review-theo.md`.
+ */
+export const reviewTheo = (cwd: string, issue: string, base?: string, lane?: { id: string; ledger: string }, opts: ReviewOpts = DEFAULT_REVIEW_OPTS): { head: string; base: string; file: string; report: string } => {
+  const files = reviewFiles(cwd, issue, base, lane, opts);
+  // The usage dashboard counts the Pi session of Theo toward the lane that the first line names.
+  const task = reviewTask(lane ? `Do the security review of lane ${lane.id}, for the issue ${issue}.` : `Do the security review of the change for the issue ${issue}.`, files);
   const theo = agentBody(readFileSync(join(CLAUDE_AGENTS, "theo-de-raadt.md"), "utf8"));
   const args = ["-p", "--model", opts.model, "--thinking", "high", "--tools", "read,grep,find,ls", "--append-system-prompt", theo, task];
-  const r = opts.run(opts.pi, args, top, undefined, undefined, opts.timeoutMs);
+  const r = opts.run(opts.pi, args, files.top, undefined, undefined, opts.timeoutMs);
   if (r.timedOut) throw new Error(`pi ran for ${opts.timeoutMs / 1000} s, the time limit of a Theo run. Give the same task to the theo-de-raadt agent`);
   if (!r.ok) throw new Error(`pi failed (${r.err || "no output"}). Give the same task to the theo-de-raadt agent`);
-  const file = join(top, "tmp", "review-theo.md");
+  const file = join(files.top, "tmp", "review-theo.md");
   writeFileSync(file, `${r.out}\n`);
-  return { head, base: from, file, report: r.out };
+  return { head: files.head, base: files.base, file, report: r.out };
+};
+
+/**
+ * Runs Codex as a reviewer of correctness and security, read-only, on the same files as Theo. Codex is a
+ * model family of its own, thus no Claude agent replaces a failed run. `-o` writes its last message, the report.
+ */
+export const reviewCodex = (cwd: string, issue: string, base?: string, lane?: { id: string; ledger: string }, opts: ReviewOpts = DEFAULT_REVIEW_OPTS): { head: string; base: string; file: string; report: string } => {
+  const files = reviewFiles(cwd, issue, base, lane, opts);
+  const scope = "find each defect of correctness and of security.";
+  const task = reviewTask(lane ? `Do the review of lane ${lane.id}, for the issue ${issue}: ${scope}` : `Do the review of the change for the issue ${issue}: ${scope}`, files);
+  const file = join(files.top, "tmp", "review-codex.md");
+  rmSync(file, { force: true });
+  const args = ["exec", "--sandbox", "read-only", "--ephemeral", "--color", "never", "-C", files.top, "-o", file, task];
+  const r = opts.run(opts.codex, args, files.top, undefined, undefined, opts.timeoutMs);
+  if (r.timedOut) throw new Error(`codex ran for ${opts.timeoutMs / 1000} s, the time limit of a review run. Write needs-decision: with this error`);
+  if (!r.ok || !existsSync(file)) throw new Error(`codex failed (${r.err || "no report"}). Write needs-decision: with this error`);
+  const report = readFileSync(file, "utf8").trim();
+  return { head: files.head, base: files.base, file, report };
 };
 
 export type Verdict = { reviewer: string; verdict: string; sha: string };

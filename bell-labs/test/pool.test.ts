@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquire, type CloneOpts, leaseClone, list, openPushReason, pickClone, release, resetSlot, setEnvKeys } from "../lib/clones.ts";
 import { gatherMemory, projectFolderName, sharedMemoryDir } from "../lib/memory.ts";
-import { panel } from "../lib/panel.ts";
+import { DEFAULT_PANEL_OPTS, panel } from "../lib/panel.ts";
 import { init, pathsFor, type Paths, type Result, weeklyTmpClean, writeJson } from "../lib/state.ts";
 
 Object.assign(process.env, {
@@ -329,6 +329,11 @@ describe("clone release", () => {
 });
 
 describe("review panel", () => {
+  // The machine of the test can have the codex CLI, and the panel must not depend on it.
+  beforeEach(() => {
+    DEFAULT_PANEL_OPTS.hasCodex = () => false;
+  });
+
   const branchWith = (file: string) => {
     const got = acquire(fx.paths, "api", "api-264", fx.opts);
     sh(got.path, "switch", "--quiet", "-c", "feat/264-x");
@@ -347,6 +352,10 @@ describe("review panel", () => {
 
   test("a diff with no database files gets the general and the security reviewer", () => {
     expect(panel(fx.paths, branchWith("src/handler.go")).reviewers).toEqual(["ken-thompson-review", "theo-de-raadt"]);
+  });
+
+  test("codex joins each panel when the codex CLI is installed", () => {
+    expect(panel(fx.paths, branchWith("src/handler.go"), "HEAD", { hasCodex: () => true }).reviewers).toEqual(["ken-thompson-review", "theo-de-raadt", "codex"]);
   });
 
   test("repos.json can name the database paths of a repo", () => {

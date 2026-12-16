@@ -246,7 +246,8 @@ fi
 # of its config folder ("hardcoded system protection boundary rule"). The list of the
 # copies from the last run lets a deleted skill or rule leave as well.
 AGY_CONFIG="$HOME/.gemini/config"
-if [[ -d $AGY_CONFIG ]]; then
+if [[ -d $AGY_CONFIG || -d $HOME/.gemini/antigravity-cli ]]; then
+    mkdir -p "$AGY_CONFIG"
     AGY_OWNED="$AGY_CONFIG/.llm-capabilities-owned"
     if [[ -f $AGY_OWNED ]]; then
         while IFS= read -r rel; do

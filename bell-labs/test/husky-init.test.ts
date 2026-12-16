@@ -63,9 +63,31 @@ describe("the commit hook of a lane", () => {
     expect(commit("pre-commit", { BELL_LABS_ROLE: "ken" })).toEqual([3, "permit --key pre-commit \nlint-staged ran\n", ""]);
   });
 
-  test("a commit of a person, another hook, and HUSKY=0 take no permit", () => {
+  test("a commit of a person, Linus, another hook, and HUSKY=0 take no permit", () => {
     expect(commit("pre-commit", {})).toEqual([3, "lint-staged ran\n", ""]);
+    expect(commit("pre-commit", { BELL_LABS_ROLE: "linus" })).toEqual([3, "lint-staged ran\n", ""]);
     expect(commit("commit-msg", { BELL_LABS_ROLE: "ken" })).toEqual([3, "lint-staged ran\n", ""]);
     expect(commit("pre-commit", { BELL_LABS_ROLE: "ken", HUSKY: "0" })).toEqual([0, "", ""]);
+  });
+
+  test("a missing bell-labs binary or unset hook path falls back to running the hook directly", () => {
+    const noBellLabs = spawnSync(join(".husky", "_", "pre-commit"), [], {
+      cwd: repo,
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin", BELL_LABS_ROLE: "ken" },
+    });
+    expect([noBellLabs.status, noBellLabs.stdout, noBellLabs.stderr]).toEqual([3, "lint-staged ran\n", ""]);
+
+    writeFileSync(
+      join(repo, ".husky", "_", "pre-commit"),
+      `#!/usr/bin/env sh\n. "${INIT}"\nexport PATH="node_modules/.bin:$PATH"\nsh -e "${join(repo, ".husky", "pre-commit")}" "$@"\nexit $?\n`,
+      { mode: 0o755 },
+    );
+    expect(commit("pre-commit", { BELL_LABS_ROLE: "ken" })).toEqual([3, "lint-staged ran\n", ""]);
+  });
+
+  test("node_modules/.bin is added for the hook, not before bell-labs itself", () => {
+    writeFileSync(join(repo, "node_modules", ".bin", "bell-labs"), "#!/bin/sh\necho hijacked\nexit 99\n", { mode: 0o755 });
+    expect(commit("pre-commit", { BELL_LABS_ROLE: "ken" })).toEqual([3, "permit --key pre-commit \nlint-staged ran\n", ""]);
   });
 });

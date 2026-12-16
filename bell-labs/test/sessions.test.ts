@@ -562,10 +562,10 @@ describe("spawn on an agy profile", () => {
     return dir;
   };
 
-  test("the launch names the agent of the session, the rung, no permission prompt, the trusted clone, and the prompt as the first turn", () => {
-    const args = agyArgs({ role: "ken", id: "api-264", model: "gemini-4-hydrogen", effort: "high", prompt: "Read your brief" }, "bl-work-api-264", ["/c/api"]);
-    expect(args).toEqual(["--agent", "bl-work-api-264", "--model", "gemini-4-hydrogen", "--effort", "high", "--dangerously-skip-permissions", "--settings", '{"trustedWorkspaces":["/c/api"]}', "-i", "Read your brief"]);
-    expect(agyArgs({ role: "dijkstra", id: "d", model: "m", effort: "e" }, "a", ["/h"])).not.toContain("-i");
+  test("the launch names the agent of the session, the rung, no permission prompt, the state folder, the trusted clone, and the prompt as the first turn", () => {
+    const args = agyArgs({ role: "ken", id: "api-264", model: "gemini-4-hydrogen", effort: "high", prompt: "Read your brief" }, "bl-work-api-264", ["/c/api"], "/h/.bell-labs");
+    expect(args).toEqual(["--agent", "bl-work-api-264", "--model", "gemini-4-hydrogen", "--effort", "high", "--dangerously-skip-permissions", "--add-dir", "/h/.bell-labs", "--settings", '{"trustedWorkspaces":["/c/api"]}', "-i", "Read your brief"]);
+    expect(agyArgs({ role: "dijkstra", id: "d", model: "m", effort: "e" }, "a", ["/h"], "/h/.bell-labs")).not.toContain("-i");
   });
 
   test("the agent file is a main agent with an explicit tool list and the prompt as its body, and a Dijkstra gets no subagent tools", () => {
@@ -586,12 +586,14 @@ describe("spawn on an agy profile", () => {
     const got = spawn(paths, { role: "ken", id: "api-264", cwd: clone, profile: "gemini", difficulty: "medium", prompt: "Read your brief" }, o);
     expect(got).toMatchObject({ running: true, harness: "agy", profile: "gemini", model: "gemini-4-carbon", effort: "high", reviewer: "gemini-4-neon:xhigh" });
     const screen = peek(paths, "api-264", 20, o).replace(/\n/g, "");
-    expect(screen).toContain("--agent bl-work-api-264 --model gemini-4-carbon --effort high --dangerously-skip-permissions --settings");
+    expect(screen).toContain(`--agent bl-work-api-264 --model gemini-4-carbon --effort high --dangerously-skip-permissions --add-dir ${paths.state} --settings`);
     expect(screen).toContain(`"trustedWorkspaces":["${clone}"`);
     expect(screen).toContain("-i Read your brief");
     const agent = readFileSync(agentFile("api-264"), "utf8");
     expect(agent).toContain("\n# Ken Thompson\n");
     expect(agent).toContain("bell-labs review agent");
+    expect(agent).toContain("\n## The sandbox of agy\n");
+    expect(agent).toContain("`BypassSandbox` true, and `WaitMsBeforeAsync` 500");
     expect(agent).toContain("Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `gemini-4-neon` at `xhigh`");
     expect(agent).not.toContain("{{");
     teardown(paths, "api-264", o);

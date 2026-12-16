@@ -467,7 +467,7 @@ export type Spawned = SessionRecord & { running: boolean; detail: string; warnin
  * output comes back in `detail`.
  */
 export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: SessionOpts = DEFAULT_SESSION_OPTS): Spawned => {
-  if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude or pi in the home folder");
+  if (a.role === "linus") throw new Error("Linus runs in the terminal of the user. Run claude, pi, or agy in the home folder");
   if (isHalted(paths)) throw new Error("Bell Labs is halted. Run bell-labs resume first");
   const profile = profileFor(loadModels(paths, opts.rungs), paths, a.profile);
   const harness = profile.harness;

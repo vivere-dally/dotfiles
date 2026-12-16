@@ -161,7 +161,7 @@ describe("the protocol commands in agy", () => {
     const deny = (JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions: { deny: string[] } }).permissions.deny;
     const env = { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: "/h", BELL_LABS_ID: "api-264" };
     for (const command of protocolCommands()) {
-      const answer = agyHookAnswer({ hookEventName: "PreToolUse", cwd: tmpdir(), toolCall: { name: "run_command", args: { CommandLine: example(command) } } }, env, deny);
+      const answer = agyHookAnswer({ hookEventName: "PreToolUse", cwd: tmpdir(), toolCall: { name: "run_command", args: { CommandLine: example(command) } } }, env, { denyRules: deny, startText: () => "" });
       expect({ command, answer }).toEqual({ command, answer: {} });
     }
   });

@@ -160,6 +160,14 @@ describe("Linus settings", () => {
     expect(settings.hooks.SessionStart).toHaveLength(1);
   });
 
+  test("init also makes plain agy in the home folder skip the consent rules, as for Claude Code", () => {
+    const r = Bun.spawnSync(["bun", join(import.meta.dir, "..", "bin", "bell-labs.ts"), "init", "--home", paths.home], {
+      env: { ...process.env, BELL_LABS_HOME: "", HOME: dirname(paths.home) },
+    });
+    expect(r.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(paths.home, ".agents", "rules.json"), "utf8"))).toEqual({ exclude: agyRuleExcludes("linus") });
+  });
+
   test("the start text gives Linus its prompt, then the protocol", () => {
     const r = Bun.spawnSync(["bun", join(import.meta.dir, "..", "bin", "bell-labs.ts"), "start", "--home", paths.home], {
       // The machine folder comes from HOME, thus HOME stays in the temporary folder of the test.

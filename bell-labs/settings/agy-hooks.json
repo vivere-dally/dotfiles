@@ -5,6 +5,7 @@
         "matcher": "run_command",
         "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/bell-labs.ts\" agy-hook", "timeout": 15 }]
       }
-    ]
+    ],
+    "SessionStart": [{ "type": "command", "command": "\"$HOME/.local/bin/bun\" \"$HOME/dotfiles/bell-labs/bin/bell-labs.ts\" agy-hook", "timeout": 30 }]
   }
 }

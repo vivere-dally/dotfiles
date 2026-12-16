@@ -533,7 +533,7 @@ async function writeLimitCache(path, tokenHash, nowMs, items) {
   }
 }
 
-async function fetchClaudeLimits(configDir, nowMs) {
+export async function fetchClaudeLimits(configDir, nowMs) {
   const token = await claudeToken(configDir)
   if (!token) return { items: [], error: 'Claude Code OAuth login not found; run claude /login to show account limits.' }
 

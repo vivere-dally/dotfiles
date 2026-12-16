@@ -92,7 +92,17 @@ const COMMON_TEXT: Record<string, string> = { finding_format: FINDING_FORMAT };
 const AGENT_REVIEWERS = 'run them as agents, each on the model and the effort of the section "Your rung" of your prompt.';
 
 /** agy starts a new turn when a background command ends, and the user can type while it runs. */
-const AGY_BACKGROUND = "with the `run_command` tool and `WaitMsBeforeAsync` 500, so that it runs in the background and its end wakes you. Never add `&`: then its end wakes nobody";
+const AGY_BACKGROUND = "with the `run_command` tool, `BypassSandbox` true, and `WaitMsBeforeAsync` 500, so that it runs in the background and its end wakes you. Never add `&`: then its end wakes nobody";
+
+/**
+ * An admin policy of the account of the user makes agy run each command in its sandbox. There, the shell cannot
+ * start `bell-labs` from `~/.local/bin`, and a command that leaves the sandbox needs `BypassSandbox`.
+ */
+export const AGY_SANDBOX = [
+  "## The sandbox of agy",
+  "",
+  "agy runs each `run_command` in a sandbox. The sandbox blocks each `bell-labs` command. It can also block a command that writes outside your workspace or uses the network, for example `gh`, `git fetch`, and `git push`. Run such a command with `BypassSandbox` set to true. The Bell Labs hook still judges each command.",
+].join("\n");
 
 /** The OpenSpec skills of a repo are in `.claude/skills/`, and only Claude Code loads them. */
 const OPSX_SKILL_FILES =
@@ -169,7 +179,7 @@ const REVIEWER_RUNG: Record<Harness, (reviewer: Rung) => string> = {
 export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness, id: string, rung?: Choice): string => {
   const file = join(paths.state, "prompts", `${id}-${harness}.md`);
   // A respawn of the same session id replaces the file. The atomic write keeps a reader from getting a part of it.
-  const text = [renderRole(role, harness), readFileSync(PROTOCOL, "utf8").trim(), ...(rung ? [rungSection(rung, harness)] : [])].join("\n\n");
+  const text = [renderRole(role, harness), readFileSync(PROTOCOL, "utf8").trim(), ...(harness === "agy" ? [AGY_SANDBOX] : []), ...(rung ? [rungSection(rung, harness)] : [])].join("\n\n");
   writeFileAtomic(file, `${text}\n`);
   return file;
 };
@@ -365,14 +375,16 @@ export const agyMainAgent = (name: string, role: SpawnedRole, prompt: string): s
 
 /**
  * Nobody answers a permission prompt in a Bell Labs pane, thus agy approves each tool, and the global
- * Bell Labs hook of agy (`agy-hook`) denies what the deny rules name. `--settings` holds for this session only: it trusts
- * the clone with no dialog and changes no file of the user.
+ * Bell Labs hook of agy (`agy-hook`) denies what the deny rules name. A Ken writes its status outside its
+ * clone, thus the state folder is a part of the workspace, where the sandbox lets the shell write. `--settings`
+ * holds for this session only: it trusts the clone with no dialog and changes no file of the user.
  */
-export const agyArgs = (a: LaunchArgs, agent: string, trusted: string[]): string[] => [
+export const agyArgs = (a: LaunchArgs, agent: string, trusted: string[], state: string): string[] => [
   "--agent", agent,
   "--model", a.model,
   "--effort", a.effort,
   "--dangerously-skip-permissions",
+  "--add-dir", state,
   "--settings", JSON.stringify({ trustedWorkspaces: trusted }),
   ...(a.prompt ? ["-i", a.prompt] : []),
 ];
@@ -462,7 +474,7 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
     writeFileAtomic(agyAgentFile(paths, a.id, opts), agyMainAgent(agent, role, readFileSync(systemPrompt, "utf8")));
     // Linus starts in the home folder too, and one rules file serves each session of a folder: a Dijkstra there keeps the layers of Linus.
     warnings.push(...writeAgyRules(a.cwd, realpathSync(a.cwd) === realpathSync(paths.home) ? "linus" : role));
-    args = agyArgs(launch, agent, [...new Set([a.cwd, repoRoot(a.cwd)])]);
+    args = agyArgs(launch, agent, [...new Set([a.cwd, repoRoot(a.cwd)])], paths.state);
   } else args = harness === "pi" ? piArgs(launch, systemPrompt) : claudeArgs(launch, systemPrompt);
   const made = mux.open(session, names !== undefined, { name: a.id, cwd: a.cwd, env, command: [opts.programs[harness], ...args] });
   if (!made.ok) throw new Error(`${kind} could not start ${a.id}: ${made.err}`);

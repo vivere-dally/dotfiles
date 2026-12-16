@@ -34,6 +34,7 @@ beforeAll(() => {
   git(clone, "switch", "-q", "-c", "fix/12-thing");
   home = join(root, "home");
   mkdirSync(join(home, ".bell-labs"), { recursive: true });
+  writeFileSync(join(home, ".bell-labs", "clones.json"), '{"clones":[]}\n');
 });
 
 const KEN = { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: "/h", BELL_LABS_ID: "api-264" };
@@ -54,8 +55,35 @@ describe("the agy hook of a Bell Labs session", () => {
     expect(agyHookAnswer(pre("git push --force-with-lease origin fix/12-thing"), KEN, DENY)).toEqual({});
   });
 
-  test("a Linus in its home gets the deny rules with no environment", () => {
+  test("a Linus in its home gets the deny rules with no environment, also when toolCall.args.Cwd points into a clone", () => {
     expect(agyHookAnswer(pre("git push origin main", home), {}, DENY).decision).toBe("deny");
+    expect(
+      agyHookAnswer({ hookEventName: "PreToolUse", cwd: home, toolCall: { name: "run_command", args: { CommandLine: "git push origin main", Cwd: clone } } }, {}, DENY).decision,
+    ).toBe("deny");
+    expect(
+      agyHookAnswer(
+        { hookEventName: "PreToolUse", cwd: home, toolCall: { name: "run_command", args: { CommandLine: "git -C . push --force-with-lease origin HEAD:main", Cwd: clone } } },
+        {},
+        DENY,
+      ),
+    ).toEqual({ decision: "deny", reason: expect.stringContaining("no force-push to") });
+  });
+
+  test("a read-only review run denies BypassSandbox while keeping sandboxed commands allowed", () => {
+    const reviewEnv = { BELL_LABS_ROLE: "review", BELL_LABS_HOME: "/h" };
+    expect(
+      agyHookAnswer({ hookEventName: "PreToolUse", cwd: clone, toolCall: { name: "run_command", args: { CommandLine: "git status", BypassSandbox: true } } }, reviewEnv, DENY),
+    ).toEqual({ decision: "deny", reason: "Bell Labs denies BypassSandbox in a read-only review" });
+    expect(
+      agyHookAnswer({ hookEventName: "PreToolUse", cwd: clone, toolCall: { name: "run_command", args: { CommandLine: "git status", BypassSandbox: false } } }, reviewEnv, DENY),
+    ).toEqual({});
+  });
+
+  test("a folder with only machine state (.bell-labs/permits.db) is not detected as a Bell Labs home", () => {
+    const user = mkdtempSync(join(tmpdir(), "bell-labs-machine-only-"));
+    mkdirSync(join(user, ".bell-labs"), { recursive: true });
+    writeFileSync(join(user, ".bell-labs", "permits.db"), "");
+    expect(agyHookAnswer(pre("git push origin main", user), {}, DENY)).toEqual({});
   });
 
   test("answers {} for each other command, a session that is not Bell Labs, and each other tool or event, because agy rejects each other key", () => {

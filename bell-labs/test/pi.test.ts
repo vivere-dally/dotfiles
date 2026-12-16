@@ -152,8 +152,15 @@ describe("the bell-labs Pi extension", () => {
     expect(cli).toEqual([]);
   });
 
+  test("a folder with only machine state (.bell-labs/permits.db) is not a Bell Labs home", () => {
+    mkdirSync(join(home, ".bell-labs"));
+    writeFileSync(join(home, ".bell-labs", "permits.db"), "");
+    expect(detectSession({}, home)).toBeUndefined();
+  });
+
   test("Linus gets the start text in its system prompt, and each new event set as one message", () => {
     mkdirSync(join(home, ".bell-labs"));
+    writeFileSync(join(home, ".bell-labs", "clones.json"), '{"clones":[]}\n');
     const { pi, sent, emit } = fakePi();
     registerBellLabs(pi, opts);
     emit("session_start", {}, ctx(home));
@@ -176,6 +183,7 @@ describe("the bell-labs Pi extension", () => {
 
   test("a watcher that cannot run becomes a note for the user, not a crash of Pi", () => {
     mkdirSync(join(home, ".bell-labs"));
+    writeFileSync(join(home, ".bell-labs", "clones.json"), '{"clones":[]}\n');
     const { pi, emit } = fakePi();
     registerBellLabs(pi, opts);
     emit("session_start", {}, ctx(home));
@@ -277,6 +285,7 @@ describe("the bell-labs Pi extension", () => {
 
   test("pi -p in the environment of a session gets the deny rules, but records no context and starts no watcher", async () => {
     mkdirSync(join(home, ".bell-labs"));
+    writeFileSync(join(home, ".bell-labs", "clones.json"), '{"clones":[]}\n');
     Object.assign(process.env, { BELL_LABS_ROLE: "ken", BELL_LABS_HOME: home, BELL_LABS_ID: "api-264" });
     const { pi, emit } = fakePi();
     registerBellLabs(pi, opts);

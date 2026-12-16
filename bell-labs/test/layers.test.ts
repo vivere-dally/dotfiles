@@ -135,6 +135,7 @@ describe("the rules in the prompt of a Pi session", () => {
 
   test("Linus keeps the conversation layer, and gets no consent layer", () => {
     mkdirSync(join(home, ".bell-labs"));
+    writeFileSync(join(home, ".bell-labs", "clones.json"), '{"clones":[]}\n');
     const { rules } = contextFor(home);
     expect(rules).toContain(CRAFT);
     expect(rules).toContain(CONVERSATION);

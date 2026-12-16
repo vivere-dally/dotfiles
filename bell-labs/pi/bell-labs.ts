@@ -84,11 +84,19 @@ export const DEFAULT_BELL_LABS_OPTS: BellLabsOpts = {
   agentDir: () => resolve(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent")),
 };
 
-/** A spawned session has the environment of `bell-labs spawn`. A Pi that starts in a Bell Labs home is Linus. */
+/**
+ * `~/.bell-labs` holds machine-wide state (the permit ledger), not a Bell Labs home.
+ * `bell-labs init` writes `clones.json` and `PIPELINE.md` into each home; checking for one
+ * keeps a plain session in `$HOME` from starting Linus and deleting `~/tmp`.
+ */
+export const isBellLabsHome = (dir: string): boolean =>
+  existsSync(join(dir, ".bell-labs", "clones.json")) || existsSync(join(dir, ".bell-labs", "PIPELINE.md"));
+
+/** A spawned session has the environment of `bell-labs spawn`. A session that starts in a Bell Labs home is Linus. */
 export const detectSession = (env: Record<string, string | undefined>, cwd: string): BellLabsSession | undefined => {
   const { BELL_LABS_ROLE: role, BELL_LABS_HOME: home, BELL_LABS_ID: id } = env;
   if ((role === "dijkstra" || role === "ken" || role === "hipp") && home && id) return { role, home, id };
-  if (existsSync(join(cwd, ".bell-labs"))) return { role: "linus", home: cwd, id: `linus-${basename(cwd)}` };
+  if (isBellLabsHome(cwd)) return { role: "linus", home: cwd, id: `linus-${basename(cwd)}` };
   return undefined;
 };
 

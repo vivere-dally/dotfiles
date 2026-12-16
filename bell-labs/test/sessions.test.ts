@@ -295,7 +295,7 @@ describe("spawn on a profile", () => {
   test("a raise starts higher on the ladder, and the prompt says so", () => {
     const o = echoing("claude-raise");
     const got = spawn(paths, { role: "ken", id: "api-301", cwd: bin, difficulty: "hard", raise: 1 }, o);
-    expect(got).toMatchObject({ model: "opus", effort: "xhigh", raise: 1, reviewer: "fable:high" });
+    expect(got).toMatchObject({ model: "opus", effort: "xhigh", raise: 1, reviewer: "opus:xhigh" });
     expect(promptOf("api-301")).toContain("Linus judged this lane `hard`, and raised it 1 rung.");
     // A second Ken has its own prompt file: the rung of one lane never reaches the prompt of another.
     spawn(paths, { role: "ken", id: "api-302", cwd: bin, difficulty: "easy" }, echoing("claude-second"));
@@ -468,7 +468,7 @@ describe("spawn on a profile", () => {
     spawn(paths, { role: "ken", id: "api-301", cwd: bin, difficulty: "hard", raise: 1 }, o);
     teardown(paths, "api-301", o);
     const outcomes = readFileSync(join(paths.state, "outcomes.md"), "utf8");
-    expect(outcomes).toContain(" | api-301 | claude | hard | 1 | opus:xhigh | fable:high | - | - |\n");
+    expect(outcomes).toContain(" | api-301 | claude | hard | 1 | opus:xhigh | opus:xhigh | - | - |\n");
     expect(outcomes.match(/\| Date \|/g)).toHaveLength(1);
     spawn(paths, { role: "ken", id: "api-302", cwd: bin, difficulty: "easy" }, o);
     mkdirSync(join(paths.state, "lanes", "api-302"), { recursive: true });

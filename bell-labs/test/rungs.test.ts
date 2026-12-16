@@ -18,12 +18,12 @@ const withProfile = (change: Record<string, unknown>): string =>
   });
 
 describe("the shipped profiles", () => {
-  test("claude: sonnet:high for easy, then opus from medium to xhigh, the reviewers two rungs up, and fable:high above the top rung", () => {
+  test("claude: sonnet:high for easy, then opus from medium to xhigh, the reviewers two rungs up, capped at opus:xhigh", () => {
     const claude = profile("claude");
     expect(claude.harness).toBe("claude");
     expect(claude.rungs.map((r) => rungName(r.ken))).toEqual(["sonnet:high", "sonnet:xhigh", "opus:medium", "opus:high", "opus:xhigh"]);
     expect(DIFFICULTIES.map((d) => rungOf(claude, d))).toEqual(["sonnet:high", "opus:medium", "opus:high", "opus:xhigh"]);
-    expect(DIFFICULTIES.map((d) => reviewerOf(claude, d))).toEqual(["opus:medium", "opus:xhigh", "opus:xhigh", "fable:high"]);
+    expect(DIFFICULTIES.map((d) => reviewerOf(claude, d))).toEqual(["opus:medium", "opus:xhigh", "opus:xhigh", "opus:xhigh"]);
     expect(rungName(claude.dijkstra)).toBe("sonnet:medium");
   });
 
@@ -47,7 +47,7 @@ describe("the rung of a difficulty", () => {
     expect(rungOf(claude, "easy", 1)).toBe("sonnet:xhigh");
     expect(rungOf(claude, "easy", 2)).toBe("opus:medium");
     expect(rungOf(claude, "medium", 1)).toBe("opus:high");
-    expect(chooseRung(claude, "hard", 1)).toMatchObject({ rung: { model: "opus", effort: "xhigh" }, reviewer: { model: "fable", effort: "high" } });
+    expect(chooseRung(claude, "hard", 1)).toMatchObject({ rung: { model: "opus", effort: "xhigh" }, reviewer: { model: "opus", effort: "xhigh" } });
     expect(() => chooseRung(claude, "hard", 2)).toThrow("opus:xhigh is the top rung. Make a card with the open findings");
     expect(() => chooseRung(claude, "extreme", 1)).toThrow("opus:xhigh is the top rung. Make a card with the open findings");
     expect(() => chooseRung(profile("glm"), "hard", 1)).toThrow("zai/glm-5.4:max is the top rung");
@@ -137,7 +137,7 @@ describe("the table of a profile", () => {
     expect(text).toContain("| 2 | sonnet | xhigh |  | opus:high |");
     expect(text).toContain("| 3 | opus | medium | medium | opus:xhigh |");
     expect(text).toContain("| 4 | opus | high | hard | opus:xhigh |");
-    expect(text).toContain("| 5 | opus | xhigh | extreme | fable:high |");
+    expect(text).toContain("| 5 | opus | xhigh | extreme | opus:xhigh |");
     expect(text).toEndWith("A Dijkstra runs on `sonnet:medium`.");
     expect(modelsMarkdown(SHIPPED, profile("glm"))).toContain("| 4 | zai/glm-5.4 | max | hard, extreme | zai/glm-5.4:max |");
   });

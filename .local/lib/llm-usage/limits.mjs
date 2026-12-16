@@ -4,6 +4,7 @@
 //   usage: llm-usage limits [--json] [--watch [seconds]]
 
 import { execFile } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -86,7 +87,8 @@ async function agyWindows() {
 }
 
 async function claudeWindows(nowMs) {
-  const { items, error } = await fetchClaudeLimits(undefined, nowMs)
+  const configDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
+  const { items, error } = await fetchClaudeLimits(configDir, nowMs)
   if (error) throw new Error(error)
   return { windows: items.map(({ label, utilization, resetsAt }) => ({ label, utilization, resetsAt: isoOrNull(resetsAt) })) }
 }
@@ -144,7 +146,8 @@ export function renderLimits(rows, nowMs = Date.now()) {
 async function main(args) {
   const json = args.includes('--json')
   const watchAt = args.indexOf('--watch')
-  const every = watchAt >= 0 ? Number(args[watchAt + 1]) || 60 : 0
+  const parsed = watchAt >= 0 ? Number(args[watchAt + 1]) : 0
+  const every = watchAt >= 0 ? (Number.isFinite(parsed) && parsed > 0 ? parsed : 60) : 0
   do {
     const rows = await collectLimits()
     const nowMs = Date.now()
@@ -158,4 +161,4 @@ async function main(args) {
   } while (every)
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) await main(process.argv.slice(2))
+if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) await main(process.argv.slice(2))

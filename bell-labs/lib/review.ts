@@ -1,4 +1,5 @@
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { list } from "./clones.ts";
 import { panel } from "./panel.ts";
@@ -74,17 +75,17 @@ const reviewFiles = (cwd: string, issue: string, base: string | undefined, lane:
   return { top, head, base: from, range, hasLedger };
 };
 
-const reviewTask = (first: string, files: ReviewFiles): string =>
+const reviewTask = (first: string, files: ReviewFiles, prefix = ""): string =>
   [
     first,
     "",
-    "- The issue is in tmp/review-issue.md.",
+    `- The issue is in ${prefix}tmp/review-issue.md.`,
     ...(files.hasLedger
       ? [
-          "- The findings ledger of the earlier rounds is in tmp/review-findings.md. For each finding with the disposition `rejected`, judge its reason: accept the rejection, or say why it is wrong. Do not raise a rejected finding again as a new finding. Number your new findings after the highest id in the ledger.",
+          `- The findings ledger of the earlier rounds is in ${prefix}tmp/review-findings.md. For each finding with the disposition \`rejected\`, judge its reason: accept the rejection, or say why it is wrong. Do not raise a rejected finding again as a new finding. Number your new findings after the highest id in the ledger.`,
         ]
       : []),
-    `- The diff is in tmp/review.diff (${files.range}). Each generated lockfile has only its stat line at the end. The working tree is checked out at that head SHA.`,
+    `- The diff is in ${prefix}tmp/review.diff (${files.range}). Each generated lockfile has only its stat line at the end. The working tree is checked out at that head SHA.`,
     `- Head SHA: ${files.head}`,
     "",
     "Give each finding in this format:",
@@ -136,23 +137,44 @@ const FINAL_ANSWER = "Give the complete result as your final answer. Do not writ
 
 /**
  * Runs a reviewer agent of a lane in agy print mode, on the reviewer rung of the lane, on the same files as Theo.
- * Print mode has no system prompt flag, thus the prompt of the agent comes before the task. In print mode, a tool
- * that needs a permission ends the run with no output, thus agy approves each tool. The deny rules stop each file
- * write, and the sandbox stops each shell write outside the clone. The report also goes to `tmp/review-<agent>.md`.
+ * To enforce a true OS-level read-only boundary over the clone, agy starts in an empty scratch folder with
+ * `--sandbox` and `toolPermission: "proceed-in-sandbox"`, granting `read_file` and denying `write_file` on the
+ * clone. The OS sandbox then rejects every write to the clone, whether through file tools or shell commands, and
+ * `BELL_LABS_ROLE=review` makes `agy-hook` deny `BypassSandbox` while keeping the run off the lane's status line.
+ * The report also goes to `tmp/review-<agent>.md`.
  */
 export const reviewAgent = (cwd: string, agent: string, issue: string, base: string | undefined, lane: { id: string; ledger: string } | undefined, rung: Rung, opts: ReviewOpts = DEFAULT_REVIEW_OPTS): { head: string; base: string; file: string; report: string } => {
   if (!AGENT_REVIEWERS.includes(agent)) throw new Error(`review agent takes ${AGENT_REVIEWERS.join(" or ")}, not ${agent}`);
   const files = reviewFiles(cwd, issue, base, lane, opts);
-  const task = reviewTask(lane ? `Do the review of lane ${lane.id}, for the issue ${issue}.` : `Do the review of the change for the issue ${issue}.`, files);
+  const intro = lane
+    ? `Do the review of lane ${lane.id}, for the issue ${issue}. The repository under review is at ${files.top} (read-only).`
+    : `Do the review of the change for the issue ${issue}. The repository under review is at ${files.top} (read-only).`;
+  const task = reviewTask(intro, files, `${files.top}/`);
   const body = agentBody(readFileSync(join(CLAUDE_AGENTS, `${agent}.md`), "utf8")).trim();
-  const settings = { trustedWorkspaces: [files.top], permissions: { deny: ["write_file(*)", "edit_file(*)"] } };
-  const args = ["-p", `${body}\n\n${task}\n\n${FINAL_ANSWER}`, "--model", rung.model, "--effort", rung.effort, "--sandbox", "--dangerously-skip-permissions", "--settings", JSON.stringify(settings)];
-  const r = opts.run(opts.agy, args, files.top, undefined, undefined, opts.timeoutMs);
-  if (r.timedOut) throw new Error(`agy ran for ${opts.timeoutMs / 1000} s, the time limit of a review run. Write needs-decision: with this error`);
-  if (!r.ok || !r.out) throw new Error(`agy failed (${r.err || "no report"}). Write needs-decision: with this error`);
-  const file = join(files.top, "tmp", `review-${agent}.md`);
-  writeFileSync(file, `${r.out}\n`);
-  return { head: files.head, base: files.base, file, report: r.out };
+  const scratch = mkdtempSync(join(tmpdir(), "bell-labs-review-"));
+  try {
+    const settings = {
+      trustedWorkspaces: [scratch, files.top],
+      enableTerminalSandbox: true,
+      toolPermission: "proceed-in-sandbox",
+      artifactReviewPolicy: "always-proceed",
+      permissions: {
+        allow: [`read_file(${files.top})`],
+        deny: [`write_file(${files.top})`],
+      },
+    };
+    const args = ["-p", `${body}\n\n${task}\n\n${FINAL_ANSWER}`, "--model", rung.model, "--effort", rung.effort, "--sandbox", "--settings", JSON.stringify(settings)];
+    const env: NodeJS.ProcessEnv = { ...process.env, BELL_LABS_ROLE: "review" };
+    delete env.BELL_LABS_ID;
+    const r = opts.run(opts.agy, args, scratch, undefined, env, opts.timeoutMs);
+    if (r.timedOut) throw new Error(`agy ran for ${opts.timeoutMs / 1000} s, the time limit of a review run. Write needs-decision: with this error`);
+    if (!r.ok || !r.out) throw new Error(`agy failed (${r.err || "no report"}). Write needs-decision: with this error`);
+    const file = join(files.top, "tmp", `review-${agent}.md`);
+    writeFileSync(file, `${r.out}\n`);
+    return { head: files.head, base: files.base, file, report: r.out };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 };
 
 export type Verdict = { reviewer: string; verdict: string; sha: string };

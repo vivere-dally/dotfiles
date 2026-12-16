@@ -205,11 +205,13 @@ const main = async (all: string[]): Promise<unknown> => {
       if (difficultyFlag && !difficulty) throw new Error(`--difficulty takes easy, medium, hard, or extreme, not ${difficultyFlag}`);
       const raise = Number(flag(argv, "--raise") ?? 0);
       if (!Number.isInteger(raise) || raise < 0) throw new Error(`--raise takes a count of rungs, not ${flag(argv, "--raise")}`);
+      const cwdArg = flag(argv, "--cwd");
+      if (cwdArg?.startsWith("--")) throw new Error(`spawn: --cwd takes a folder path, not ${cwdArg}`);
       return spawn(paths, {
         role,
         id,
         profile: flag(argv, "--profile"),
-        cwd: need(flag(argv, "--cwd"), "--cwd <path>"),
+        cwd: role === "dijkstra" ? (cwdArg ?? paths.home) : need(cwdArg, "--cwd <path>"),
         difficulty,
         raise,
         prompt: flag(argv, "--prompt") ?? defaultPrompt(paths, role, id),

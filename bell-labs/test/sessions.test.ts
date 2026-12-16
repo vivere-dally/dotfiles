@@ -36,6 +36,7 @@ const opts = (program: string, isAgent: (cmd: string) => boolean): SessionOpts =
   isAgent: (_harness, cmd) => isAgent(cmd),
   spawnTimeoutMs: 3000,
   agyAgents: join(paths.home, "agy-agents"),
+  agyGuardError: () => undefined,
   agyWarnings: () => [],
 });
 
@@ -562,22 +563,34 @@ describe("spawn on an agy profile", () => {
     return dir;
   };
 
-  test("the launch names the agent of the session, the rung, no permission prompt, the state folder, the trusted clone, and the prompt as the first turn", () => {
-    const args = agyArgs({ role: "ken", id: "api-264", model: "gemini-4-hydrogen", effort: "high", prompt: "Read your brief" }, "bl-work-api-264", ["/c/api"], "/h/.bell-labs");
-    expect(args).toEqual(["--agent", "bl-work-api-264", "--model", "gemini-4-hydrogen", "--effort", "high", "--dangerously-skip-permissions", "--add-dir", "/h/.bell-labs", "--settings", '{"trustedWorkspaces":["/c/api"]}', "-i", "Read your brief"]);
-    expect(agyArgs({ role: "dijkstra", id: "d", model: "m", effort: "e" }, "a", ["/h"], "/h/.bell-labs")).not.toContain("-i");
+  test("the launch names the agent of the session, the rung, no permission prompt, the state folder, hardened unattended settings, and the prompt as the first turn", () => {
+    const args = agyArgs({ role: "ken", id: "api-264", model: "gemini-4-hydrogen", effort: "high", prompt: "Read your brief" }, "bl-work-api-264", ["/c/api", "/h/.bell-labs"], "/h/.bell-labs");
+    expect(args).toEqual([
+      "--agent", "bl-work-api-264",
+      "--model", "gemini-4-hydrogen",
+      "--effort", "high",
+      "--dangerously-skip-permissions",
+      "--add-dir", "/h/.bell-labs",
+      "--settings", JSON.stringify({ trustedWorkspaces: ["/c/api", "/h/.bell-labs"], artifactReviewPolicy: "always-proceed", allowNonWorkspaceAccess: true, permissions: { ask: [] } }),
+      "-i", "Read your brief",
+    ]);
+    const dijkstraArgs = agyArgs({ role: "dijkstra", id: "d", model: "m", effort: "e" }, "a", ["/h/.bell-labs"]);
+    expect(dijkstraArgs).not.toContain("-i");
+    expect(dijkstraArgs).not.toContain("--add-dir");
   });
 
-  test("the agent file is a main agent with an explicit tool list and the prompt as its body, and a Dijkstra gets no subagent tools", () => {
+  test("the agent file is a main agent with an explicit tool list without ask_question, and a Dijkstra gets no subagent tools", () => {
     const ken = agyMainAgent("bl-work-api-264", "ken", "# Ken Thompson\n\nbody");
     expect(ken).toStartWith("---\nname: bl-work-api-264\ndescription: The Bell Labs ken session bl-work-api-264.\nmainAgent: true\nsubagent: false\ntools:\n  - read_file\n");
     expect(ken).toContain("  - run_command\n");
     expect(ken).toContain("  - invoke_subagent\n");
+    expect(ken).not.toContain("ask_question");
     expect(ken).toEndWith("---\n# Ken Thompson\n\nbody\n");
     const dijkstra = agyMainAgent("bl-work-dijkstra-1", "dijkstra", "x");
     expect(dijkstra).toContain("  - run_command\n");
     expect(dijkstra).not.toContain("invoke_subagent");
     expect(dijkstra).not.toContain("define_subagent");
+    expect(dijkstra).not.toContain("ask_question");
   });
 
   test("a Ken starts as its own agy agent on the rung of its difficulty, and its prompt names the reviewer command", () => {
@@ -611,10 +624,58 @@ describe("spawn on an agy profile", () => {
     expect(run("git", ["-C", clone, "status", "--porcelain"]).out).toBe("");
   });
 
-  test("a Dijkstra in the home keeps the layers of Linus, because Linus shares that folder", () => {
-    spawn(paths, { role: "dijkstra", id: "dijkstra-1", cwd: paths.home, profile: "gemini" }, echoAgy("agy-dijkstra"));
-    expect(JSON.parse(readFileSync(join(paths.home, ".agents", "rules.json"), "utf8"))).toEqual({ exclude: agyRuleExcludes("linus") });
+  test("a Dijkstra spawned in the home runs in .bell-labs/ so it drops conversation rules without modifying the home rules of Linus", () => {
+    mkdirSync(join(paths.home, ".agents"), { recursive: true });
+    writeFileSync(join(paths.home, ".agents", "rules.json"), JSON.stringify({ entries: [{ path: "my-rules" }], exclude: ["user-rule.md", ...agyRuleExcludes("linus")] }));
+    const got = spawn(paths, { role: "dijkstra", id: "dijkstra-1", cwd: paths.home, profile: "gemini" }, echoAgy("agy-dijkstra"));
+    expect(got.cwd).toBe(paths.state);
+    expect(JSON.parse(readFileSync(join(paths.state, ".agents", "rules.json"), "utf8"))).toEqual({ exclude: agyRuleExcludes("dijkstra") });
+    expect(JSON.parse(readFileSync(join(paths.home, ".agents", "rules.json"), "utf8"))).toEqual({
+      entries: [{ path: "my-rules" }],
+      exclude: ["user-rule.md", ...agyRuleExcludes("linus")],
+    });
     expect(readFileSync(agentFile("dijkstra-1"), "utf8")).not.toContain("invoke_subagent");
+  });
+
+  test("writeAgyRules preserves user-owned keys and exclusions in an untracked .agents/rules.json", () => {
+    const clone = repo();
+    mkdirSync(join(clone, ".agents"), { recursive: true });
+    writeFileSync(join(clone, ".agents", "rules.json"), JSON.stringify({ entries: [{ path: "local-rules" }], exclude: ["custom.md", "consent-git.md"] }));
+    spawn(paths, { role: "ken", id: "api-265b", cwd: clone, profile: "gemini", difficulty: "easy" }, echoAgy("agy-preserve"));
+    const rules = JSON.parse(readFileSync(join(clone, ".agents", "rules.json"), "utf8"));
+    expect(rules).toEqual({ entries: [{ path: "local-rules" }], exclude: ["custom.md", ...agyRuleExcludes("ken")] });
+  });
+
+  test("spawn refuses to start an unattended agy session when the guard hook is absent, and still starts with a status-line warning alone", () => {
+    const clone = repo();
+    const noGuard: SessionOpts = { ...echoAgy("agy-noguard"), agyGuardError: () => "hooks.json missing agy-hook" };
+    expect(() => spawn(paths, { role: "ken", id: "api-268", cwd: clone, profile: "gemini", difficulty: "easy" }, noGuard)).toThrow("hooks.json missing agy-hook");
+    expect(existsSync(agentFile("api-268"))).toBe(false);
+    expect(registeredSessions(paths).find((s) => s.id === "api-268")).toBeUndefined();
+    const warnOnly: SessionOpts = { ...echoAgy("agy-warn"), agyWarnings: () => ["status line missing"] };
+    const got = spawn(paths, { role: "ken", id: "api-269", cwd: clone, profile: "gemini", difficulty: "easy" }, warnOnly);
+    expect(got.running).toBe(true);
+    expect(got.warnings).toContain("status line missing");
+  });
+
+  test("steer on agy verifies a new USER_INPUT step in the transcript and retries Enter once if the paste was not submitted", () => {
+    const o = echoAgy("agy-steer");
+    const clone = repo();
+    spawn(paths, { role: "ken", id: "api-270", cwd: clone, profile: "gemini", difficulty: "easy" }, o);
+    const transcript = join(paths.home, "transcript_full.jsonl");
+    writeFileSync(transcript, '{"step_index":0,"type":"USER_INPUT","content":"init"}\n');
+    mkdirSync(join(paths.state, "transcript"), { recursive: true });
+    writeFileSync(join(paths.state, "transcript", "api-270"), `${transcript}\n`);
+    let enters = 0;
+    const fakeTmux = (args: string[], input?: string) => {
+      if (args[0] === "send-keys" && args.at(-1) === "Enter") {
+        enters++;
+        if (enters === 2) writeFileSync(transcript, '{"step_index":0,"type":"USER_INPUT","content":"init"}\n{"step_index":1,"type":"USER_INPUT","content":"nudge"}\n');
+      }
+      return tmux(args, input);
+    };
+    steer(paths, "api-270", "nudge", { ...o, tmux: fakeTmux, sleep: () => {} });
+    expect(enters).toBe(2);
   });
 
   test("a rules file that the repo tracks stays as it is, with a warning", () => {

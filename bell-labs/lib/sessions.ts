@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { detectMux, type Mux, type MuxKind, type PaneLook, type Runner, rexMux, tmuxMux } from "./mux.ts";
@@ -34,7 +34,9 @@ export type SessionOpts = {
   statusLineWarnings: () => string[];
   /** The folder where agy finds an agent by its name. A spawn writes the agent of each agy session there. */
   agyAgents: string;
-  /** The warnings about the hook and the status line that agy must have from `scripts/llm-capabilities.sh`. */
+  /** Non-empty error when the global agy guard hook is missing: an unattended agy launch refuses to start without it. */
+  agyGuardError: () => string | undefined;
+  /** The warnings about the status line that agy must have from `scripts/llm-capabilities.sh`. */
   agyWarnings: () => string[];
 };
 
@@ -54,7 +56,8 @@ export const DEFAULT_SESSION_OPTS: SessionOpts = {
   rungs: DEFAULT_RUNGS_OPTS,
   statusLineWarnings: () => statusLineWarnings(),
   agyAgents: join(homedir(), ".gemini", "config", "agents"),
-  agyWarnings: () => agyWarnings(),
+  agyGuardError: () => agyGuardError(),
+  agyWarnings: () => agyStatusLineWarnings(),
 };
 
 export const SESSION_SETTINGS = join(dirname(import.meta.dir), "settings", "session.json");
@@ -272,12 +275,18 @@ const repoRoot = (folder: string): string => {
 /**
  * Writes `.agents/rules.json` of the workspace of an agy session, and makes git ignore it. A rules
  * file that the repo tracks stays as it is: a change would go into the commits of the lane.
+ * Preserves user-owned keys and exclusions in an existing untracked file.
  */
 export const writeAgyRules = (folder: string, role: Role): string[] => {
   const file = join(folder, ".agents", "rules.json");
   const top = run("git", ["-C", folder, "rev-parse", "--show-toplevel"]);
   if (top.ok && run("git", ["-C", folder, "ls-files", "--error-unmatch", file]).ok) return [`${file} is a file of the repo, thus the session keeps each rule layer of the user`];
-  writeJson(file, { exclude: agyRuleExcludes(role) });
+  const raw = readJson<unknown>(file, {});
+  const existing = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const prevExclude = Array.isArray(existing.exclude) ? existing.exclude.filter((item): item is string => typeof item === "string") : [];
+  const managed = new Set(agyRuleExcludes("ken"));
+  const userExcludes = prevExclude.filter((item) => !managed.has(item));
+  writeJson(file, { ...existing, exclude: [...userExcludes, ...agyRuleExcludes(role)] });
   if (top.ok) excludeLocally(top.out, file, `/${relative(top.out, join(realpathSync(folder), ".agents", "rules.json"))}`);
   return [];
 };
@@ -295,17 +304,28 @@ export const statusLineWarnings = (home = homedir()): string[] => {
 };
 
 /**
- * agy rewrites both files, thus `scripts/llm-capabilities.sh` merges the Bell Labs keys into them. Without the
- * hook, no deny rule and no push guard applies to a session that runs with `--dangerously-skip-permissions`.
+ * Without the global Bell Labs hook, no deny rule and no push guard applies to an unattended agy session
+ * that runs with `--dangerously-skip-permissions`. `spawn` refuses to start when this returns an error.
  */
-export const agyWarnings = (home = homedir()): string[] => {
-  const has = (file: string, text: string) => existsSync(file) && readFileSync(file, "utf8").includes(text);
+export const agyGuardError = (home = homedir()): string | undefined => {
   const hooks = join(home, ".gemini", "config", "hooks.json");
+  return existsSync(hooks) && readFileSync(hooks, "utf8").includes(" agy-hook")
+    ? undefined
+    : `${hooks} does not run bell-labs agy-hook: refusing to start an unattended agy session with no deny rules or push guard. Run scripts/llm-capabilities.sh`;
+};
+
+/** Status line warning for agy: kept separate from the fatal guard check, matching Claude Code. */
+export const agyStatusLineWarnings = (home = homedir()): string[] => {
   const settings = join(home, ".gemini", "antigravity-cli", "settings.json");
-  return [
-    ...(has(hooks, " agy-hook") ? [] : [`${hooks} does not run bell-labs agy-hook: no deny rule and no push guard applies. Run scripts/llm-capabilities.sh`]),
-    ...(has(settings, "bell-labs/bin/statusline.ts") ? [] : [`${settings} has no Bell Labs status line: the session cannot record the context use, thus no restart at 40% comes. Run scripts/llm-capabilities.sh`]),
-  ];
+  return existsSync(settings) && readFileSync(settings, "utf8").includes("bell-labs/bin/statusline.ts")
+    ? []
+    : [`${settings} has no Bell Labs status line: the session cannot record the context use, thus no restart at 40% comes. Run scripts/llm-capabilities.sh`];
+};
+
+/** Combined agy setup warnings shown to interactive Linus on start. */
+export const agyWarnings = (home = homedir()): string[] => {
+  const guard = agyGuardError(home);
+  return [...(guard ? [guard] : []), ...agyStatusLineWarnings(home)];
 };
 
 export const muxSession = (paths: Paths): string => `bell-labs-${basename(paths.home).replace(/[^A-Za-z0-9_-]/g, "-")}`;
@@ -350,8 +370,9 @@ export const agyAgentName = (paths: Paths, id: string): string => `bl-${basename
 /**
  * The tools of an agy session. agy gives an agent with no `tools` list only a small read-only set, and a
  * tool name that agy does not know can make the agent hang, thus the list is explicit and fixed.
+ * `ask_question` is omitted: nobody answers an interactive TUI prompt in a headless Bell Labs pane.
  */
-const AGY_TOOLS = ["read_file", "write_file", "edit_file", "run_command", "manage_task", "search_web", "ask_question", "update_steps", "define_subagent", "invoke_subagent", "manage_subagents", "send_message", "schedule"];
+const AGY_TOOLS = ["read_file", "write_file", "edit_file", "run_command", "manage_task", "search_web", "update_steps", "define_subagent", "invoke_subagent", "manage_subagents", "send_message", "schedule"];
 /** A Dijkstra repairs nothing itself, thus it starts no subagent. */
 const NO_SUBAGENTS = new Set(["define_subagent", "invoke_subagent"]);
 
@@ -377,15 +398,16 @@ export const agyMainAgent = (name: string, role: SpawnedRole, prompt: string): s
  * Nobody answers a permission prompt in a Bell Labs pane, thus agy approves each tool, and the global
  * Bell Labs hook of agy (`agy-hook`) denies what the deny rules name. A Ken writes its status outside its
  * clone, thus the state folder is a part of the workspace, where the sandbox lets the shell write. `--settings`
- * holds for this session only: it trusts the clone with no dialog and changes no file of the user.
+ * holds for this session only: it trusts the workspace, turns off artifact review and user `ask` rules that
+ * would pause an unattended pane, allows non-workspace file access, and changes no file of the user.
  */
-export const agyArgs = (a: LaunchArgs, agent: string, trusted: string[], state: string): string[] => [
+export const agyArgs = (a: LaunchArgs, agent: string, trusted: string[], state?: string): string[] => [
   "--agent", agent,
   "--model", a.model,
   "--effort", a.effort,
   "--dangerously-skip-permissions",
-  "--add-dir", state,
-  "--settings", JSON.stringify({ trustedWorkspaces: trusted }),
+  ...(state ? ["--add-dir", state] : []),
+  "--settings", JSON.stringify({ trustedWorkspaces: trusted, artifactReviewPolicy: "always-proceed", allowNonWorkspaceAccess: true, permissions: { ask: [] } }),
   ...(a.prompt ? ["-i", a.prompt] : []),
 ];
 
@@ -461,6 +483,10 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   const names = mux.windowNames(session);
   if (names?.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
 
+  if (harness === "agy") {
+    const guard = opts.agyGuardError();
+    if (guard) throw new Error(guard);
+  }
   const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, harness) };
   const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.id, isLaneRole(a.role) ? choice : undefined);
   if (harness === "claude") trustFolder(a.cwd, opts.claudeConfig);
@@ -468,20 +494,29 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   const warnings = harness === "claude" ? opts.statusLineWarnings() : harness === "agy" ? opts.agyWarnings() : [];
   const launch: LaunchArgs = { role: a.role, id: a.id, prompt: a.prompt, model, effort };
   const role: SpawnedRole = a.role;
+  let workDir = a.cwd;
   let args: string[];
   if (harness === "agy") {
     const agent = agyAgentName(paths, a.id);
     writeFileAtomic(agyAgentFile(paths, a.id, opts), agyMainAgent(agent, role, readFileSync(systemPrompt, "utf8")));
-    // Linus starts in the home folder too, and one rules file serves each session of a folder: a Dijkstra there keeps the layers of Linus.
-    warnings.push(...writeAgyRules(a.cwd, realpathSync(a.cwd) === realpathSync(paths.home) ? "linus" : role));
-    args = agyArgs(launch, agent, [...new Set([a.cwd, repoRoot(a.cwd)])], paths.state);
+    // A Dijkstra spawned in the home runs in `.bell-labs/` so its `.agents/rules.json` excludes
+    // `conversation-*` rules without touching the home rules file that Linus uses.
+    const dijkstraInHome = role === "dijkstra" && realpathSync(a.cwd) === realpathSync(paths.home);
+    if (dijkstraInHome) {
+      workDir = paths.state;
+      mkdirSync(workDir, { recursive: true });
+    }
+    warnings.push(...writeAgyRules(workDir, role));
+    const extraState = dijkstraInHome ? undefined : paths.state;
+    const trusted = [...new Set([workDir, repoRoot(workDir), ...(extraState ? [extraState] : [paths.home])])];
+    args = agyArgs(launch, agent, trusted, extraState);
   } else args = harness === "pi" ? piArgs(launch, systemPrompt) : claudeArgs(launch, systemPrompt);
-  const made = mux.open(session, names !== undefined, { name: a.id, cwd: a.cwd, env, command: [opts.programs[harness], ...args] });
+  const made = mux.open(session, names !== undefined, { name: a.id, cwd: workDir, env, command: [opts.programs[harness], ...args] });
   if (!made.ok) throw new Error(`${kind} could not start ${a.id}: ${made.err}`);
   const target = made.out;
 
   const record: SessionRecord = {
-    id: a.id, role, profile: profile.name, harness, mux: kind, target, cwd: a.cwd, spawnedAt: new Date().toISOString(), model, effort,
+    id: a.id, role, profile: profile.name, harness, mux: kind, target, cwd: workDir, spawnedAt: new Date().toISOString(), model, effort,
     ...(choice ? { difficulty: choice.difficulty, raise: choice.raise, reviewer: rungName(choice.reviewer) } : {}),
   };
   for (let waited = 0; waited <= opts.spawnTimeoutMs; waited += 250) {
@@ -521,13 +556,35 @@ const find = (paths: Paths, id: string): SessionRecord => {
   return record;
 };
 
+const agyUserInputCount = (paths: Paths, id: string): number | undefined => {
+  const record = join(paths.state, "transcript", id);
+  if (!existsSync(record)) return undefined;
+  const file = readFileSync(record, "utf8").trim();
+  if (!file || !existsSync(file)) return undefined;
+  return (readFileSync(file, "utf8").match(/"type"\s*:\s*"USER_INPUT"/g) ?? []).length;
+};
+
 /** Types a message into the pane of a Dijkstra or a Ken, as a bracketed paste, then presses Enter. */
 export const steer = (paths: Paths, id: string, message: string, opts: SessionOpts = DEFAULT_SESSION_OPTS): void => {
   const record = find(paths, id);
   const pane = paneState(record, opts);
   if (!pane.exists || pane.dead) throw new Error(`${id} does not run. Spawn it again from its files`);
-  const pasted = muxOf(record.mux, opts).paste(record.target, message, opts.sleep);
+  const mux = muxOf(record.mux, opts);
+  const before = record.harness === "agy" ? agyUserInputCount(paths, id) : undefined;
+  const pasted = mux.paste(record.target, message, opts.sleep);
   if (!pasted.ok) throw new Error(`${record.mux} could not type into ${id}: ${pasted.err}`);
+  if (before === undefined) return;
+  // agy can drop the Enter after a bracketed paste, leaving the draft in the prompt box.
+  // Confirm a new USER_INPUT step appeared in the transcript, and send one retry Enter if not.
+  const arrived = () => (agyUserInputCount(paths, id) ?? before) > before;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    for (let waited = 0; waited < 750; waited += 250) {
+      if (arrived()) return;
+      opts.sleep(250);
+    }
+    if (arrived()) return;
+    if (attempt === 0) mux.enter(record.target);
+  }
 };
 
 export const peek = (paths: Paths, id: string, lines = 80, opts: SessionOpts = DEFAULT_SESSION_OPTS): string => {

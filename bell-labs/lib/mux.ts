@@ -15,6 +15,8 @@ export type Mux = {
   looks: (targets: string[]) => Map<string, { dead: boolean }>;
   /** Types `text` as a bracketed paste, so that a newline in it does not submit, then presses Enter. */
   paste: (target: string, text: string, sleep: (ms: number) => void) => Result;
+  /** Sends a single Enter keypress to `target`. */
+  enter: (target: string) => Result;
   capture: (target: string, lines: number) => Result;
   close: (target: string) => void;
 };
@@ -51,6 +53,7 @@ export const tmuxMux = (tmux: Runner): Mux => ({
     sleep(300);
     return tmux(["send-keys", "-t", target, "Enter"]);
   },
+  enter: (target) => tmux(["send-keys", "-t", target, "Enter"]),
   capture: (target, lines) => tmux(["capture-pane", "-p", "-J", "-t", target, "-S", `-${lines}`]),
   close: (target) => {
     tmux(["kill-window", "-t", target]);
@@ -104,6 +107,7 @@ export const rexMux = (rex: Runner): Mux => {
       sleep(300);
       return rex(["send-key", "-s", target, "-b", target, "enter"]);
     },
+    enter: (target) => rex(["send-key", "-s", target, "-b", target, "enter"]),
     capture: (target, lines) => {
       const r = rex(["block", "capture", "-s", target, "-b", target, "--unwrap", "--trim"]);
       return r.ok ? { ...r, out: r.out.split("\n").slice(-lines).join("\n") } : r;

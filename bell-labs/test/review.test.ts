@@ -323,26 +323,52 @@ describe("review agent", () => {
   const agyOpts = (fake: (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number) => Result) => ({ ...DEFAULT_REVIEW_OPTS, run: fake });
   const lane = () => ({ id: "api-264", ledger: join(paths.state, "lanes", "api-264", "findings.md") });
 
-  test("runs the named reviewer in agy print mode on the reviewer rung, with its prompt before the task, read-only, and saves the report", () => {
+  test("runs the named reviewer in agy print mode on the reviewer rung from an empty scratch folder under a read-only sandbox, and saves the report", () => {
     const head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
-    const calls: { cmd: string; args: string[]; cwd?: string; timeoutMs?: number }[] = [];
+    const calls: { cmd: string; args: string[]; cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }[] = [];
     const fake = (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number): Result => {
-      calls.push({ cmd, args, cwd, timeoutMs });
+      calls.push({ cmd, args, cwd, env, timeoutMs });
       return { ok: true, out: cmd === "gh" ? "body" : `Verdict: ok, on ${head}`, err: "" };
     };
-    const r = reviewAgent(join(clone, "src"), "ken-thompson-review", "264", undefined, lane(), { model: "gemini-4-neon", effort: "xhigh" }, agyOpts(fake));
-    expect(r).toMatchObject({ head, base: "origin/main", report: `Verdict: ok, on ${head}` });
-    expect(readFileSync(join(clone, "tmp", "review-ken-thompson-review.md"), "utf8")).toBe(`Verdict: ok, on ${head}\n`);
-    const agy = calls.find((c) => c.cmd === "agy");
-    expect(agy?.timeoutMs).toBe(1_500_000);
-    const args = agy?.args ?? [];
-    expect(args[0]).toBe("-p");
-    expect(args.slice(2)).toEqual(["--model", "gemini-4-neon", "--effort", "xhigh", "--sandbox", "--dangerously-skip-permissions", "--settings", JSON.stringify({ trustedWorkspaces: [dirname(dirname(r.file))], permissions: { deny: ["write_file(*)", "edit_file(*)"] } })]);
-    const prompt = args[1];
-    expect(prompt).toStartWith("You are Ken Thompson");
-    expect(prompt).toContain("\n\nDo the review of lane api-264, for the issue 264.\n");
-    expect(prompt).toContain(`- Head SHA: ${head}`);
-    expect(prompt).toEndWith("\n\nGive the complete result as your final answer. Do not write a plan file, and do not ask for approval.");
+    process.env.BELL_LABS_ID = "api-264";
+    try {
+      const r = reviewAgent(join(clone, "src"), "ken-thompson-review", "264", undefined, lane(), { model: "gemini-4-neon", effort: "xhigh" }, agyOpts(fake));
+      expect(r).toMatchObject({ head, base: "origin/main", report: `Verdict: ok, on ${head}` });
+      expect(readFileSync(join(clone, "tmp", "review-ken-thompson-review.md"), "utf8")).toBe(`Verdict: ok, on ${head}\n`);
+      const agy = calls.find((c) => c.cmd === "agy");
+      expect(agy?.timeoutMs).toBe(1_500_000);
+      const top = dirname(dirname(r.file));
+      expect(agy?.cwd).not.toBe(top);
+      expect(existsSync(agy!.cwd!)).toBe(false);
+      expect(agy?.env?.BELL_LABS_ROLE).toBe("review");
+      expect(agy?.env?.BELL_LABS_ID).toBeUndefined();
+      const args = agy?.args ?? [];
+      expect(args[0]).toBe("-p");
+      expect(args).not.toContain("--dangerously-skip-permissions");
+      expect(args.slice(2)).toEqual([
+        "--model", "gemini-4-neon",
+        "--effort", "xhigh",
+        "--sandbox",
+        "--settings", JSON.stringify({
+          trustedWorkspaces: [agy!.cwd!, top],
+          enableTerminalSandbox: true,
+          toolPermission: "proceed-in-sandbox",
+          artifactReviewPolicy: "always-proceed",
+          permissions: {
+            allow: [`read_file(${top})`],
+            deny: [`write_file(${top})`],
+          },
+        }),
+      ]);
+      const prompt = args[1];
+      expect(prompt).toStartWith("You are Ken Thompson");
+      expect(prompt).toContain(`\n\nDo the review of lane api-264, for the issue 264. The repository under review is at ${top} (read-only).\n`);
+      expect(prompt).toContain(`- The diff is in ${top}/tmp/review.diff`);
+      expect(prompt).toContain(`- Head SHA: ${head}`);
+      expect(prompt).toEndWith("\n\nGive the complete result as your final answer. Do not write a plan file, and do not ask for approval.");
+    } finally {
+      delete process.env.BELL_LABS_ID;
+    }
   });
 
   test("takes only the reviewers that run as print runs", () => {

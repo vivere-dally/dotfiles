@@ -10,6 +10,10 @@
  *   `tool_input.command` and no `file_path`.
  * - Codex does not set `CLAUDE_PROJECT_DIR`, thus the payload `cwd` is the project.
  *
+ * agy sends camelCase keys (`hookEventName`, `toolCall.name`, `toolCall.args`) and reads
+ * `{"decision":"deny","reason":...}` before a tool, or `{"overwriteResult":...}` after it.
+ * agy parses the answer strictly, thus each agy answer is one of those, or `{}`.
+ *
  * As `cli.ts --file <path>` it prints a plain report and exits 1 on a hard finding,
  * so a person and a CI job get the same verdict.
  */
@@ -84,6 +88,32 @@ async function toGateEvent(input: any, event: string, projectDir: string): Promi
   return null;
 }
 
+/** Maps one hook payload of agy to the event that the core knows. */
+async function agyGateEvent(input: any): Promise<GateEvent | null> {
+  const tool: string = input.toolCall?.name ?? "";
+  const args = input.toolCall?.args ?? {};
+  if (tool === "run_command") {
+    const command = String(args.CommandLine ?? "");
+    return { kind: "shell", command, commands: await parseCommandsOrNothing(command) };
+  }
+  if ((tool === "write_file" || tool === "edit_file") && typeof args.Path === "string") return { kind: "wrote", paths: [args.Path] };
+  return null;
+}
+
+/** agy rejects an unknown key, and a rejected answer fails open, thus each answer has only the keys of its event. */
+async function agyMain(input: any): Promise<number> {
+  const event: string = input.hookEventName ?? "";
+  const gateEvent = event === "PreToolUse" || event === "PostToolUse" ? await agyGateEvent(input) : null;
+  const verdict = gateEvent ? evaluate(gateEvent, { rules: loadRules(rulesDir, read), projectDir: input.cwd ?? process.cwd(), read }) : { action: "none" as const };
+  if (verdict.action === "deny" && event === "PreToolUse") console.log(JSON.stringify({ decision: "deny", reason: verdict.reason }));
+  else if (event === "PostToolUse" && verdict.action !== "none") {
+    // agy has no channel that adds text to a tool result, only one that replaces it.
+    const text = verdict.action === "deny" || verdict.action === "block-reply" ? verdict.reason : verdict.text;
+    console.log(JSON.stringify({ overwriteResult: `The tool ran. ${text}` }));
+  } else console.log("{}");
+  return 0;
+}
+
 /** A parser failure leaves the text match of `core.ts` in charge, which errs on the side of a check. */
 async function parseCommandsOrNothing(command: string): Promise<string[][] | undefined> {
   try {
@@ -114,6 +144,7 @@ async function main(): Promise<number> {
   if (claudeProject && existsSync(`${claudeProject}/.claude/hooks/ste-check.ts`)) return 0;
 
   const input = JSON.parse(readFileSync(0, "utf8") || "{}");
+  if (input.hookEventName !== undefined) return agyMain(input);
   const event: string = input.hook_event_name ?? (input.tool_response ? "PostToolUse" : "PreToolUse");
   const projectDir: string = claudeProject ?? input.cwd ?? process.cwd();
 

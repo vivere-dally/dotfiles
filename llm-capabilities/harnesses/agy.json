@@ -1,0 +1,19 @@
+{
+  "arguments": "the text after the skill name, or the request in the conversation",
+  "read_tool": "the `read_file` tool",
+  "parallel_reads": "make one `read_file` call for each file, all in the same message",
+  "search_tool": "one `rg` search over many files with the `run_command` tool",
+  "start_search_agent": "start a subagent with the `invoke_subagent` tool",
+  "start_subagents": "start one subagent for each with the `invoke_subagent` tool",
+  "delegate": "Give this job to a subagent with the `invoke_subagent` tool, so that you keep working while it reads.",
+  "web_search": "the `search_web` tool",
+  "ask_user": "the `ask_question` tool",
+  "instruction_file": "`AGENTS.md` (or `GEMINI.md`)",
+  "skill_dir": "<skill-dir>",
+  "skill_dir_note": "`<skill-dir>` is the base directory of this skill. The skill list gives its path.",
+  "worktree_isolation_clause": "",
+  "scratch_dir": "tmp/agy",
+  "long_command": "the `run_command` tool with `WaitMsBeforeAsync` set, so that the command runs in the background and its end wakes you",
+  "start_fixer": "the `invoke_subagent` tool. agy sets no effort for each subagent, thus the fixer uses the effort of the session",
+  "rule_frontmatter": "---\ntrigger: always_on\n---\n"
+}

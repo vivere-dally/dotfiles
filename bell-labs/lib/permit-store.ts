@@ -4,6 +4,7 @@ import { existsSync, linkSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { availableRam } from "./host-memory.ts";
 import { budgetFor, type Footprint, HUNGRY_AFTER_MS, type PermitStatus, RAM_RESERVE_MIB } from "./permits.ts";
+import { exists } from "./processes.ts";
 import { run } from "./state.ts";
 
 /** `leftover`: the command ended, and processes that it left in its group hold the load that they use. */
@@ -21,16 +22,6 @@ export type PermitStoreOpts = {
   starts: () => Map<number, number> | undefined;
   /** The RAM that the machine can give to a new program, in MiB. Undefined when the machine gives no reading. */
   availableRam: () => number | undefined;
-};
-
-/** Signal 0 sends nothing. ESRCH says that the process is gone. Each other error, for example EPERM under a sandbox, says that it exists. */
-const exists = (target: number): boolean => {
-  try {
-    process.kill(target, 0);
-    return true;
-  } catch (error) {
-    return !(error instanceof Error && "code" in error && error.code === "ESRCH");
-  }
 };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

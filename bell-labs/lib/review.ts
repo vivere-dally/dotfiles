@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { list } from "./clones.ts";
 import { panel } from "./panel.ts";
 import { agentBody, CLAUDE_AGENTS } from "./pi-agents.ts";
+import { endMarked } from "./processes.ts";
 import type { Rung } from "./rungs.ts";
 import { git, run, type Paths, type Result } from "./state.ts";
 
@@ -93,6 +95,23 @@ const reviewTask = (first: string, files: ReviewFiles, prefix = ""): string =>
     FINDING_FORMAT,
   ].join("\n");
 
+/** The variable that marks each process of one reviewer run. Each process that the reviewer starts gets it. */
+const REVIEW_RUN = "BELL_LABS_REVIEW_RUN";
+
+/**
+ * Runs a reviewer that has a shell, then ends each process that the run left. A probe of the agent can run in a
+ * process group of its own and outlive the reviewer, thus only the mark in its environment finds it.
+ */
+const runReviewer = (opts: ReviewOpts, cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Result => {
+  const id = randomUUID();
+  try {
+    return opts.run(cmd, args, cwd, undefined, { ...env, [REVIEW_RUN]: id }, opts.timeoutMs);
+  } finally {
+    const ended = endMarked(`${REVIEW_RUN}=${id}`);
+    if (ended.length > 0) console.error(`bell-labs review: ${cmd} left processes after its run, and the review ended them: ${ended.join(", ")}`);
+  }
+};
+
 /**
  * Runs Theo on GLM through Pi. Pi gives Theo no shell and no network, thus the diff, the issue,
  * and the findings ledger of the lane go into files first. The report also goes to `tmp/review-theo.md`.
@@ -122,7 +141,7 @@ export const reviewCodex = (cwd: string, issue: string, base?: string, lane?: { 
   const file = join(files.top, "tmp", "review-codex.md");
   rmSync(file, { force: true });
   const args = ["exec", "--sandbox", "read-only", "--ephemeral", "--color", "never", "-C", files.top, "-o", file, task];
-  const r = opts.run(opts.codex, args, files.top, undefined, undefined, opts.timeoutMs);
+  const r = runReviewer(opts, opts.codex, args, files.top, process.env);
   if (r.timedOut) throw new Error(`codex ran for ${opts.timeoutMs / 1000} s, the time limit of a review run. Write needs-decision: with this error`);
   if (!r.ok || !existsSync(file)) throw new Error(`codex failed (${r.err || "no report"}). Write needs-decision: with this error`);
   const report = readFileSync(file, "utf8").trim();
@@ -166,7 +185,7 @@ export const reviewAgent = (cwd: string, agent: string, issue: string, base: str
     const args = ["-p", `${body}\n\n${task}\n\n${FINAL_ANSWER}`, "--model", rung.model, "--effort", rung.effort, "--sandbox", "--settings", JSON.stringify(settings)];
     const env: NodeJS.ProcessEnv = { ...process.env, BELL_LABS_ROLE: "review" };
     delete env.BELL_LABS_ID;
-    const r = opts.run(opts.agy, args, scratch, undefined, env, opts.timeoutMs);
+    const r = runReviewer(opts, opts.agy, args, scratch, env);
     if (r.timedOut) throw new Error(`agy ran for ${opts.timeoutMs / 1000} s, the time limit of a review run. Write needs-decision: with this error`);
     if (!r.ok || !r.out) throw new Error(`agy failed (${r.err || "no report"}). Write needs-decision: with this error`);
     const file = join(files.top, "tmp", `review-${agent}.md`);

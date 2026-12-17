@@ -5,6 +5,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { processRam } from "./host-memory.ts";
 import type { PermitStore } from "./permit-store.ts";
 import { add, fmt, maxOf, type Footprint } from "./permits.ts";
+import { withDescendants } from "./processes.ts";
 import { run, type Paths } from "./state.ts";
 
 export type PermitRunOpts = { sampleMs: number; firstSampleMs: number; pollMs: number; timeoutMs: number; killGraceMs: number; ps: (pgid: number) => Footprint | undefined };
@@ -55,20 +56,9 @@ export const sampleRun = (pgid: number): Footprint | undefined => {
     const [pid, ppid, group, rss, cpu] = line.trim().split(/\s+/).map(Number);
     if ([pid, ppid, group, rss, cpu].every(Number.isFinite)) rows.push({ pid, ppid, pgid: group, rss: rss / 1024, cpu });
   }
-  const children = new Map<number, typeof rows>();
-  for (const row of rows) {
-    const siblings = children.get(row.ppid);
-    if (siblings) siblings.push(row);
-    else children.set(row.ppid, [row]);
-  }
-  const queue = rows.filter((row) => row.pgid === pgid);
-  const seen = new Set<number>();
   let foot: Footprint | undefined;
-  for (let row = queue.pop(); row; row = queue.pop()) {
-    if (seen.has(row.pid)) continue;
-    seen.add(row.pid);
+  for (const row of withDescendants(rows, rows.filter((row) => row.pgid === pgid))) {
     foot = add(foot ?? { ram: 0, cpu: 0 }, { ram: processRam(row.pid) ?? row.rss, cpu: row.cpu });
-    queue.push(...(children.get(row.pid) ?? []));
   }
   return foot && { ram: Math.round(foot.ram), cpu: Math.round(foot.cpu) };
 };

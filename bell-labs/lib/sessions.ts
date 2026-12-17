@@ -337,7 +337,7 @@ export const sessionEnv = (paths: Paths, role: Role, id: string): Record<string,
 });
 
 /** A Ken takes a difficulty, and its profile resolves the rung. A Dijkstra runs on the `dijkstra` rung of its profile. */
-export type AgentArgs = { role: Role; id: string; profile?: string; difficulty?: Difficulty; raise?: number; prompt?: string };
+export type AgentArgs = { role: Role; id: string; profile?: string; difficulty?: Difficulty; raise?: number; prompt?: string; replace?: boolean };
 
 /** What the command line of a harness gets: the session, and the rung that it runs on. */
 export type LaunchArgs = Pick<AgentArgs, "role" | "id" | "prompt"> & Rung;
@@ -486,18 +486,18 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   if (isLaneRole(a.role) && a.difficulty === undefined) throw new Error(`spawn ${a.id} takes --difficulty <${DIFFICULTIES.join("|")}>`);
   const choice = isLaneRole(a.role) && a.difficulty ? chooseRung(profile, a.difficulty, a.raise ?? 0) : undefined;
   const { model, effort } = choice?.rung ?? profile.dijkstra;
-  const session = muxSession(paths);
-  const kind = opts.current();
-  const mux = muxOf(kind, opts);
-  const known = registeredSessions(paths).find((s) => s.id === a.id);
-  if (known && paneState(known, opts).exists) throw new Error(`${a.id} already runs in window ${known.target}`);
-  const names = mux.windowNames(session);
-  if (names?.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
-
   if (harness === "agy") {
     const guard = opts.agyGuardError();
     if (guard) throw new Error(guard);
   }
+  const session = muxSession(paths);
+  const kind = opts.current();
+  const mux = muxOf(kind, opts);
+  const known = registeredSessions(paths).find((s) => s.id === a.id);
+  if (a.replace && known) teardown(paths, a.id, opts);
+  else if (known && paneState(known, opts).exists) throw new Error(`${a.id} already runs in window ${known.target}`);
+  const names = mux.windowNames(session);
+  if (names?.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
   clearSessionTrace(paths, a.id);
   const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, harness) };
   const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.id, isLaneRole(a.role) ? choice : undefined);

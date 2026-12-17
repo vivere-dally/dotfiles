@@ -9,6 +9,7 @@
       "command(bell-labs clone acquire)",
       "command(bell-labs clone release)",
       "command(bell-labs dijkstra-watch)",
+      "command(bell-labs events)",
       "command(bell-labs events ack)",
       "command(bell-labs findings check)",
       "command(bell-labs halt)",

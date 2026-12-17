@@ -553,6 +553,9 @@ export function resolvePath(base: string, path: string): string {
 /** OpenSpec artifacts follow the OpenSpec format, and rules/ste.md exempts them. */
 const OPENSPEC_PATH = /(^|\/)openspec\//;
 
+/** Bell Labs state files hold operational state and verbatim user quotes, not STE documents. */
+const BELL_LABS_STATE_PATH = /(^|\/)\.bell-labs\//;
+
 /** The rules that the gate enforces, read one time for each call. */
 export type Rules = { dir: string; traps: Trap[] };
 
@@ -623,7 +626,7 @@ export function evaluate(event: GateEvent, ctx: GateContext): Verdict {
     // A write only advises: the file is already on disk, and the next edit fixes it.
     const reports: string[] = [];
     for (const path of event.paths) {
-      if (!path.endsWith(".md") || OPENSPEC_PATH.test(path)) continue;
+      if (!path.endsWith(".md") || OPENSPEC_PATH.test(path) || BELL_LABS_STATE_PATH.test(path)) continue;
       const source = ctx.read(path);
       if (source === null) continue;
       const where = shortPath(path);

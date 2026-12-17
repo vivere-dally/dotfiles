@@ -63,4 +63,13 @@ describe("write gate", () => {
       expect(verdict.text).not.toContain("openspec");
     }
   });
+
+  test("ignores a Markdown file in a .bell-labs state directory", () => {
+    const prose = "I'm not going to adjust it; e.g. it's verbatim.";
+    const verdict = evaluate(
+      { kind: "wrote", paths: ["/work/.bell-labs/DECISIONS.md", "/work/.bell-labs/lanes/api-1/brief.md"] },
+      { ...context, projectDir: "/work", read: (path) => (path.startsWith("/work/") ? prose : read(path)) },
+    );
+    expect(verdict).toEqual({ action: "none" });
+  });
 });

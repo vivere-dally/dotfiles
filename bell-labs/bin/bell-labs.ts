@@ -2,7 +2,7 @@
 import { basename, join } from "node:path";
 import { unwrap } from "../../llm-capabilities/ste/shell.ts";
 import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
-import { ack, dijkstraWatch, pending, watch } from "../lib/events.ts";
+import { ack, dijkstraWatch, pending, scan, watch } from "../lib/events.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
 import { AGY_SANDBOX, agyWarnings, DEFAULT_WRAP_OPTS, halt, harnessAncestor, isLaneRole, kill, peek, PROTOCOL, psRow, registeredSessions, renderRole, resume, type Role, SESSION_SETTINGS, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, wrap, writeAgyRules, writeLinusSettings } from "../lib/sessions.ts";
@@ -38,10 +38,11 @@ const USAGE = `Usage: bell-labs <command>
   memory gather <repo>                   Copy the memory of each existing clone of <repo> into its shared folder
   memory reindex <repo>                  Make MEMORY.md of <repo> again from its files
   tmp weekly                             Delete tmp/ of this Linus when the last deletion is 7 days old
-  spawn <ken|hipp|dijkstra> <id> --cwd <path> [--profile <name>] --difficulty <easy|medium|hard|extreme> [--raise <n>]
+  spawn <ken|hipp|dijkstra> <id> --cwd <path> [--profile <name>] --difficulty <easy|medium|hard|extreme> [--raise <n>] [--replace]
                                          Start a session in Rex (from a Rex terminal) or tmux, and count it only when it runs the agent.
                                          The profile gives the harness and the ladder, and its default is the one of the harness of Linus.
                                          The difficulty selects the rung of a Ken (see models); --raise starts <n> rungs higher.
+                                         --replace tears down an existing session of the same id before opening the new one.
                                          A Dijkstra takes no difficulty: it runs on the dijkstra rung of the profile.
   steer <id> <message>                   Type a message into the pane of a Dijkstra or a Ken
   peek <id> [--lines <n>]                Show the last lines of the pane
@@ -59,6 +60,7 @@ const USAGE = `Usage: bell-labs <command>
   teardown <id>                          Close the window of a session
   sessions                               Show each session and its state, as a Markdown table
   watch [--timeout <seconds>]            Wait for a lane event for Linus, then print the pending events
+  events                                 Scan for new lane events and print the pending events
   events ack <id>... | --all             Acknowledge events
   dijkstra-watch <id>                    Wait until a lane of the Dijkstra <id> needs it, or until its longest wait
                                          runs out, then print the reasons. Its end starts the next pass
@@ -88,7 +90,7 @@ const USAGE = `Usage: bell-labs <command>
 
 The home folder is --home, else BELL_LABS_HOME, else the current folder. The machine folder is --machine, else ~/.bell-labs.`;
 
-const SPAWN_FLAGS = ["--home", "--cwd", "--profile", "--difficulty", "--raise", "--prompt"];
+const SPAWN_FLAGS = ["--home", "--cwd", "--profile", "--difficulty", "--raise", "--prompt", "--replace"];
 
 const flag = (args: string[], name: string): string | undefined => {
   const at = args.indexOf(name);
@@ -215,6 +217,7 @@ const main = async (all: string[]): Promise<unknown> => {
         difficulty,
         raise,
         prompt: flag(argv, "--prompt") ?? defaultPrompt(paths, role, id),
+        replace: argv.includes("--replace"),
       });
     }
     case "steer":
@@ -259,6 +262,9 @@ const main = async (all: string[]): Promise<unknown> => {
     }
     case "dijkstra-watch":
       return dijkstraWatch(paths, need(action, "<id>"));
+    case "events":
+      scan(paths);
+      return pending(paths);
     case "events ack":
       return { acknowledged: ack(paths, argv.includes("--all") ? pending(paths).map((e) => e.id) : args.slice(2)) };
     default:

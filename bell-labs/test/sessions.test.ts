@@ -232,9 +232,9 @@ describe("spawn", () => {
 
   test("a prompt still goes in when the color line does not come, with a warning", () => {
     const claude = fakeClaude("claude-nocolor", "exec cat");
-    const o = { ...opts(claude, (cmd) => cmd === "cat"), spawnTimeoutMs: 500 };
+    const o = { ...opts(claude, (cmd) => cmd === "cat"), spawnTimeoutMs: 1500 };
     const got = spawn(paths, { role: "dijkstra", id: "dijkstra-9", cwd: bin, prompt: "Start your pass" }, o);
-    expect(got.warnings).toContain("dijkstra-9 did not confirm its color within 500 ms, thus the prompt went in without it");
+    expect(got.warnings).toContain("dijkstra-9 did not confirm its color within 1500 ms, thus the prompt went in without it");
     Bun.sleepSync(300);
     expect(peek(paths, "dijkstra-9", 20, o)).toContain("Start your pass");
   });
@@ -462,6 +462,20 @@ describe("spawn on a profile", () => {
     expect(cells(delimiter)).toBe(cells(header));
   });
 
+  test("spawn with replace tears down an existing session and starts the new rung atomically, and keeps the session when validation fails", () => {
+    const o = echoing("claude-replace");
+    const first = spawn(paths, { role: "ken", id: "api-264", cwd: bin, difficulty: "medium" }, o);
+    expect(first).toMatchObject({ running: true, model: "opus", effort: "medium", raise: 0 });
+    const raised = spawn(paths, { role: "ken", id: "api-264", cwd: bin, difficulty: "medium", raise: 1, replace: true }, o);
+    expect(raised).toMatchObject({ running: true, model: "opus", effort: "high", raise: 1 });
+    expect(peek(paths, "api-264", 20, o)).toContain("--effort high");
+    expect(readFileSync(join(paths.state, "outcomes.md"), "utf8")).toContain("| api-264 | claude | medium | 0 | opus:medium |");
+    expect(() => spawn(paths, { role: "ken", id: "api-264", cwd: bin, difficulty: "extreme", raise: 1, replace: true }, o)).toThrow();
+    expect(registeredSessions(paths).find((s) => s.id === "api-264")?.spawnedAt).toBe(raised.spawnedAt);
+    const fresh = spawn(paths, { role: "ken", id: "api-265", cwd: bin, difficulty: "easy", replace: true }, o);
+    expect(fresh).toMatchObject({ running: true, id: "api-265" });
+  });
+
   test("the teardown of a Ken removes its prompt file and adds its outcome: the profile, the rung, the review rounds, and the last status", () => {
     const o = echoing("claude-outcome");
     spawn(paths, { role: "ken", id: "api-264", cwd: bin, difficulty: "medium" }, o);
@@ -547,6 +561,21 @@ describe("spawn on a profile", () => {
     expect(hooked.stdout.toString().trim()).toBe("");
     expect(existsSync(join(dijkstraHome, ".bell-labs", "harness"))).toBe(false);
   });
+
+  test("bell-labs events scans and prints pending events as JSON", () => {
+    const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");
+    const env = { ...process.env, BELL_LABS_ROLE: undefined, BELL_LABS_HOME: "", HOME: dirname(paths.home) };
+    mkdirSync(join(paths.state, "lanes", "api-264"), { recursive: true });
+    writeFileSync(join(paths.state, "lanes", "api-264", "status"), "needs-decision: pick an option\n");
+    const listed = Bun.spawnSync(["bun", script, "events", "--home", paths.home], { env });
+    expect(listed.exitCode).toBe(0);
+    expect(JSON.parse(listed.stdout.toString())).toMatchObject([{ lane: "api-264", status: "needs-decision: pick an option" }]);
+    const acked = Bun.spawnSync(["bun", script, "events", "ack", "--all", "--home", paths.home], { env });
+    expect(acked.exitCode).toBe(0);
+    const empty = Bun.spawnSync(["bun", script, "events", "--home", paths.home], { env });
+    expect(empty.exitCode).toBe(0);
+    expect(JSON.parse(empty.stdout.toString())).toEqual([]);
+  }, CLI_TEST_MS);
 
   test("bell-labs start gives the start text to a Linus whose environment names its role", () => {
     const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");

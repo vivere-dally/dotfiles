@@ -496,16 +496,19 @@ describe("with the real machine", () => {
     expect(Math.abs((starts?.get(child.pid) ?? 0) - spawned)).toBeLessThanOrEqual(2);
   });
 
-  test("processStarts reads the start of this process, the same under another TZ", () => {
-    const expected = Math.round((Date.now() - process.uptime() * 1000) / 1000);
-    expect(Math.abs((processStarts()?.get(process.pid) ?? 0) - expected)).toBeLessThanOrEqual(2);
+  test("processStarts reads the start of a child at its spawn, the same under another TZ", async () => {
+    const child = Bun.spawn(["sleep", "1"]);
+    const spawned = Math.floor(Date.now() / 1000);
     const tz = process.env.TZ;
-    process.env.TZ = "Pacific/Auckland";
     try {
-      expect(Math.abs((processStarts()?.get(process.pid) ?? 0) - expected)).toBeLessThanOrEqual(2);
+      expect(Math.abs((processStarts()?.get(child.pid) ?? 0) - spawned)).toBeLessThanOrEqual(2);
+      process.env.TZ = "Pacific/Auckland";
+      expect(Math.abs((processStarts()?.get(child.pid) ?? 0) - spawned)).toBeLessThanOrEqual(2);
     } finally {
       if (tz === undefined) delete process.env.TZ;
       else process.env.TZ = tz;
+      child.kill();
+      await child.exited;
     }
   });
 

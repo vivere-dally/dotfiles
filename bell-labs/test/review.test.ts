@@ -388,6 +388,89 @@ describe("review agent", () => {
   });
 });
 
+describe("the processes that a reviewer leaves", () => {
+  const viaGh = (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number): Result =>
+    cmd === "gh" ? { ok: true, out: "body", err: "" } : run(cmd, args, cwd, input, env, timeoutMs);
+
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * A reviewer that starts a program in a new session, as a probe of an agent can, then runs `end`. The program starts
+   * `sleep`, a platform program whose environment macOS hides, and outlives the reviewer.
+   */
+  const leaver = (end: string): { cli: string; pids: () => number[] } => {
+    const pids = join(root, "pids");
+    const program = join(root, "program.ts");
+    writeFileSync(
+      program,
+      `import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const sleeper = spawn("sleep", ["600"], { stdio: "ignore" });
+writeFileSync(${JSON.stringify(pids)}, \`\${process.pid} \${sleeper.pid}\`);
+setInterval(() => {}, 1000);
+`,
+    );
+    const start = join(root, "start.ts");
+    writeFileSync(start, `import { spawn } from "node:child_process";\nspawn(process.execPath, [${JSON.stringify(program)}], { detached: true, stdio: "ignore" }).unref();\n`);
+    const cli = join(root, "reviewer");
+    writeFileSync(
+      cli,
+      `#!/bin/sh
+while [ $# -gt 0 ]; do [ "$1" = "-o" ] && echo "Verdict: ok" > "$2"; shift; done
+"${process.execPath}" "${start}"
+while [ ! -s "${pids}" ]; do sleep 0.05; done
+${end}
+`,
+      { mode: 0o755 },
+    );
+    return { cli, pids: () => readFileSync(pids, "utf8").trim().split(" ").map(Number) };
+  };
+
+  const expectEnded = (pids: number[]): void => {
+    try {
+      expect(pids.filter(alive)).toEqual([]);
+    } finally {
+      for (const pid of pids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // The review ended the process.
+        }
+      }
+    }
+  };
+
+  test("a program that the agy reviewer leaves in a new session ends with the review, and so does its child", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const reviewer = leaver('echo "Verdict: ok"');
+    reviewAgent(clone, "ken-thompson-review", "264", undefined, undefined, { model: "m", effort: "e" }, { ...DEFAULT_REVIEW_OPTS, run: viaGh, agy: reviewer.cli });
+    expectEnded(reviewer.pids());
+  }, 20_000);
+
+  test("a program that the agy reviewer leaves ends also when agy passes its time limit", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const reviewer = leaver("exec sleep 30");
+    expect(() => reviewAgent(clone, "ken-thompson-review", "264", undefined, undefined, { model: "m", effort: "e" }, { ...DEFAULT_REVIEW_OPTS, run: viaGh, agy: reviewer.cli, timeoutMs: 5_000 })).toThrow(
+      "agy ran for 5 s, the time limit of a review run",
+    );
+    expectEnded(reviewer.pids());
+  }, 20_000);
+
+  test("a program that the codex reviewer leaves ends with the review", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const reviewer = leaver('echo "the log of codex"');
+    reviewCodex(clone, "264", undefined, undefined, { ...DEFAULT_REVIEW_OPTS, run: viaGh, codex: reviewer.cli });
+    expectEnded(reviewer.pids());
+  }, 20_000);
+});
+
 describe("landing", () => {
   const PR = "https://github.com/o/r/pull/7";
   let head: string;

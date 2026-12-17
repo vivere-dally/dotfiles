@@ -36,7 +36,7 @@ afterEach(() => {
 /** The store of one wrapper process. The process lives until the test removes it from `procs`. */
 const wrapper = (pid: number): PermitStore => {
   procs.set(pid, 0);
-  const store = PermitStore.open(machine, { pid, pidStart: 0, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => (psFails ? undefined : new Map(procs)), availableRam: () => availableRam });
+  const store = PermitStore.open(machine, { pid, pidStart: () => 0, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => (psFails ? undefined : new Map(procs)), availableRam: () => availableRam });
   stores.push(store);
   return store;
 };
@@ -286,7 +286,7 @@ describe("the RAM that the machine has", () => {
     legacy.exec("INSERT INTO footprints (key, ram, cpu) VALUES ('api:test', 50, 50)");
     legacy.close();
 
-    const migrated = PermitStore.open(oldDir, { pid: 202, pidStart: 0, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => new Map(procs), availableRam: () => availableRam });
+    const migrated = PermitStore.open(oldDir, { pid: 202, pidStart: () => 0, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => new Map(procs), availableRam: () => availableRam });
     stores.push(migrated);
     expect(migrated.status().holders.map((h) => h.who)).toEqual(["live"]);
     expect(migrated.predict("api:test", f(25))).toEqual(f(25));
@@ -294,7 +294,7 @@ describe("the RAM that the machine has", () => {
     migrated.record("api:test", f(80, 60));
 
     // Re-opening an already-migrated ledger keeps its new physical-footprint history.
-    const reopened = PermitStore.open(oldDir, { pid: 203, pidStart: 0, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => new Map(procs), availableRam: () => availableRam });
+    const reopened = PermitStore.open(oldDir, { pid: 203, pidStart: () => 0, now: () => now, alive: (p) => procs.has(p), aliveGroup: (g) => groups.has(g), starts: () => new Map(procs), availableRam: () => availableRam });
     stores.push(reopened);
     expect(reopened.predict("api:test", f(25))).toEqual(f(80, 60));
   });
@@ -319,7 +319,7 @@ describe("the liveness of a permit", () => {
     procs.set(101, 0);
     const a = PermitStore.open(machine, {
       pid: 101,
-      pidStart: 0,
+      pidStart: () => 0,
       now: () => now,
       alive: (p) => procs.has(p),
       aliveGroup: (g) => groups.has(g),
@@ -486,13 +486,13 @@ describe("the footprint history", () => {
 });
 
 describe("with the real machine", () => {
-  test("the clock gives the start that ps reads, for this process and for a child at its spawn", async () => {
+  test("the start of this process is the start that ps reads, and the clock gives the start of a child at its spawn", async () => {
     const child = Bun.spawn(["sleep", "1"]);
     const spawned = Math.floor(Date.now() / 1000);
     const starts = processStarts();
     child.kill();
     await child.exited;
-    expect(Math.abs((starts?.get(process.pid) ?? 0) - DEFAULT_PERMIT_STORE_OPTS.pidStart)).toBeLessThanOrEqual(2);
+    expect(DEFAULT_PERMIT_STORE_OPTS.pidStart()).toBe(starts?.get(process.pid) ?? Number.NaN);
     expect(Math.abs((starts?.get(child.pid) ?? 0) - spawned)).toBeLessThanOrEqual(2);
   });
 
@@ -508,6 +508,23 @@ describe("with the real machine", () => {
       else process.env.TZ = tz;
     }
   });
+
+  test("a run that waits keeps its permit when a launcher runs for 3 s before it starts Bun in the same process, as the nvm wrapper of bun can under load", async () => {
+    const holder = PermitStore.open(machine, { ...DEFAULT_PERMIT_STORE_OPTS, availableRam: () => 1_000_000 });
+    stores.push(holder);
+    expect(holder.take("holder", f(100)).state).toBe("held");
+    const script = join(machine, "late.ts");
+    await Bun.write(
+      script,
+      `import { DEFAULT_PERMIT_STORE_OPTS, PermitStore } from ${JSON.stringify(join(import.meta.dir, "..", "lib", "permit-store.ts"))};
+const store = PermitStore.open(process.env.MACHINE ?? "", { ...DEFAULT_PERMIT_STORE_OPTS, availableRam: () => 1_000_000 });
+console.log(store.take("late", { ram: 25, cpu: 25 }).state);
+`,
+    );
+    const late = Bun.spawn(["sh", "-c", 'sleep 3; exec "$0" "$1"', process.execPath, script], { env: { ...process.env, MACHINE: machine }, stdout: "pipe", stderr: "pipe" });
+    const [code, out, err] = await Promise.all([late.exited, new Response(late.stdout).text(), new Response(late.stderr).text()]);
+    expect({ code, out, err }).toEqual({ code: 0, out: "waiting\n", err: "" });
+  }, 15_000);
 
   test("processes that take and release on one new file never hold more than the budget, and none gets SQLITE_BUSY", async () => {
     const script = join(machine, "claim.ts");

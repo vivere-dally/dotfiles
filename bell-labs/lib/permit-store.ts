@@ -12,8 +12,8 @@ export type PermitState = "waiting" | "held" | "leftover";
 export type PermitStoreOpts = {
   /** The wrapper process whose permits this store takes. */
   pid: number;
-  /** The start of that process, in seconds since the epoch. */
-  pidStart: number;
+  /** The start of that process as `ps` reads it, in seconds since the epoch. */
+  pidStart: () => number;
   now: () => number;
   alive: (pid: number) => boolean;
   aliveGroup: (pgid: number) => boolean;
@@ -36,9 +36,9 @@ const exists = (target: number): boolean => {
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const START_ROW = /^\s*(\d+)\s+\w{3}\s+(\w{3})\s+(\d+)\s+(\d+):(\d+):(\d+)\s+(\d+)\s*$/;
 
-/** One `ps` of the machine. The C locale and UTC give each process the same `lstart`, for example "Fri Dec  4 10:11:12 2026", whatever its own TZ. */
-export const processStarts = (): Map<number, number> | undefined => {
-  const r = run("ps", ["-axo", "pid=,lstart="], undefined, undefined, { ...process.env, LC_ALL: "C", TZ: "UTC" });
+/** One `ps` of the machine, or of the one `pid`. The C locale and UTC give each process the same `lstart`, for example "Fri Dec  4 10:11:12 2026", whatever its own TZ. */
+export const processStarts = (pid?: number): Map<number, number> | undefined => {
+  const r = run("ps", [...(pid === undefined ? ["-ax"] : ["-p", String(pid)]), "-o", "pid=,lstart="], undefined, undefined, { ...process.env, LC_ALL: "C", TZ: "UTC" });
   if (!r.ok) return undefined;
   const starts = new Map<number, number>();
   for (const row of r.out.split("\n")) {
@@ -50,9 +50,16 @@ export const processStarts = (): Map<number, number> | undefined => {
   return starts;
 };
 
+/**
+ * A launcher such as `~/.local/bin/bun` runs first in the pid of Bun, and `ps` gives the start of the pid, but the
+ * uptime of Bun misses the launcher. Under load the launcher runs for seconds, thus a start from the clock of Bun
+ * makes the start check judge a live wrapper dead. When `ps` fails, the clock of Bun gives the start.
+ */
+const ownStart = (): number => processStarts(process.pid)?.get(process.pid) ?? Math.floor((Date.now() - process.uptime() * 1000) / 1000);
+
 export const DEFAULT_PERMIT_STORE_OPTS: PermitStoreOpts = {
   pid: process.pid,
-  pidStart: Math.floor((Date.now() - process.uptime() * 1000) / 1000),
+  pidStart: ownStart,
   now: () => Date.now(),
   alive: (pid) => exists(pid),
   aliveGroup: (pgid) => exists(-pgid),
@@ -247,13 +254,14 @@ export class PermitStore {
   /** Puts the run in the queue and admits what fits. The share of the answer is the reservation: at most the budget. */
   take(who: string, foot: Footprint): { id: number; token: string; state: PermitState; foot: Footprint } {
     const token = randomUUID();
+    const start = this.#opts.pidStart();
     return this.#db
       .transaction(() => {
         const now = this.#opts.now();
         const budget = budgetFor(this.#machine);
         const { lastInsertRowid } = this.#db
           .query("INSERT INTO permits (who, ram, cpu, state, pid, pid_start, token, arrived_ms) VALUES ($who, $ram, $cpu, 'waiting', $pid, $start, $token, $now)")
-          .run({ who, ram: foot.ram, cpu: foot.cpu, pid: this.#opts.pid, start: this.#opts.pidStart, token, now });
+          .run({ who, ram: foot.ram, cpu: foot.cpu, pid: this.#opts.pid, start, token, now });
         const id = Number(lastInsertRowid);
         this.#settle(now, budget, this.#available());
         return { ...this.#permit(id, budget), token };

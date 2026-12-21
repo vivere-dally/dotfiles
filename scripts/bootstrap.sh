@@ -252,5 +252,5 @@ if ! NVIM_BOOTSTRAP=1 nvim --headless \
 fi
 
 printf '\nbootstrap: local services stay stopped. Start them with:\n'
-printf '  podman compose -f %q up -d\n' "$DOTFILES/compose.yaml"
+printf '  docker compose -f %q up -d\n' "$DOTFILES/compose.yaml"
 printf '\nbootstrap: installation complete\n\n'

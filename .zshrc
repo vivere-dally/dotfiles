@@ -116,7 +116,6 @@ my-oc() {
     ANTHROPIC_API_KEY=x ANTHROPIC_BASE_URL=http://localhost:8182/anthropic/v1 opencode "$@"
 }
 
-export OLLAMA_CONTEXT_LENGTH=32768
 export OPENSPEC_TELEMETRY=0
 
 # opencode also reads ~/.claude/skills, which holds the Claude Code build of each

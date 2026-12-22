@@ -25,6 +25,8 @@ Linux installations also get wl-clipboard. The script removes the unsupported np
 
 The Go build cache has no size limit. On macOS, the script installs a launch agent that runs `scripts/go-cache-trim.sh` at each login and each hour. The script deletes the least recently used entries until the cache holds a maximum of 20 GiB. To change the limit, edit `MAX_BYTES` in `scripts/go-cache-trim.darwin.sh`, then run that script.
 
+On macOS, the script also installs a launch agent that runs `scripts/disk-alert.sh` every 5 minutes. If the disk is 95% full or more, the script sends a notification. While the disk stays full, it sends the notification again each hour. To change the limit, edit `MAX_PERCENT` in `scripts/disk-alert.darwin.sh`, then run that script.
+
 To connect to a Mac over the network when nobody uses it, run `scripts/always-on.darwin.sh` one time. The script uses `sudo pmset`. On AC power, the system does not go to idle sleep, but the display sleeps. After a power failure, the Mac starts again. The settings stay after a restart. The bootstrap script does not run this script, because a laptop on a charger must sleep.
 
 ## Neovim

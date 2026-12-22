@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { CLONE_LIMIT_GIB, cloneSizes, type Measure, measureNext, sizeStep } from "./clone-size.ts";
 import { verify } from "./landing.ts";
 import { DEFAULT_SESSION_OPTS, isHalted, paneStates, registeredSessions, type SessionOpts, type SessionRecord } from "./sessions.ts";
 import { readJson, withLock, writeJson, type Paths } from "./state.ts";
@@ -46,8 +47,8 @@ const dijkstraContexts = (paths: Paths): Record<string, number> => {
 
 /**
  * Turns each new status line of a wake kind into an event file, and each Dijkstra whose
- * context use reaches RESTART_PERCENT into a `context:` event. An event stays until Linus
- * acknowledges it.
+ * context use reaches RESTART_PERCENT into a `context:` event, and each leased clone that
+ * reaches CLONE_LIMIT_GIB into a `disk:` event. An event stays until Linus acknowledges it.
  */
 export const scan = (paths: Paths, now = new Date()): void => {
   const seenFile = join(paths.state, "watch.json");
@@ -60,7 +61,8 @@ const scanUnderLock = (paths: Paths, seenFile: string, now: Date): void => {
   let changed = false;
   const emit = (lane: string, status: string) => {
     mkdirSync(eventsDir(paths), { recursive: true });
-    const id = `${now.toISOString().replace(/[:.]/g, "-")}-${lane}`;
+    // One scan can give two events of one lane, thus the kind is a part of the name.
+    const id = `${now.toISOString().replace(/[:.]/g, "-")}-${lane}-${status.split(":")[0]}`;
     writeFileSync(join(eventsDir(paths), `${id}.md`), `lane: ${lane}\nstatus: ${status}\n`);
   };
   for (const [lane, status] of Object.entries(statusLines(paths))) {
@@ -75,6 +77,14 @@ const scanUnderLock = (paths: Paths, seenFile: string, now: Date): void => {
     seen[`context:${id}`] = level;
     changed = true;
     if (level === "high") emit(id, `context: ${used}%`);
+  }
+  for (const { clone, lane, gib } of cloneSizes(paths)) {
+    const before = Number(seen[`disk:${lane}`] ?? 0);
+    const step = sizeStep(gib, before);
+    if (step === before) continue;
+    seen[`disk:${lane}`] = String(step);
+    changed = true;
+    if (step > before) emit(lane, `disk: ${clone} uses ${Math.round(gib)} GiB, and the limit is ${CLONE_LIMIT_GIB} GiB`);
   }
   if (!isHalted(paths)) {
     const lines = statusLines(paths);
@@ -103,11 +113,12 @@ export const pending = (paths: Paths): LaneEvent[] =>
  * background task: its end starts a turn of Linus, and an event that comes while
  * Linus works stays in the folder for the next run.
  */
-export const watch = (paths: Paths, opts: { pollMs: number; timeoutMs?: number; sleep: (ms: number) => void }): LaneEvent[] => {
+export const watch = (paths: Paths, opts: { pollMs: number; timeoutMs?: number; sleep: (ms: number) => void; measure?: Measure }): LaneEvent[] => {
   for (let waited = 0; ; waited += opts.pollMs) {
     scan(paths);
     const events = pending(paths);
     if (events.length || (opts.timeoutMs !== undefined && waited >= opts.timeoutMs)) return events;
+    measureNext(paths, Date.now(), opts.measure);
     opts.sleep(opts.pollMs);
   }
 };

@@ -31,7 +31,7 @@ const USAGE = `Usage: bell-labs <command>
   panel                                  Name the reviewers of the branch in the current folder, from its diff
   clone acquire <repo> --lane <lane>     Give a clone of <repo> that no lane holds to <lane>, or make one
   clone release <clone> [--lane <lane>] [--force]
-                                         Free a clean clone. --force frees the clone of an interrupted lane
+                                         Free a clean clone, and delete its tmp/ and target/. --force frees the clone of an interrupted lane
   clone list                             Show each clone, its slot, and its lane, as a Markdown table
   slot reset <clone>                     Remove the containers and volumes of the slot stack, and each unused anonymous volume
   memory link <path> <repo>              Point the auto memory of <path> at the shared folder of <repo>

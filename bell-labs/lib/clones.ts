@@ -1,4 +1,6 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { linkMemory, sharedMemoryDir } from "./memory.ts";
 import { excludeLocally, git, readJson, run, update, writeFileAtomic, writeJson, type Paths, type Result } from "./state.ts";
@@ -345,9 +347,37 @@ export const acquire = (paths: Paths, repo: string, lane: string, opts: CloneOpt
   }
 };
 
+/** The folders that only the lane of a clone needs: its scratch files, and the build output of Cargo. */
+const LANE_FOLDERS = ["tmp", "target"];
+
+const trashDir = (paths: Paths) => join(paths.state, "trash");
+
+/** Moves the lane folders out of the clone. A repo can keep sources in a folder of that name, thus only a folder that git ignores and does not track goes. */
+const discardLaneFolders = (paths: Paths, clone: Clone): void => {
+  for (const folder of LANE_FOLDERS) {
+    const path = join(clone.path, folder);
+    if (!existsSync(path) || !git(clone.path, "check-ignore", "-q", folder).ok || git(clone.path, "ls-files", folder).out) continue;
+    mkdirSync(trashDir(paths), { recursive: true });
+    renameSync(path, join(trashDir(paths), `${clone.name}-${folder}-${randomUUID()}`));
+  }
+};
+
 /**
- * Frees a clean clone. `force` frees the clone of an interrupted lane as it is; the next
- * acquire saves its work. `whyNotFree` fetches without the lock, as in `pickClone`, thus
+ * Deletes the trash in a process of its own: a large folder takes minutes, and a landing must not wait for it. A
+ * delete that did not end leaves its folder there for the next release. Go makes the folders of its module cache
+ * read-only, and `rm` cannot delete from such a folder.
+ */
+const emptyTrash = (paths: Paths): void => {
+  const dir = trashDir(paths);
+  const entries = existsSync(dir) ? readdirSync(dir).map((entry) => join(dir, entry)) : [];
+  if (entries.length === 0) return;
+  spawn("sh", ["-c", 'find "$@" -type d ! -perm -u+w -exec chmod u+w {} +; rm -rf "$@"', "sh", ...entries], { detached: true, stdio: "ignore" }).unref();
+};
+
+/**
+ * Frees a clean clone, and deletes its `tmp/` and `target/`. `force` frees the clone of an interrupted lane with
+ * its uncommitted work, which the next acquire saves. The folders leave the clone before the lease does, under the
+ * same lock, so that the delete cannot reach the files of the next lane. `whyNotFree` fetches without the lock, as in `pickClone`, thus
  * the lock frees the lease only when it is still the lease that the check saw.
  */
 export const release = (paths: Paths, name: string, lane?: string, force = false): void => {
@@ -363,8 +393,10 @@ export const release = (paths: Paths, name: string, lane?: string, force = false
   update<CloneRegistry>(registryFile(paths), { clones: [] }, (reg) => {
     const clone = leaseOf(reg.clones);
     if (JSON.stringify(clone.lease) !== JSON.stringify(checked.lease)) throw new Error(`${name} changed its lease during the release. Run it again`);
+    discardLaneFolders(paths, clone);
     clone.lease = null;
   });
+  emptyTrash(paths);
 };
 
 export const list = (paths: Paths): (Clone & { slot?: number })[] => {

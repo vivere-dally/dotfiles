@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquire, type CloneOpts, leaseClone, list, openPushReason, pickClone, release, resetSlot, setEnvKeys } from "../lib/clones.ts";
@@ -250,6 +250,63 @@ describe("clone release", () => {
     expect(() => release(fx.paths, got.clone)).toThrow("it has uncommitted changes");
     release(fx.paths, got.clone, "api-264", true);
     expect(list(fx.paths)[0].lease).toBeNull();
+  });
+
+  const fill = (clone: string, folder: string) => {
+    mkdirSync(join(clone, folder, "deep"), { recursive: true });
+    writeFileSync(join(clone, folder, "deep", "big.bin"), "x");
+  };
+  const trash = () => (existsSync(join(fx.paths.state, "trash")) ? readdirSync(join(fx.paths.state, "trash")) : []);
+  const trashIsEmpty = async () => {
+    for (let i = 0; i < 250 && trash().length; i++) await Bun.sleep(20);
+    expect(trash()).toEqual([]);
+  };
+
+  test("the release deletes tmp/ and an ignored target/, and each other file of the clone stays", async () => {
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    writeFileSync(join(got.path, ".git", "info", "exclude"), "target/\n");
+    fill(got.path, "tmp");
+    fill(got.path, "target");
+    // Go makes the folders of its module cache read-only, and a delete needs write access to the folder.
+    chmodSync(join(got.path, "tmp", "deep"), 0o555);
+    release(fx.paths, got.clone, "api-264");
+    expect([existsSync(join(got.path, "tmp")), existsSync(join(got.path, "target"))]).toEqual([false, false]);
+    expect([existsSync(join(got.path, "README.md")), envOf(got.path).includes("SECRET=keep-me")]).toEqual([true, true]);
+    await trashIsEmpty();
+  });
+
+  test("a forced release deletes tmp/ too, and keeps the uncommitted work", async () => {
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    writeFileSync(join(got.path, "new.go"), "package x\n");
+    fill(got.path, "tmp");
+    release(fx.paths, got.clone, "api-264", true);
+    expect([existsSync(join(got.path, "tmp")), existsSync(join(got.path, "new.go"))]).toEqual([false, true]);
+    await trashIsEmpty();
+  });
+
+  test("a target/ that git tracks or does not ignore stays, because it can hold sources", () => {
+    mkdirSync(join(fx.seed, "target"));
+    writeFileSync(join(fx.seed, "target", "source.go"), "package target\n");
+    writeFileSync(join(fx.seed, ".gitignore"), ".env\ntmp/\ntarget/\n");
+    sh(fx.seed, "add", "-f", ".gitignore", "target/source.go");
+    sh(fx.seed, "commit", "--quiet", "-m", "Track target");
+    sh(fx.seed, "push", "--quiet", "origin", "main");
+    const tracked = acquire(fx.paths, "api", "api-264", fx.opts);
+    release(fx.paths, tracked.clone, "api-264");
+    expect(existsSync(join(tracked.path, "target", "source.go"))).toBe(true);
+
+    const web = acquire(fx.paths, "web", "web-1", fx.opts);
+    fill(web.path, "target");
+    release(fx.paths, web.clone, "web-1", true);
+    expect(existsSync(join(web.path, "target", "deep", "big.bin"))).toBe(true);
+  });
+
+  test("a release that is refused deletes nothing", () => {
+    const got = acquire(fx.paths, "api", "api-264", fx.opts);
+    fill(got.path, "tmp");
+    writeFileSync(join(got.path, "new.go"), "package x\n");
+    expect(() => release(fx.paths, got.clone, "api-264")).toThrow("it has uncommitted changes");
+    expect(existsSync(join(got.path, "tmp", "deep", "big.bin"))).toBe(true);
   });
 
   test("a clone with unpushed commits stays leased", () => {

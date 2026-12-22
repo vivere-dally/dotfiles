@@ -58,6 +58,7 @@ Each Linus keeps one folder in the folder where it starts (for example `~/repos/
 | `repos.json` | For each repo: the env files (`envFiles`) with their slot keys and base files, the setup command, and the merge policy (`mergePolicy`). Linus keeps it current. |
 | `events/` | Events from the watcher, kept until Linus acknowledges them (`bell-labs events ack`) |
 | `watch.json` | The last status line that the watcher saw for each lane |
+| `clone-sizes.json` | The last disk use of each leased clone, from the watcher |
 | `sessions.json` | Each session in tmux: id, role, tmux window id, folder, start time. Only `bell-labs spawn` and `teardown` write it. |
 | `context/<id>` | The context use of each session, in percent, from the status line script |
 | `memory/<repo>/` | The shared memory of each repo (section 8) |
@@ -168,9 +169,11 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 - Linus gives a free clone to a new Ken. If all clones are busy, Linus makes one more clone. A clone of one repo has no relation to a clone of another repo.
 - A clone has one lease holder at a time. After a restart, Linus compares the leases with the live panes and GitHub before it gives a clone to a new lane.
 - Only a lease blocks a clone. A clone that no lane holds can take a new lane, also when an interrupted lane left work in it. A clean clone comes first. Leftover uncommitted work goes into a stash, and Linus tells the user about it.
-- `bell-labs clone release` frees only a clean clone. A commit that a rebase merge wrote again on the default branch counts as saved (`git cherry`). `--force` frees the clone of an interrupted lane as it is.
+- `bell-labs clone release` frees only a clean clone. A commit that a rebase merge wrote again on the default branch counts as saved (`git cherry`). `--force` frees the clone of an interrupted lane with its uncommitted work.
+- The release deletes `tmp/` and `target/` of the clone, but only a folder that git ignores and does not track. The release moves the folders into `.bell-labs/trash/` under the lock of the registry, and a different process deletes them. A large folder takes minutes, and the landing does not wait for it.
+- Nothing cleans a clone while a lane holds it. Thus the watcher of Linus measures each leased clone with `du`: one clone each minute, and each clone again after 10 minutes. A clone of 30 GiB or more gives a `disk:` event, and each double of that size gives one more. The watcher deletes nothing, because the lane can use the files.
 - When a clone takes a new lane, the old lane branches that are on the default branch are deleted.
-- Each time Linus starts a Ken in a clone, Linus deletes the `tmp/` folder of that clone. The review files go into `tmp/`, thus `bell-labs clone acquire` adds it to `.git/info/exclude` of a clone whose repo does not ignore it.
+- `bell-labs clone acquire` also deletes the `tmp/` folder of the clone. The review files go into `tmp/`, thus `bell-labs clone acquire` adds it to `.git/info/exclude` of a clone whose repo does not ignore it.
 - The user trusts the parent folder in Claude Code, thus a new clone shows no trust prompt.
 
 ### Slots
@@ -292,7 +295,7 @@ Other rules:
 
 ## 12. Supervision and restarts
 
-- The watcher (`bell-labs watch`) runs as a background task in the Linus session. It wakes only on `needs-decision:`, `waiting-user:`, `waiting-approval:`, `waiting-merge:`, `parked:`, and `done:`, and when a Dijkstra uses 40% of its context. It also wakes when a lane needs a Dijkstra and that Dijkstra had no watcher for 10 minutes (`dijkstra:`). `dijkstra-watch` writes its pid into `dijkstra/<id>/watcher` while it runs, and the time of its end after. The task stops at the first event, and its end starts a turn of Linus. Linus handles the events, acknowledges them, and starts the watcher again. Dijkstra can also send a message to Linus with `SendMessage`, which starts a turn of an idle session. The watcher writes each event to `events/` until Linus acknowledges it. No script types into the pane of Linus.
+- The watcher (`bell-labs watch`) runs as a background task in the Linus session. It wakes only on `needs-decision:`, `waiting-user:`, `waiting-approval:`, `waiting-merge:`, `parked:`, and `done:`, when a Dijkstra uses 40% of its context, and when a leased clone reaches 30 GiB (`disk:`, section 8). It also wakes when a lane needs a Dijkstra and that Dijkstra had no watcher for 10 minutes (`dijkstra:`). `dijkstra-watch` writes its pid into `dijkstra/<id>/watcher` while it runs, and the time of its end after. The task stops at the first event, and its end starts a turn of Linus. Linus handles the events, acknowledges them, and starts the watcher again. Dijkstra can also send a message to Linus with `SendMessage`, which starts a turn of an idle session. The watcher writes each event to `events/` until Linus acknowledges it. No script types into the pane of Linus.
 - Dijkstra runs `bell-labs dijkstra-watch` as a background task in the same way, and its end starts the next pass. It stops at once when a lane needs Dijkstra: a gap of a proof, a pane that stopped, a context at 40%, a working lane with no progress for 20 minutes, or a change of the lane list.
 - A working lane has no progress when its status file, its transcript, and each transcript of its subagents have no write for 20 minutes. The status line of Claude Code and of agy, and the Pi extension, write the path of the transcript into `transcript/<id>`. An agy subagent has its own conversation folder, and the folder `subagents/` of the parent conversation names it. A lane with no such file gets no judgment. The watcher reads the transcripts at most once each minute.
 - While a lane works, the Dijkstra watcher holds a `caffeinate -i` assertion for 10 minutes, and takes a new one when less than 5 minutes are left. Without an assertion, the Mac goes to idle sleep, and each run of a lane stops until the Mac wakes. The assertion stays after the watcher ends, thus it also covers the pass between two watchers.

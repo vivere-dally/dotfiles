@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from 
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { diskUse, measureNext } from "../lib/clone-size.ts";
 import { ack, dijkstraWatch, keepAwake, pending, scan, watch } from "../lib/events.ts";
 import { DIFFICULTIES, recordLinus } from "../lib/rungs.ts";
 import { agyArgs, agyMainAgent, agyRuleExcludes, claudeArgs, DEFAULT_SESSION_OPTS, haltFile, harnessAncestor, isHalted, kill, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, wrap, writeLinusSettings, writeSystemPrompt, registeredSessions } from "../lib/sessions.ts";
@@ -847,6 +848,75 @@ describe("events", () => {
     expect(watch(paths, { pollMs: 10, timeoutMs: 50, sleep: Bun.sleepSync })).toHaveLength(1);
     expect(ack(paths, first.map((e) => e.id))).toBe(1);
     expect(watch(paths, { pollMs: 10, timeoutMs: 50, sleep: Bun.sleepSync })).toEqual([]);
+  });
+
+  describe("the size of a leased clone", () => {
+    const T0 = Date.parse("2026-12-22T10:00:00Z");
+    const MIN = 60_000;
+    const lease = (...clones: [name: string, lane: string | null][]) =>
+      writeFileSync(join(paths.state, "clones.json"), JSON.stringify({ clones: clones.map(([name, lane]) => ({ name, repo: "api", path: join(paths.home, name), lease: lane && { lane, since: "" } })) }));
+    const sizeAt = (minute: number, gib: number | undefined) => {
+      measureNext(paths, T0 + minute * MIN, () => gib);
+      scan(paths, new Date(T0 + minute * MIN));
+    };
+    const disk = () => pending(paths).filter((e) => e.status.startsWith("disk:")).map((e) => `${e.lane} ${e.status}`);
+
+    test("a clone at the limit wakes Linus one time, and again when its size doubles", () => {
+      lease(["api-eddard-stark", "api-264"]);
+      sizeAt(0, 29);
+      expect(disk()).toEqual([]);
+      sizeAt(10, 30);
+      sizeAt(20, 59);
+      expect(disk()).toEqual(["api-264 disk: api-eddard-stark uses 30 GiB, and the limit is 30 GiB"]);
+      sizeAt(30, 76);
+      expect(disk().at(-1)).toBe("api-264 disk: api-eddard-stark uses 76 GiB, and the limit is 30 GiB");
+    });
+
+    test("a size that moves around the limit gives one event, and a clone that was cleaned can give the next one", () => {
+      lease(["api-eddard-stark", "api-264"]);
+      for (const [minute, gib] of [[0, 31], [10, 28], [20, 32]]) sizeAt(minute, gib);
+      expect(disk()).toHaveLength(1);
+      sizeAt(30, 4);
+      sizeAt(40, 33);
+      expect(disk()).toHaveLength(2);
+    });
+
+    test("one clone is measured each minute, the one with the oldest size first, and each clone again after 10 minutes", () => {
+      lease(["a", "api-1"], ["free", null], ["b", "api-2"]);
+      const measured: string[] = [];
+      for (const minute of [0, 0.5, 1, 2, 9, 10, 11]) measureNext(paths, T0 + minute * MIN, (path) => (measured.push(`${minute} ${path.split("/").at(-1)}`), 1));
+      expect(measured).toEqual(["0 a", "1 b", "10 a", "11 b"]);
+    });
+
+    test("a new lane in the clone starts with no size, and a size that du cannot give is no event", () => {
+      lease(["api-eddard-stark", "api-264"]);
+      sizeAt(0, 40);
+      lease(["api-eddard-stark", "api-301"]);
+      scan(paths, new Date(T0 + MIN));
+      expect(disk()).toHaveLength(1);
+      sizeAt(2, undefined);
+      expect(disk()).toHaveLength(1);
+      sizeAt(12, 40);
+      expect(disk().at(-1)).toStartWith("api-301 disk:");
+    });
+
+    test("a status and a size of one lane in the same scan give two events", () => {
+      lease(["api-eddard-stark", "api-264"]);
+      status("api-264", "needs-decision: keep the old endpoint?");
+      sizeAt(0, 40);
+      expect(pending(paths).map((e) => e.status.split(":")[0]).sort()).toEqual(["disk", "needs-decision"]);
+    });
+
+    test("watch measures with du, and wakes Linus for a clone over the limit", () => {
+      const clone = join(paths.home, "api-eddard-stark");
+      mkdirSync(clone, { recursive: true });
+      writeFileSync(join(clone, "big.bin"), Buffer.alloc(3 << 20, 1));
+      expect(diskUse(clone)).toBeCloseTo(3 / 1024, 3);
+      expect(diskUse(join(paths.home, "missing"))).toBeUndefined();
+      lease(["api-eddard-stark", "api-264"]);
+      const events = watch(paths, { pollMs: 10, timeoutMs: 50, sleep: Bun.sleepSync, measure: () => 31 });
+      expect(events.map((e) => e.status)).toEqual(["disk: api-eddard-stark uses 31 GiB, and the limit is 30 GiB"]);
+    });
   });
 
   test("the status line script records the context use of a session", () => {

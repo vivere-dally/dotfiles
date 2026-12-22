@@ -22,6 +22,8 @@ Linus reads this file when a lane writes `waiting-merge:`. Linus owns one landin
 
 ## The merge
 
+The landing frees the clone, and the release deletes `tmp/` and `target/` of the clone. First copy each file of `tmp/` that you must keep.
+
 Run `bell-labs land <lane>`. It merges only when each check holds on the head SHA of the PR:
 
 - The PR is open, it is not a draft, and its base is the default branch.

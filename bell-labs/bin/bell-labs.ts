@@ -47,10 +47,10 @@ const USAGE = `Usage: bell-labs <command>
   steer <id> <message>                   Type a message into the pane of a Dijkstra or a Ken
   peek <id> [--lines <n>]                Show the last lines of the pane
   permit [--repo <repo>] [--key <name>] [--timeout <seconds>] -- <command> [args...]
-                                         Run the command under a permit. It reserves the predicted peak of the command in RAM and CPU, at
-                                         most the budget, and waits until the budget and the free RAM of the machine have room. When no
-                                         other command holds a permit, the head runs alone with the RAM that there is. It samples the process group of the
-                                         command each second and records the peak for the next run, under the words of the command or --key.
+                                         Run the command under a permit. It reserves the predicted peak RAM and average CPU of the command, at
+                                         most the budget, and waits until the budget and the free RAM of the machine have room. When the
+                                         other permits hold almost no RAM, the head runs with the RAM that there is. It samples the process group of the
+                                         command each second and records both for the next run, under the words of the command or --key.
                                          After the time limit
                                          (default 1800 s), the group gets SIGTERM, then SIGKILL after 10 s, and the exit is 124
                                          A lane needs a grant for a --timeout above 1800 s
@@ -335,7 +335,7 @@ const reviewerRung = (paths: Paths, id: string | undefined): { model: string; ef
 /** A session of a lane role. Linus, and a person at a terminal, have no role or the role `linus`. */
 const isLane = (env: NodeJS.ProcessEnv): boolean => env.BELL_LABS_ROLE !== undefined && env.BELL_LABS_ROLE !== "linus";
 
-/** Reserves the predicted peak of the command, runs it under the permit, and records the measured peak for the next run. */
+/** Reserves the predicted footprint of the command, runs it under the permit, and records the measured footprint for the next run. */
 const permitCommand = async (paths: Paths, argv: string[], key: string, timeoutMs: number): Promise<void> => {
   if (["git", "gh"].includes(basename(unwrap(argv)[0] ?? ""))) throw new Error("bell-labs permit runs no git or gh command: a test needs neither, and their deny rules must see the command.");
   const store = PermitStore.open(paths.machine);
@@ -350,8 +350,9 @@ const permitCommand = async (paths: Paths, argv: string[], key: string, timeoutM
     if (timeoutMs > PERMIT_TIMEOUT_S * 1000 && isLane(process.env) && !(lane && spendGrant(paths, lane, timeoutMs / 1000))) {
       throw new Error(`bell-labs permit: a run longer than ${PERMIT_TIMEOUT_S} s needs a grant of the user for one run. Write \`needs-decision: run <command> for <seconds> s\`, with the evidence that the command works, and Linus asks the user.`);
     }
-    const foot = store.predict(key, defaultFootprint(budgetFor(paths.machine)));
-    const code = await runWithPermit(argv, { store, who: `${lane ? `${lane} ` : ""}${key}`, foot, onPeak: (peak) => store.record(key, peak) }, { ...DEFAULT_PERMIT_RUN_OPTS, timeoutMs });
+    const fallback = defaultFootprint(budgetFor(paths.machine));
+    const foot = store.predict(key, fallback);
+    const code = await runWithPermit(argv, { store, who: `${lane ? `${lane} ` : ""}${key}`, foot, guess: foot === fallback, onFootprint: (measured) => store.record(key, measured) }, { ...DEFAULT_PERMIT_RUN_OPTS, timeoutMs });
     if (code !== 0) process.exitCode = code;
   } finally {
     store.close();

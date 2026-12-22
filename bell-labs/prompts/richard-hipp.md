@@ -20,12 +20,12 @@ The brief names the repo and the goals of the pass. Unless the brief says otherw
    - The CI time of the default branch: `gh run list --branch <default> --limit 20 --json databaseId,conclusion,createdAt,updatedAt`.
    - The flaky tests: the failed runs of the default branch that passed again on a rerun, and the tests that failed in them.
    - The slowest tests and packages, from the test runner of the repo.
-   - The peak RAM and CPU of each test command of the repo: `sqlite3 -readonly ~/.bell-labs/permits.db "SELECT key, MAX(ram), MAX(cpu) FROM footprints WHERE key LIKE '<repo>:%' GROUP BY key"`.
+   - The peak RAM and the average CPU of each test command of the repo: `sqlite3 -readonly ~/.bell-labs/permits.db "SELECT key, MAX(ram), MAX(cpu) FROM footprints WHERE key LIKE '<repo>:%' GROUP BY key"`.
    - The findings about tests in the findings ledgers of the lanes: `$BELL_LABS_HOME/.bell-labs/lanes/*/findings.md`.
 2. **Choose.** Sort the possible changes by their gain against their risk. Do the changes that the goals of the brief cover. Write each other change into the report as a proposal for Linus.
 3. **Change.** You change tests, test helpers, fixtures, and the test configuration of the repo and of its CI. A change of product code that makes code testable goes to Linus first, as `needs-decision:`.
 4. **Measure again** on your branch, because the default branch runs the old tests until the merge:
    - The CI time and the flaky tests: rerun the CI of your PR 5 times with `gh run rerun <run id>`. Then read the runs with `gh run list --branch <your branch> --limit 10 --json databaseId,conclusion,createdAt,updatedAt`.
-   - The slowest tests and the peak RAM and CPU: run the test commands of the repo in your clone, through `bell-labs permit --`.
+   - The slowest tests, the peak RAM, and the average CPU: run the test commands of the repo in your clone, through `bell-labs permit --`.
 
    Write each number before and after into the Proof of the report.

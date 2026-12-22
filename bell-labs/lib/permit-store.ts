@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { availableRam } from "./host-memory.ts";
-import { budgetFor, type Footprint, HUNGRY_AFTER_MS, type PermitStatus, RAM_RESERVE_MIB } from "./permits.ts";
+import { budgetFor, type Footprint, GUESS_HOLDS_MS, HUNGRY_AFTER_MS, type PermitStatus, RAM_RESERVE_MIB, SMALL_HOLDERS_SHARE } from "./permits.ts";
 import { run } from "./state.ts";
 
 /** `leftover`: the command ended, and processes that it left in its group hold the load that they use. */
@@ -140,9 +140,10 @@ const PROMISED_RAM = "COALESCE(SUM(MAX(ram - used_ram, 0)), 0)";
  * statement admits one row.
  *
  * The budget knows only the permits. A VM, an editor, and an agent also take RAM, thus a concurrent run must also
- * fit in the room that the machine has now. That room can stay below one run's share for ever, and waiting with no
- * other permit held frees nothing; thus when no other command holds a permit, the head runs at once if it fits in
- * the budget (and after `HUNGRY_AFTER_MS` if a leftover from an ended command still holds budget).
+ * fit in the room that the machine has now. That room can stay below one run's share for ever, and a wait for
+ * holders that have almost no RAM frees almost nothing; thus when the holders together have at most
+ * `SMALL_HOLDERS_SHARE` of the budget, the head runs at once if it fits in the budget. With no holder, it also runs
+ * after `HUNGRY_AFTER_MS` if a leftover from an ended command still holds budget.
  */
 const GRANT = `
 UPDATE permits SET state = 'held', granted_ms = $now, ram = MIN(ram, $ram), cpu = MIN(cpu, $cpu)
@@ -153,15 +154,16 @@ WHERE id = (
        $ram - COALESCE(SUM(ram), 0) AS budget_ram,
        MIN($ram - COALESCE(SUM(ram), 0), $available - ${PROMISED_RAM}) AS ram,
        $cpu - COALESCE(SUM(cpu), 0) AS cpu,
-       COALESCE(SUM(state = 'held'), 0) AS held
+       COALESCE(SUM(state = 'held'), 0) AS held,
+       COALESCE(SUM(CASE WHEN state = 'held' THEN MAX(ram, used_ram) END), 0) AS held_ram
      FROM permits WHERE state <> 'waiting') AS free,
     (SELECT id, arrived_ms FROM permits WHERE state = 'waiting' ORDER BY id LIMIT 1) AS head
   WHERE w.state = 'waiting'
     AND (
       (MIN(w.ram, $ram) <= free.ram AND MIN(w.cpu, $cpu) <= free.cpu AND (w.id = head.id OR $now - head.arrived_ms < $hungry))
-      OR (w.id = head.id AND free.held = 0 AND (
-        (MIN(w.ram, $ram) <= free.budget_ram AND MIN(w.cpu, $cpu) <= free.cpu)
-        OR $now - head.arrived_ms >= $hungry
+      OR (w.id = head.id AND (
+        (free.held_ram <= $small AND MIN(w.ram, $ram) <= free.budget_ram AND MIN(w.cpu, $cpu) <= free.cpu)
+        OR (free.held = 0 AND $now - head.arrived_ms >= $hungry)
       ))
     )
   ORDER BY w.id
@@ -234,6 +236,7 @@ export class PermitStore {
   readonly #machine: string;
   readonly #opts: PermitStoreOpts;
   #warnedRam = false;
+  #guess: { id: number; peak: number } | undefined;
 
   private constructor(db: Database, machine: string, opts: PermitStoreOpts) {
     this.#db = db;
@@ -251,8 +254,11 @@ export class PermitStore {
     return new PermitStore(db, machine, opts);
   }
 
-  /** Puts the run in the queue and admits what fits. The share of the answer is the reservation: at most the budget. */
-  take(who: string, foot: Footprint): { id: number; token: string; state: PermitState; foot: Footprint } {
+  /**
+   * Puts the run in the queue and admits what fits. The share of the answer is the reservation: at most the budget.
+   * `guess`: the share comes from no history, thus `measure` takes back its unused RAM after `GUESS_HOLDS_MS`.
+   */
+  take(who: string, foot: Footprint, guess = false): { id: number; token: string; state: PermitState; foot: Footprint } {
     const token = randomUUID();
     const start = this.#opts.pidStart();
     return this.#db
@@ -263,6 +269,7 @@ export class PermitStore {
           .query("INSERT INTO permits (who, ram, cpu, state, pid, pid_start, token, arrived_ms) VALUES ($who, $ram, $cpu, 'waiting', $pid, $start, $token, $now)")
           .run({ who, ram: foot.ram, cpu: foot.cpu, pid: this.#opts.pid, start, token, now });
         const id = Number(lastInsertRowid);
+        if (guess) this.#guess = { id, peak: 0 };
         this.#settle(now, budget, this.#available());
         return { ...this.#permit(id, budget), token };
       })
@@ -292,7 +299,11 @@ export class PermitStore {
 
   /** Records the RAM that the command of the permit uses now, so that the ledger does not count it as a promise and as used RAM. */
   measure(id: number, ram: number): void {
-    this.#db.query("UPDATE permits SET used_ram = $ram WHERE id = $id").run({ id, ram });
+    const guess = this.#guess?.id === id ? this.#guess : undefined;
+    if (guess) guess.peak = Math.max(guess.peak, ram);
+    this.#db
+      .query("UPDATE permits SET used_ram = $ram, ram = CASE WHEN $peak IS NOT NULL AND $now - granted_ms >= $holds THEN $peak ELSE ram END WHERE id = $id")
+      .run({ id, ram, peak: guess?.peak ?? null, now: this.#opts.now(), holds: GUESS_HOLDS_MS });
   }
 
   /**
@@ -415,8 +426,8 @@ export class PermitStore {
   }
 
   #drain(now: number, budget: Footprint, available = Number.MAX_SAFE_INTEGER): void {
-    const grant = this.#db.query<{ id: number }, { now: number; ram: number; cpu: number; available: number; hungry: number }>(GRANT);
-    for (;;) if (grant.get({ now, ram: budget.ram, cpu: budget.cpu, available, hungry: HUNGRY_AFTER_MS }) === null) return;
+    const grant = this.#db.query<{ id: number }, { now: number; ram: number; cpu: number; available: number; hungry: number; small: number }>(GRANT);
+    for (;;) if (grant.get({ now, ram: budget.ram, cpu: budget.cpu, available, hungry: HUNGRY_AFTER_MS, small: budget.ram * SMALL_HOLDERS_SHARE }) === null) return;
   }
 
   #waiting(): boolean {

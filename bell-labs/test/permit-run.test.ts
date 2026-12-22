@@ -57,23 +57,23 @@ const until = async (condition: () => boolean, what: string): Promise<void> => {
 };
 
 describe("a command under a permit", () => {
-  test("the exit of the command is the exit of the wrapper, the sampler reads the group of the command, and the peak goes to onPeak", async () => {
+  test("the exit of the command is the exit of the wrapper, the sampler reads the group of the command, and the record gets the peak RAM and the average CPU", async () => {
     const peaks: Footprint[] = [];
     const feet = [undefined, { ram: 12, cpu: 3 }, { ram: 40, cpu: 1 }, { ram: 30, cpu: 9 }];
-    const code = await runWithPermit(["sh", "-c", "sleep 0.15; exit 3"], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 20, firstSampleMs: 20, ps: () => feet.shift() });
-    expect([code, peaks]).toEqual([3, [{ ram: 40, cpu: 9 }]]);
+    const code = await runWithPermit(["sh", "-c", "sleep 0.15; exit 3"], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onFootprint: (peak) => peaks.push(peak) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 20, firstSampleMs: 20, ps: () => feet.shift() });
+    expect([code, peaks]).toEqual([3, [{ ram: 40, cpu: 4 }]]);
     expect(store.status().holders).toEqual([]);
   });
 
   test("a command that ends before its first sample records no footprint, so it keeps the default reservation", async () => {
     const peaks: Footprint[] = [];
-    const code = await runWithPermit(["sh", "-c", "exit 0"], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 60_000, firstSampleMs: 60_000, ps: () => ({ ram: 99, cpu: 99 }) });
+    const code = await runWithPermit(["sh", "-c", "exit 0"], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onFootprint: (peak) => peaks.push(peak) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 60_000, firstSampleMs: 60_000, ps: () => ({ ram: 99, cpu: 99 }) });
     expect([code, peaks]).toEqual([0, []]);
   });
 
   test("the first sample comes at its own delay", async () => {
     const peaks: Footprint[] = [];
-    const code = await runWithPermit(["sh", "-c", "sleep 0.12"], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 60_000, firstSampleMs: 20, ps: () => ({ ram: 7, cpu: 2 }) });
+    const code = await runWithPermit(["sh", "-c", "sleep 0.12"], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onFootprint: (peak) => peaks.push(peak) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 60_000, firstSampleMs: 20, ps: () => ({ ram: 7, cpu: 2 }) });
     expect([code, peaks]).toEqual([0, [{ ram: 7, cpu: 2 }]]);
   });
 
@@ -91,7 +91,7 @@ describe("a command under a permit", () => {
     expect(sampleRun(-1)).toBeUndefined();
     let peak: Footprint | undefined;
     // The script reads the buffer at its end, else Bun frees the buffer before the first sample.
-    const code = await runWithPermit([process.execPath, "-e", "const b = Buffer.alloc(96 << 20); b.fill(1); await Bun.sleep(700); process.exitCode = b[0] - 1"], { store, who: "api:bun -e", foot: { ram: 400, cpu: 100 }, onPeak: (foot) => (peak = foot) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 150, firstSampleMs: 150 });
+    const code = await runWithPermit([process.execPath, "-e", "const b = Buffer.alloc(96 << 20); b.fill(1); await Bun.sleep(700); process.exitCode = b[0] - 1"], { store, who: "api:bun -e", foot: { ram: 400, cpu: 100 }, onFootprint: (foot) => (peak = foot) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 150, firstSampleMs: 150 });
     expect(code).toBe(0);
     expect(peak?.ram).toBeGreaterThanOrEqual(48);
     expect(peak?.cpu).toBeGreaterThanOrEqual(0);
@@ -100,7 +100,7 @@ describe("a command under a permit", () => {
   test("each sample goes into the ledger, so the share that the command uses is not counted again as a promise", async () => {
     const tight = PermitStore.open(paths.machine, { ...DEFAULT_PERMIT_STORE_OPTS, availableRam: () => RAM_RESERVE_MIB + 500 });
     opened.push(tight);
-    const running = runWithPermit(["sh", "-c", "sleep 0.5"], { store: tight, who: "api:sh", foot: { ram: 400, cpu: 1 }, onPeak: () => {} }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 20, firstSampleMs: 20, ps: () => ({ ram: 350, cpu: 1 }) });
+    const running = runWithPermit(["sh", "-c", "sleep 0.5"], { store: tight, who: "api:sh", foot: { ram: 400, cpu: 1 }, onFootprint: () => {} }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 20, firstSampleMs: 20, ps: () => ({ ram: 350, cpu: 1 }) });
     await until(() => tight.status().room === 450, "the sample in the ledger");
     expect(await running).toBe(0);
   });
@@ -133,7 +133,7 @@ describe("a command under a permit", () => {
     writeJson(join(paths.machine, "permits.json"), { budget: { ram: -1, cpu: 400 } });
     const marker = join(paths.home, "ran");
     const peaks: Footprint[] = [];
-    await expect(runWithPermit(["sh", "-c", `touch ${marker}`], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) })).rejects.toThrow("both whole numbers above 0");
+    await expect(runWithPermit(["sh", "-c", `touch ${marker}`], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onFootprint: (peak) => peaks.push(peak) })).rejects.toThrow("both whole numbers above 0");
     expect([existsSync(marker), peaks]).toEqual([false, []]);
     writeJson(join(paths.machine, "permits.json"), { budget: { ram: 1000, cpu: 1000 } });
     expect(store.status()).toMatchObject({ holders: [], queue: [] });
@@ -148,7 +148,7 @@ describe("a command under a permit", () => {
     const original = console.error;
     console.error = (line: string) => void lines.push(line);
     try {
-      const running = runWithPermit(["sh", "-c", "exit 0"], { store, who: "api:sh", foot: { ram: 5000, cpu: 5000 }, onPeak: () => {} }, { ...DEFAULT_PERMIT_RUN_OPTS, pollMs: 20 });
+      const running = runWithPermit(["sh", "-c", "exit 0"], { store, who: "api:sh", foot: { ram: 5000, cpu: 5000 }, onFootprint: () => {} }, { ...DEFAULT_PERMIT_RUN_OPTS, pollMs: 20 });
       expect(lines).toEqual(["bell-labs permit: api:sh waits for 100 MiB, 100% of a core. bell-labs permit status shows the queue."]);
       expect(store.status().queue.map((q) => q.who)).toEqual(["api:sh"]);
       holder.release(held.id);
@@ -160,7 +160,7 @@ describe("a command under a permit", () => {
   });
 
   test("a command that a signal ends exits with 128 and the signal, and the permit is free again", async () => {
-    const code = await runWithPermit(["sh", "-c", "kill -TERM $$"], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: () => {} });
+    const code = await runWithPermit(["sh", "-c", "kill -TERM $$"], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onFootprint: () => {} });
     expect(code).toBe(143);
     expect(store.status().holders).toEqual([]);
   });
@@ -173,7 +173,7 @@ describe("a command under a permit", () => {
     const began = Date.now();
     try {
       // An ignored signal stays ignored in each child, thus only the SIGKILL ends this group.
-      const code = await runWithPermit(["sh", "-c", `trap '' TERM; sleep 30 & echo $! > ${pids}; wait`], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: () => {} }, { ...DEFAULT_PERMIT_RUN_OPTS, timeoutMs: 200, killGraceMs: 200 });
+      const code = await runWithPermit(["sh", "-c", `trap '' TERM; sleep 30 & echo $! > ${pids}; wait`], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onFootprint: () => {} }, { ...DEFAULT_PERMIT_RUN_OPTS, timeoutMs: 200, killGraceMs: 200 });
       expect(code).toBe(124);
     } finally {
       console.error = error;
@@ -193,7 +193,7 @@ describe("a command under a permit", () => {
   test("the sampler counts a descendant of the command that runs in a new process group", async () => {
     let peak: Footprint | undefined;
     const alloc = "const b = Buffer.alloc(256 << 20); b.fill(1); await Bun.sleep(700); process.exitCode = b[0] - 1";
-    const code = await runWithPermit([process.execPath, writeApart(), process.execPath, "-e", alloc], { store, who: "api:bun", foot: { ram: 400, cpu: 100 }, onPeak: (foot) => (peak = foot) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 150, firstSampleMs: 150 });
+    const code = await runWithPermit([process.execPath, writeApart(), process.execPath, "-e", alloc], { store, who: "api:bun", foot: { ram: 400, cpu: 100 }, onFootprint: (foot) => (peak = foot) }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 150, firstSampleMs: 150 });
     expect(code).toBe(0);
     expect(peak?.ram).toBeGreaterThanOrEqual(200);
   });
@@ -204,7 +204,7 @@ describe("a command under a permit", () => {
     const original = console.error;
     console.error = (line: string) => void lines.push(line);
     try {
-      const code = await runWithPermit(["sh", "-c", `printf '{"budget":{"ram":-1,"cpu":1}}' > ${file}; exit 3`], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onPeak: () => {} });
+      const code = await runWithPermit(["sh", "-c", `printf '{"budget":{"ram":-1,"cpu":1}}' > ${file}; exit 3`], { store, who: "api:sh", foot: { ram: 10, cpu: 1 }, onFootprint: () => {} });
       expect(code).toBe(3);
     } finally {
       console.error = original;
@@ -213,7 +213,7 @@ describe("a command under a permit", () => {
   });
 
   test("a command that leaves a process in its group keeps only the load of that process, and the status shows the group", async () => {
-    const code = await runWithPermit(["sh", "-c", "sleep 1 & exit 0"], { store, who: "api:sh", foot: { ram: 400, cpu: 100 }, onPeak: () => {} }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 60_000, firstSampleMs: 60_000 });
+    const code = await runWithPermit(["sh", "-c", "sleep 1 & exit 0"], { store, who: "api:sh", foot: { ram: 400, cpu: 100 }, onFootprint: () => {} }, { ...DEFAULT_PERMIT_RUN_OPTS, sampleMs: 60_000, firstSampleMs: 60_000 });
     expect(code).toBe(0);
     const status = store.status();
     expect(status.holders).toHaveLength(1);
@@ -224,7 +224,7 @@ describe("a command under a permit", () => {
 
   test("a command that does not exist fails the run, records no footprint, and the permit is free again", async () => {
     const peaks: Footprint[] = [];
-    await expect(runWithPermit(["no-such-command-bell-labs"], { store, who: "api:no-such", foot: { ram: 10, cpu: 1 }, onPeak: (peak) => peaks.push(peak) })).rejects.toThrow("no-such-command-bell-labs");
+    await expect(runWithPermit(["no-such-command-bell-labs"], { store, who: "api:no-such", foot: { ram: 10, cpu: 1 }, onFootprint: (peak) => peaks.push(peak) })).rejects.toThrow("no-such-command-bell-labs");
     expect(peaks).toEqual([]);
     expect(store.status().holders).toEqual([]);
   });
@@ -249,6 +249,27 @@ describe("the CLI", () => {
     expect([status.status, status.stdout.split("\n")[0]]).toEqual([0, expect.stringMatching(/^Budget: 1000 MiB, 1000% of a core\. Held: 0 MiB, 0% of a core\. Free: 1000 MiB, 1000% of a core\. The machine has RAM for \d+ MiB more\.$/)]);
     expect(existsSync(join(paths.machine, "permits.sock"))).toBe(false);
   });
+
+  test("a command with no history gives back its unused share after 30 s, and a command with a history keeps its share", async () => {
+    // The clock of the CLI runs 100 times faster, thus the second sample, after 1 s, comes after the 30 s of a guess.
+    const clock = join(paths.home, "clock.ts");
+    writeFileSync(clock, "const real = Date.now; const start = real(); Date.now = () => start + (real() - start) * 100;\n");
+    const shares = async (key: string): Promise<number[]> => {
+      const child = Bun.spawn([process.execPath, "--preload", clock, CLI, "--home", paths.home, "--machine", paths.machine, "permit", "--repo", "api", "--key", key, "--", "sleep", "2"], { cwd: paths.home, stdout: "pipe", stderr: "pipe" });
+      const seen = new Set<number>();
+      while (child.exitCode === null) {
+        for (const holder of store.status().holders) seen.add(holder.foot.ram);
+        await Bun.sleep(20);
+      }
+      expect([child.exitCode, await new Response(child.stderr).text()]).toEqual([0, ""]);
+      return [...seen];
+    };
+    store.record("api:known", { ram: 125, cpu: 1 });
+    expect(await shares("known")).toEqual([125]);
+    const guessed = await shares("new");
+    expect(guessed[0]).toBe(125);
+    expect(guessed.at(-1)).toBeLessThan(50);
+  }, 15_000);
 
   test("a history above the budget reserves the whole budget, runs alone, and its measure corrects the record", () => {
     writeJson(join(paths.machine, "permits.json"), { budget: { ram: 100, cpu: 100 } });

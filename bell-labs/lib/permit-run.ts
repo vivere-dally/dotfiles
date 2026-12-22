@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { processRam } from "./host-memory.ts";
 import type { PermitStore } from "./permit-store.ts";
-import { add, fmt, maxOf, type Footprint } from "./permits.ts";
+import { add, fmt, type Footprint } from "./permits.ts";
 import { run, type Paths } from "./state.ts";
 
 export type PermitRunOpts = { sampleMs: number; firstSampleMs: number; pollMs: number; timeoutMs: number; killGraceMs: number; ps: (pgid: number) => Footprint | undefined };
 
-export type PermitRun = { store: PermitStore; who: string; foot: Footprint; onPeak: (peak: Footprint) => void };
+export type PermitRun = { store: PermitStore; who: string; foot: Footprint; guess?: boolean; onFootprint: (measured: Footprint) => void };
 
 /** The time limit of a command under a permit, when the caller gives none. A test that hangs then frees its share and its lane. */
 export const PERMIT_TIMEOUT_S = 1800;
@@ -94,13 +94,15 @@ export const runInOuterPermit = (argv: string[]): Promise<number> =>
 
 /**
  * Runs a command under a permit: takes the reservation, polls the ledger until the permit is held, starts
- * the command in its own process group, samples the group while it runs, and gives the measured peak to
- * `onPeak` when at least one sample came. A run that ends before its first sample keeps the default
+ * the command in its own process group, samples the group while it runs, and gives its peak RAM and its average
+ * CPU to `onFootprint` when at least one sample came. RAM that is not there makes the machine swap, thus the peak
+ * counts. CPU that is not there only makes runs slower, and a peak of one second would keep other runs out for
+ * the whole run. A run that ends before its first sample keeps the default
  * reservation. A wrapper that dies leaves its row, and the next transaction of any run takes it back.
  */
 export const runWithPermit = async (argv: string[], permit: PermitRun, opts: PermitRunOpts = DEFAULT_PERMIT_RUN_OPTS): Promise<number> => {
   const { store } = permit;
-  const taken = store.take(permit.who, permit.foot);
+  const taken = store.take(permit.who, permit.foot, permit.guess);
   let leftover: Footprint | undefined;
   try {
     // The line names the share that the ledger reserves, which is at most the budget, not the prediction.
@@ -128,7 +130,9 @@ const runHeld = async (argv: string[], permit: PermitRun, id: number, token: str
     child.once("exit", (code, signal) => ok(exitOf(code, signal)));
   });
 
-  let peak: Footprint | undefined;
+  let samples = 0;
+  let peakRam = 0;
+  let cpuSum = 0;
   let sampler: NodeJS.Timeout | undefined;
   let firstSample: NodeJS.Timeout | undefined;
   let limit: NodeJS.Timeout | undefined;
@@ -140,7 +144,9 @@ const runHeld = async (argv: string[], permit: PermitRun, id: number, token: str
     const sample = () => {
       const foot = opts.ps(pgid);
       if (!foot) return;
-      peak = peak ? maxOf(peak, foot) : foot;
+      samples++;
+      peakRam = Math.max(peakRam, foot.ram);
+      cpuSum += foot.cpu;
       try {
         permit.store.measure(id, foot.ram);
       } catch {
@@ -185,6 +191,6 @@ const runHeld = async (argv: string[], permit: PermitRun, id: number, token: str
     process.off("SIGINT", forward);
     process.off("SIGTERM", forward);
     process.off("SIGHUP", forward);
-    if (peak) permit.onPeak(peak);
+    if (samples > 0) permit.onFootprint({ ram: peakRam, cpu: Math.round(cpuSum / samples) });
   }
 };

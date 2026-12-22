@@ -35,8 +35,8 @@ describe("the budget", () => {
     expect(budgetFor(machine)).toEqual(f(4096, 400));
   });
 
-  test("a command with no history reserves a quarter of the budget", () => {
-    expect(defaultFootprint(f(80, 400))).toEqual(f(20, 100));
+  test("a command with no history reserves an eighth of the RAM and a quarter of the CPU of the budget", () => {
+    expect(defaultFootprint(f(80, 400))).toEqual(f(10, 100));
   });
 });
 
@@ -72,6 +72,32 @@ describe("the key and the repo of a command", () => {
       "api:npm run test:stress",
       "api:go test",
       "api:npm run knip",
+    ]);
+  });
+
+  test("the key of a script that an interpreter runs ends with the name of the script, and a program in an option stays under the interpreter", () => {
+    expect([
+      permitKey("api", ["bash", "scripts/dag-ci/test.sh", "--plan", "a/b"]),
+      permitKey("api", ["env", "RUNNER_TEMP=/x", "bash", "/clone/scripts/precheck.sh"]),
+      permitKey("api", ["sh", "run.sh"]),
+      permitKey("api", ["python3", "-I", "tmp/mutate.py"]),
+      permitKey("api", ["node", "--env-file=.env", "scripts/seed.ts"]),
+      permitKey("api", ["bun", "run", "scripts/build.ts"]),
+      permitKey("api", ["bash", "-c", "cd x && ./test.sh"]),
+      permitKey("api", ["sh", "-ec", "./test.sh"]),
+      permitKey("api", ["python3", "-m", "pytest", "tests/x.py"]),
+      permitKey("api", ["bun", "test", "src/x.test.ts"]),
+    ]).toEqual([
+      "api:bash test.sh",
+      "api:bash precheck.sh",
+      "api:sh run.sh",
+      "api:python3 mutate.py",
+      "api:node seed.ts",
+      "api:bun run build.ts",
+      "api:bash",
+      "api:sh",
+      "api:python3",
+      "api:bun test",
     ]);
   });
 

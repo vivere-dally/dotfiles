@@ -84,11 +84,11 @@ Ken keeps `lanes/<lane>/report.md` current, with these sections: Progress, Attem
 
 ## Tests
 
-Run each test, lint, and typecheck command through `bell-labs permit --`, for example `bell-labs permit -- go test ./pkg/...` or `bell-labs permit -- npm run lint`. The command reserves the peak of its last runs in RAM and CPU. It waits until the budget and the free RAM of the machine have room. It records its real peak after the run.
+Run each test, lint, and typecheck command through `bell-labs permit --`, for example `bell-labs permit -- go test ./pkg/...` or `bell-labs permit -- npm run lint`. The command reserves the peak RAM and the average CPU of its last runs. It waits until the budget and the free RAM of the machine have room. It records its real use after the run.
 
 - Run the tests of the changed packages. CI runs the full suite.
-- A command whose recorded peak is above the budget reserves the whole budget. It waits for a free budget and runs alone.
-- When the machine does not have enough free RAM for two runs at once, the second run waits. When no other command holds a permit, the head of the queue runs alone with the RAM that there is.
+- A command whose recorded peak RAM is above the budget reserves the whole budget. It waits for a free budget and runs alone.
+- When the machine does not have enough free RAM for two runs at once, the second run waits. When the other permits hold almost no RAM, the head of the queue runs with the RAM that there is.
 - The pre-commit hook of husky takes its own permit. Thus `git commit` can wait behind a test run. Do not start the commit again, and do not skip the hook.
 - `bell-labs permit status` shows the budget, each permit, and the queue.
 - Each run has a time limit of 1800 seconds. At the limit, the process group stops, and the exit is 124. Thus a test that hangs cannot stop the lane.

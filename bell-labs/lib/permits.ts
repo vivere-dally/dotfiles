@@ -9,7 +9,6 @@ import { git, type Paths } from "./state.ts";
 export type Footprint = { ram: number; cpu: number };
 
 export const add = (a: Footprint, b: Footprint): Footprint => ({ ram: a.ram + b.ram, cpu: a.cpu + b.cpu });
-export const maxOf = (a: Footprint, b: Footprint): Footprint => ({ ram: Math.max(a.ram, b.ram), cpu: Math.max(a.cpu, b.cpu) });
 export const fmt = (f: Footprint): string => `${f.ram} MiB, ${f.cpu}% of a core`;
 
 /** The one check of a footprint: `budgetFor` passes the file of the user through it. */
@@ -41,19 +40,37 @@ export const budgetFor = (machine: string): Footprint => {
   return budget;
 };
 
-/** A command with no history reserves a quarter of the budget: most suites fit in it, and one that needs more waits for its first measure. */
-export const defaultFootprint = (budget: Footprint): Footprint => ({ ram: Math.round(budget.ram / 4), cpu: Math.round(budget.cpu / 4) });
+/** A command with no history reserves this guess. Most commands peak below it, and the first run of a larger one passes its share one time. */
+export const defaultFootprint = (budget: Footprint): Footprint => ({ ram: Math.round(budget.ram / 8), cpu: Math.round(budget.cpu / 4) });
+
+/** A guessed share holds its unused RAM for this long. Then the command keeps only its peak so far, because a guess that is too high stops the queue for the whole run. */
+export const GUESS_HOLDS_MS = 30_000;
+
+/** Holders that together have at most this share of the RAM budget do not stop a head that waits only for live RAM. */
+export const SMALL_HOLDERS_SHARE = 0.05;
+
+/** The commands whose first path is the program that runs, not its input. */
+const INTERPRETERS = new Set(["bash", "sh", "zsh", "python", "python3", "node", "bun", "bun run"]);
+
+/** The short options of an interpreter that take no value and give no program. The letters left out do one of these in some interpreter, for example `-c` and `-m`. */
+const PLAIN_OPTION = /^-[^-cemop]+$/;
 
 /**
  * The words of the command inside `env` keep `go test` apart from `go build`, and `npm run test:unit` from `npm run test:e2e`.
  * They end at a short option, `--`, or a path. A long option such as `--silent` names no other command, thus the key skips it.
+ * The name of a script stays in the key, because two scripts of one interpreter have nothing in common.
  */
 export const permitKey = (repo: string, argv: string[]): string => {
   const command = unwrap(argv);
   const words: string[] = [];
   for (const word of command) {
     if (word.startsWith("--") && word !== "--") continue;
-    if (word.includes("/") || word.includes(".") || word.startsWith("-")) break;
+    const interpreter = INTERPRETERS.has(words.join(" "));
+    if (interpreter && PLAIN_OPTION.test(word)) continue;
+    if (word.includes("/") || word.includes(".") || word.startsWith("-")) {
+      if (interpreter && !word.startsWith("-")) words.push(basename(word));
+      break;
+    }
     words.push(word);
   }
   return `${repo}:${words.join(" ") || command[0] || argv[0]}`;

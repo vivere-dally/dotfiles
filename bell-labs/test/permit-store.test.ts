@@ -228,6 +228,36 @@ describe("the RAM that the machine has", () => {
     expect(c.state(third.id)).toBe("held");
   });
 
+  test("a head that live RAM stops starts beside holders that together hold at most 5% of the budget, and not beside larger ones", () => {
+    availableRam = RAM_RESERVE_MIB + 40;
+    const a = wrapper(101);
+    const tiny = a.take("tiny", f(5));
+    const b = wrapper(102);
+    const large = b.take("large", f(90));
+    expect([tiny.state, large.state]).toEqual(["held", "held"]);
+    b.release(large.id);
+    a.release(tiny.id);
+    expect(a.take("medium", f(6)).state).toBe("held");
+    expect(b.take("large", f(90)).state).toBe("waiting");
+  });
+
+  test("the unused part of a guessed share is free after 30 s, and the unused part of a recorded share stays", () => {
+    for (const [guess, after] of [[true, "held"], [false, "waiting"]] as const) {
+      availableRam = RAM_RESERVE_MIB + 60;
+      const a = wrapper(101);
+      const first = a.take("first", f(50, 10), guess);
+      a.measure(first.id, 5);
+      const b = wrapper(102);
+      const second = b.take("second", f(60, 10));
+      expect(second.state).toBe("waiting");
+      now += 30_000;
+      a.measure(first.id, 5);
+      expect({ guess, state: b.state(second.id) }).toEqual({ guess, state: after });
+      b.release(second.id);
+      a.release(first.id);
+    }
+  });
+
   test("a load that an ended command left does not stop the run that goes alone", () => {
     const a = wrapper(101);
     const ended = a.take("ended", f(50));

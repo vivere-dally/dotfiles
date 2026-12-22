@@ -182,3 +182,7 @@ for _llvm in "$HOMEBREW_PREFIX/opt/llvm@22" "$HOMEBREW_PREFIX/opt/llvm"; do
     break
 done
 unset _llvm
+
+
+# Added by Antigravity CLI installer
+export PATH="/Users/stf/.local/bin:$PATH"

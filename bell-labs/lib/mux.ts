@@ -33,7 +33,8 @@ export const tmuxMux = (tmux: Runner): Mux => ({
     return made;
   },
   look: (target) => {
-    const r = tmux(["display-message", "-p", "-t", target, "#{pane_dead} #{pane_current_command}"]);
+    // While its server runs, tmux answers display-message with success for a window that is gone. list-panes fails.
+    const r = tmux(["list-panes", "-t", target, "-f", "#{pane_active}", "-F", "#{pane_dead} #{pane_current_command}"]);
     if (!r.ok) return { exists: false, dead: true, command: "" };
     const [dead, ...command] = r.out.split(" ");
     return { exists: true, dead: dead === "1", command: command.join(" ") };

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { diskUse, measureNext } from "../lib/clone-size.ts";
 import { ack, dijkstraWatch, keepAwake, pending, scan, watch } from "../lib/events.ts";
 import { DIFFICULTIES, recordLinus } from "../lib/rungs.ts";
-import { agyArgs, agyMainAgent, agyRuleExcludes, claudeArgs, DEFAULT_SESSION_OPTS, haltFile, harnessAncestor, isHalted, kill, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, wrap, writeLinusSettings, writeSystemPrompt, registeredSessions } from "../lib/sessions.ts";
+import { agyArgs, agyMainAgent, agyRuleExcludes, claudeArgs, DEFAULT_SESSION_OPTS, haltFile, harnessAncestor, isHalted, kill, paneState, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, wrap, writeLinusSettings, writeSystemPrompt, registeredSessions } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
 
 // Most tests here start bun, tmux, or a shell several times. While live lanes load the machine, each start can take more than a second.
@@ -773,6 +773,26 @@ describe("steer, peek, and teardown", () => {
     // While its server runs, tmux answers display-message with success for a window that is gone. list-panes fails.
     expect(tmux(["list-panes", "-t", got.target]).ok).toBe(false);
     expect(() => steer(paths, "api-264", "hello", o)).toThrow("no session named api-264");
+  });
+
+  test("a lane whose tmux window was closed starts again while another lane keeps the tmux server alive, and a lane that runs does not", () => {
+    const claude = fakeClaude("claude-ok", "exec sleep 300");
+    const o = opts(claude, (cmd) => cmd === "sleep");
+    const closed = spawn(paths, { role: "ken", id: "api-264", difficulty: "medium", cwd: bin }, o);
+    const other = spawn(paths, { role: "ken", id: "api-301", difficulty: "medium", cwd: bin }, o);
+    tmux(["kill-window", "-t", closed.target]);
+    expect(paneState(closed, o)).toEqual({ exists: false, dead: true, command: "" });
+    expect(paneState(other, o)).toEqual({ exists: true, dead: false, command: "sleep" });
+    expect(spawn(paths, { role: "ken", id: "api-264", difficulty: "medium", cwd: bin }, o)).toMatchObject({ running: true });
+    expect(() => spawn(paths, { role: "ken", id: "api-301", difficulty: "medium", cwd: bin }, o)).toThrow("api-301 already runs in window");
+  });
+
+  test("the state of a tmux window that the user split is the state of its active pane", () => {
+    const claude = fakeClaude("claude-ok", "exec sleep 300");
+    const o = opts(claude, (cmd) => cmd === "sleep");
+    const got = spawn(paths, { role: "ken", id: "api-264", difficulty: "medium", cwd: bin }, o);
+    tmux(["split-window", "-d", "-b", "-t", got.target, "--", "cat"]);
+    expect(paneState(got, o)).toEqual({ exists: true, dead: false, command: "sleep" });
   });
 });
 

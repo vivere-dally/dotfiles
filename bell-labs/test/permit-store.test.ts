@@ -526,13 +526,13 @@ describe("with the real machine", () => {
     expect(Math.abs((starts?.get(child.pid) ?? 0) - spawned)).toBeLessThanOrEqual(2);
   });
 
-  test("processStarts reads the start of this process, the same under another TZ", () => {
-    const expected = Math.round((Date.now() - process.uptime() * 1000) / 1000);
-    expect(Math.abs((processStarts()?.get(process.pid) ?? 0) - expected)).toBeLessThanOrEqual(2);
+  test("processStarts reads the same start of this process under another TZ", () => {
+    const expected = processStarts()?.get(process.pid) ?? Number.NaN;
+    expect(expected).toBeGreaterThan(0);
     const tz = process.env.TZ;
     process.env.TZ = "Pacific/Auckland";
     try {
-      expect(Math.abs((processStarts()?.get(process.pid) ?? 0) - expected)).toBeLessThanOrEqual(2);
+      expect(processStarts()?.get(process.pid)).toBe(expected);
     } finally {
       if (tz === undefined) delete process.env.TZ;
       else process.env.TZ = tz;

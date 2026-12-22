@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,6 +32,9 @@ beforeAll(() => {
 });
 
 const judge = (command: string, cwd = clone) => judgePush(command, cwd).decision;
+
+// Each hook call starts bun. While live lanes load the machine, each start can take more than a second.
+setDefaultTimeout(20_000);
 
 describe("a force-push with a lease", () => {
   test("to a lane branch is allowed, in each spelling of the target", () => {

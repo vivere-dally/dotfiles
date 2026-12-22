@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,8 +7,8 @@ import { DIFFICULTIES, recordLinus } from "../lib/rungs.ts";
 import { agyArgs, agyMainAgent, agyRuleExcludes, claudeArgs, DEFAULT_SESSION_OPTS, haltFile, harnessAncestor, isHalted, kill, peek, resume, piArgs, SESSION_SETTINGS, type SessionOpts, statusLineWarnings, sessionsMarkdown, spawn, steer, teardown, wrap, writeLinusSettings, writeSystemPrompt, registeredSessions } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, run } from "../lib/state.ts";
 
-// A test that runs the CLI several times starts bun for each run. While live lanes load the machine, each start can take more than a second.
-const CLI_TEST_MS = 20_000;
+// Most tests here start bun, tmux, or a shell several times. While live lanes load the machine, each start can take more than a second.
+setDefaultTimeout(20_000);
 
 const socket = `bell-labs-test-${process.pid}`;
 const tmux: SessionOpts["tmux"] = (args, input) => run("tmux", ["-L", socket, "-f", "/dev/null", ...args], undefined, input);
@@ -522,7 +522,7 @@ describe("spawn on a profile", () => {
     const unknown = Bun.spawnSync(["bun", script, "models", "--home", paths.home, "--profile", "kimi"], { env });
     expect(unknown.exitCode).toBe(1);
     expect(unknown.stderr.toString()).toContain("has no profile kimi. It has claude, glm");
-  }, CLI_TEST_MS);
+  });
 
   test("bell-labs spawn takes a lane role or a Dijkstra only", () => {
     const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");
@@ -548,7 +548,7 @@ describe("spawn on a profile", () => {
     const modeled = Bun.spawnSync(["bun", script, "spawn", "ken", "api-264", "--home", haltedHome, "--cwd", bin, "--difficulty", "easy", "--model", "opus"], { env });
     expect(modeled.exitCode).toBe(1);
     expect(modeled.stderr.toString()).toContain("spawn takes no --model.");
-  }, CLI_TEST_MS);
+  });
 
   test("bell-labs start of a Dijkstra on Claude Code records nothing and gives no start text", () => {
     const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");
@@ -575,7 +575,7 @@ describe("spawn on a profile", () => {
     const empty = Bun.spawnSync(["bun", script, "events", "--home", paths.home], { env });
     expect(empty.exitCode).toBe(0);
     expect(JSON.parse(empty.stdout.toString())).toEqual([]);
-  }, CLI_TEST_MS);
+  });
 
   test("bell-labs start gives the start text to a Linus whose environment names its role", () => {
     const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");
@@ -769,7 +769,8 @@ describe("steer, peek, and teardown", () => {
     const o = opts(claude, (cmd) => cmd === "sleep");
     const got = spawn(paths, { role: "ken", id: "api-264", difficulty: "medium", cwd: bin }, o);
     teardown(paths, "api-264", o);
-    expect(tmux(["display-message", "-p", "-t", got.target, "x"]).ok).toBe(false);
+    // While its server runs, tmux answers display-message with success for a window that is gone. list-panes fails.
+    expect(tmux(["list-panes", "-t", got.target]).ok).toBe(false);
     expect(() => steer(paths, "api-264", "hello", o)).toThrow("no session named api-264");
   });
 });

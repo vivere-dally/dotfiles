@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -8,6 +8,9 @@ import { AGY_HOOKS, AGY_SETTINGS, agyRuleExcludes, SESSION_SETTINGS } from "../l
 import { run } from "../lib/state.ts";
 
 const CLI = join(import.meta.dir, "..", "bin", "bell-labs.ts");
+// Some tests start bun more than one time, and a machine with live lanes passes the default limit of 5 seconds.
+setDefaultTimeout(20_000);
+
 const DENY = (JSON.parse(readFileSync(SESSION_SETTINGS, "utf8")) as { permissions: { deny: string[] } }).permissions.deny;
 
 const git = (cwd: string, ...args: string[]) => {
@@ -43,7 +46,7 @@ const pre = (command: string, cwd = clone) => ({ hookEventName: "PreToolUse", cw
 
 describe("the agy hook of a Bell Labs session", () => {
   test("denies each command that a deny rule of the session settings names, with the rule", () => {
-    for (const command of ["git push origin main", "cd api && git push origin HEAD:main", "gh pr merge 12 --rebase --admin"]) {
+    for (const command of ["git push origin main", "cd api && git push origin HEAD:main", "gh pr merge 12 --rebase --admin", "pkill -f 'sleep 300' -P 1", "killall node"]) {
       const answer = agyHookAnswer(pre(command), KEN, OPTS);
       expect({ command, decision: answer.decision }).toEqual({ command, decision: "deny" });
       expect(answer.reason).toStartWith("Bell Labs denies this command (Bash(");

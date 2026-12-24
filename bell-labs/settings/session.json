@@ -64,7 +64,9 @@
       "Bash(git push * *:main)",
       "Bash(git push * *:main *)",
       "Bash(git push * *:refs/heads/main)",
-      "Bash(gh pr merge *--admin*)"
+      "Bash(gh pr merge *--admin*)",
+      "Bash(pkill *)",
+      "Bash(killall *)"
     ]
   },
   "hooks": {

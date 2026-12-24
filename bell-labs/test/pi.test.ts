@@ -21,11 +21,13 @@ describe("deny rules in Pi", () => {
     "GIT_TRACE=1 git push origin main",
     "echo $(git push origin main)",
     "gh pr merge 12 --rebase --admin",
+    "pkill -f 'sleep 300' -P 1 2>/dev/null; true",
+    "killall node",
   ])("denies %p", (command) => {
     expect(deniedBy(command, matchers)).toBeDefined();
   });
 
-  test.each(["git push origin feat/264-api", "git push --force-with-lease origin feat/264-api", "gh pr merge 12 --rebase --match-head-commit abc"])(
+  test.each(["git push origin feat/264-api", "git push --force-with-lease origin feat/264-api", "gh pr merge 12 --rebase --match-head-commit abc", "kill 4242", "pgrep -f 'sleep 300'"])(
     "lets %p run",
     (command) => {
       expect(deniedBy(command, matchers)).toBeUndefined();

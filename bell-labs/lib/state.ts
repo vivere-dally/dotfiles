@@ -1,5 +1,6 @@
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -102,6 +103,25 @@ export const init = (paths: Paths): string[] => {
   return made;
 };
 
+const trashDir = (paths: Paths) => join(paths.state, "trash");
+
+export const moveToTrash = (paths: Paths, path: string, name: string): void => {
+  mkdirSync(trashDir(paths), { recursive: true });
+  renameSync(path, join(trashDir(paths), `${name}-${randomUUID()}`));
+};
+
+/**
+ * Deletes the trash in a process of its own: a large folder takes minutes, and a landing or the start of Linus must
+ * not wait for it. A delete that did not end leaves its folder there for the next release or weekly cleanup. Go makes
+ * the folders of its module cache read-only, and `rm` cannot delete from such a folder.
+ */
+export const emptyTrash = (paths: Paths): void => {
+  const dir = trashDir(paths);
+  const entries = existsSync(dir) ? readdirSync(dir).map((entry) => join(dir, entry)) : [];
+  if (entries.length === 0) return;
+  spawn("sh", ["-c", 'find "$@" -type d ! -perm -u+w -exec chmod u+w {} +; rm -rf "$@"', "sh", ...entries], { detached: true, stdio: "ignore" }).unref();
+};
+
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Deletes the `tmp/` folder of this Linus when the last deletion is 7 days old or more. */
@@ -109,8 +129,10 @@ export const weeklyTmpClean = (paths: Paths, now = new Date()): boolean => {
   const stamp = join(paths.state, "tmp-cleaned");
   const last = existsSync(stamp) ? Date.parse(readFileSync(stamp, "utf8").trim()) : Number.NaN;
   if (!Number.isNaN(last) && now.getTime() - last < WEEK_MS) return false;
-  rmSync(join(paths.home, "tmp"), { recursive: true, force: true });
+  const tmp = join(paths.home, "tmp");
+  if (existsSync(tmp)) moveToTrash(paths, tmp, "tmp");
   mkdirSync(paths.state, { recursive: true });
   writeFileSync(stamp, `${now.toISOString()}\n`);
+  emptyTrash(paths);
   return true;
 };

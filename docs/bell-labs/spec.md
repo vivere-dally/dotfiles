@@ -198,7 +198,7 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 
 ### The `tmp/` folder of Linus
 
-- Each week, Linus deletes its own `tmp/` folder. Linus records the date of the last deletion and does it at the first start after 7 days.
+- Each week, Linus deletes its own `tmp/` folder. Linus records the date of the last deletion and does it at the first start after 7 days. The start moves the folder into `.bell-labs/trash/`, and a different process deletes it, thus Linus does not wait.
 
 ## 9. Test permits
 

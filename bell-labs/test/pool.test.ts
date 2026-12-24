@@ -84,6 +84,16 @@ const lockSeenBy = (clone: string): string => {
   return seen;
 };
 
+const fill = (clone: string, folder: string) => {
+  mkdirSync(join(clone, folder, "deep"), { recursive: true });
+  writeFileSync(join(clone, folder, "deep", "big.bin"), "x");
+};
+const trash = () => (existsSync(join(fx.paths.state, "trash")) ? readdirSync(join(fx.paths.state, "trash")) : []);
+const trashIsEmpty = async () => {
+  for (let i = 0; i < 250 && trash().length; i++) await Bun.sleep(20);
+  expect(trash()).toEqual([]);
+};
+
 describe("clone acquire", () => {
   test("makes a new clone with its slot keys, its memory link, and a reset slot", () => {
     const got = acquire(fx.paths, "api", "api-264", fx.opts);
@@ -251,16 +261,6 @@ describe("clone release", () => {
     release(fx.paths, got.clone, "api-264", true);
     expect(list(fx.paths)[0].lease).toBeNull();
   });
-
-  const fill = (clone: string, folder: string) => {
-    mkdirSync(join(clone, folder, "deep"), { recursive: true });
-    writeFileSync(join(clone, folder, "deep", "big.bin"), "x");
-  };
-  const trash = () => (existsSync(join(fx.paths.state, "trash")) ? readdirSync(join(fx.paths.state, "trash")) : []);
-  const trashIsEmpty = async () => {
-    for (let i = 0; i < 250 && trash().length; i++) await Bun.sleep(20);
-    expect(trash()).toEqual([]);
-  };
 
   test("the release deletes tmp/ and an ignored target/, and each other file of the clone stays", async () => {
     const got = acquire(fx.paths, "api", "api-264", fx.opts);
@@ -493,6 +493,16 @@ describe("tmp weekly", () => {
     expect(existsSync(tmp)).toBe(true);
     expect(weeklyTmpClean(fx.paths, new Date("2026-12-07T09:00:00Z"))).toBe(true);
     expect(existsSync(tmp)).toBe(false);
+  });
+
+  test("moves tmp/ to the trash, and a process of its own deletes it with what an earlier delete left", async () => {
+    fill(fx.paths.home, "tmp");
+    // A delete in this process cannot enter a read-only folder, but the delete of the trash can.
+    chmodSync(join(fx.paths.home, "tmp", "deep"), 0o555);
+    fill(join(fx.paths.state, "trash"), "left");
+    expect(weeklyTmpClean(fx.paths)).toBe(true);
+    expect(existsSync(join(fx.paths.home, "tmp"))).toBe(false);
+    await trashIsEmpty();
   });
 });
 

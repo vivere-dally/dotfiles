@@ -82,7 +82,6 @@ export const update = <T>(file: string, fallback: T, change: (value: T) => void)
 
 const STATE_FILES: Record<string, string> = {
   "PIPELINE.md": "# Pipeline\n\n## Active focus\n\n(none)\n",
-  "DIRECTIVES.md": "# Directives\n",
   "DECISIONS.md": "# Decisions\n",
   "cards.md": "# Cards\n",
   "REPOS.md": "# Repos\n",
@@ -93,7 +92,9 @@ const STATE_FILES: Record<string, string> = {
 
 export const init = (paths: Paths): string[] => {
   const made: string[] = [];
-  for (const dir of ["lanes", "dijkstra", "events", "memory", "digest"]) mkdirSync(join(paths.state, dir), { recursive: true });
+  for (const dir of ["lanes", "dijkstra", "events", "memory", join("memory", "_linus"), "goals", "archive"]) {
+    mkdirSync(join(paths.state, dir), { recursive: true });
+  }
   mkdirSync(paths.machine, { recursive: true });
   for (const [name, body] of Object.entries(STATE_FILES)) {
     const file = join(paths.state, name);

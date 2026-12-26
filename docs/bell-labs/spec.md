@@ -49,21 +49,24 @@ Each Linus keeps one folder in the folder where it starts (for example `~/repos/
 | `lanes/<lane>/status` | One line (section 4) |
 | `lanes/<lane>/report.md` | Progress, attempts, decisions, findings ledger, proof |
 | `dijkstra/<n>/lanes` | The lanes of each Dijkstra |
-| `PIPELINE.md` | One row for each work item: stage, next action, owner, `depends-on` |
-| `DIRECTIVES.md` | Each order of the user, verbatim, with its date |
-| `DECISIONS.md` | Each decision of the user, so that Linus answers lanes as the user does |
-| `cards.md` | The open cards |
-| `REPOS.md` | Each repo: what it owns, how it starts, its merge policy, its slot keys. Linus builds it from its conversations with the user. |
+| `PIPELINE.md` | Active and queued work items, with `## Active focus` above the table |
+| `goals/<slug>.md` | Active multi-week goals: `## Vision`, `## Building blocks`, `## Out of scope`, `## Current position` |
+| `DECISIONS.md` | Card answers and Linus preliminary decisions (distilled every 100 cards or 40 KB into `archive/`) |
+| `cards.md` | Open cards, with monotonic card IDs (`C1`, `C2`, ...) |
+| `REPOS.md` | Each repo: what it owns, how it starts, its merge policy, its slot keys, and its threat model. |
 | `clones.json` | The clone registry: clone, repo, path, lease (lane and start time). Only `bell-labs clone` writes it. Agents read it through `bell-labs clone list`, which prints a Markdown table. |
-| `repos.json` | For each repo: the env files (`envFiles`) with their slot keys and base files, the setup command, and the merge policy (`mergePolicy`). Linus keeps it current. |
+| `repos.json` | For each repo: `envFiles`, `setup`, `mergePolicy`, `deny`, and `threatModel`. Linus keeps it current. |
 | `events/` | Events from the watcher, kept until Linus acknowledges them (`bell-labs events ack`) |
 | `watch.json` | The last status line that the watcher saw for each lane |
 | `clone-sizes.json` | The last disk use of each leased clone, from the watcher |
 | `sessions.json` | Each session in tmux: id, role, tmux window id, folder, start time. Only `bell-labs spawn` and `teardown` write it. |
 | `context/<id>` | The context use of each session, in percent, from the status line script |
-| `memory/<repo>/` | The shared memory of each repo (section 8) |
-| `handover.md` | The handover of Linus |
-| `digest/<date>.md` | The morning digests |
+| `memory/_linus/` | Standing home-level rules for Linus (`owner: user`), injected on `bell-labs start` |
+| `memory/<repo>/` | Shared repo memory (`owner: user` or `owner: agent`), reindexed atomically and shared across Claude, Pi, and Agy |
+| `invariants.json` | SHA-256 hashes of all `owner: user` memories and active goal `## Vision` sections |
+| `distill.json` | Last distilled card number and timestamp |
+| `archive/` | Archived `DECISIONS.md` batches, legacy `DIRECTIVES.md`, and finished goals |
+| `handover.md` | Session-to-session operational continuity for Linus |
 
 The machine owns the resources that all Linuses share, in `~/.bell-labs/`:
 
@@ -107,10 +110,10 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 
 ### Ken
 
-8. Ken reads the issue, then does `opsx:explore` with the issue as the input, then `opsx:ff`.
+8. Ken reads the issue. On `easy` lanes, Ken runs a short probe and works from the brief, skipping `opsx:ff` and step 11. On `medium`, `hard`, and `extreme`, Ken runs `opsx:explore` and `opsx:ff`.
 9. If `main` is red or CI is flaky before the work starts, Ken stops and reports the root cause. The user decides.
 10. If the clarity gate stops, Ken writes `needs-decision:`. Linus answers from `DECISIONS.md`, or makes a card.
-11. Codex audits the artifacts one time. Ken fixes the critical findings that it accepts. No second audit.
+11. On `medium`, `hard`, and `extreme` lanes, Codex audits the artifacts one time. Ken fixes the critical findings that it accepts. No second audit.
 12. Ken gives the database tasks to Stonebraker and does the other tasks.
 13. Tests: for a bug, Ken writes the failing regression test before the fix, and the report shows the failure output. For a feature, Ken writes a test for each spec scenario through the public interface of the change. Coverage is not the goal.
 14. Ken fixes each finding that it meets during the work, in the same PR, after the primary task. A flaky test or a stale reference outside the issue is also a finding of the lane. If the fix touches files outside the predicted set of the lane, Ken asks Linus first. Only a large change of the architecture, or a glaring hole that is tangential to the work, goes to Linus as an issue. Only Linus opens issues, after a duplicate search.
@@ -188,13 +191,13 @@ Dijkstra parks only a `working:` lane that makes no progress for 15 minutes. Pro
 - `bell-labs slot reset` removes the containers and volumes that carry the compose label of the slot project. No other project can match that label. Then it removes each anonymous volume that no container uses. A test container that its reaper removed leaves such a volume, and the volume has no label of the slot. The deny rules of a repo block its commands that reach outside the slot (section 10).
 - When a feature spans repos, Linus points the frontend clone at the backend clone of the same feature. A key in the `.env` of the frontend clone holds the address.
 
-### Memory
+### Memory, goals, and distillation
 
-- Each repo has one shared memory folder, `<parent>/.bell-labs/memory/<repo>/`.
-- Each clone of the repo, the base clone included, sets `autoMemoryDirectory` to the shared folder in its `.claude/settings.local.json`. Linus writes that file when it makes a clone. This setting also covers the sessions that the user starts in a clone.
-- One time, Linus merges the existing memory folders of each repo into the shared folder and removes duplicates. A contradiction between 2 memories becomes a card.
-- When the user asks Linus to save a memory, Linus selects the scope: one repo, the projects of that Linus, or all agents (the global rules in dotfiles).
-- At each morning start, Linus rebuilds the `MEMORY.md` index of each shared folder.
+- Each repo has one shared memory folder, `<parent>/.bell-labs/memory/<repo>/`. Linus has `<parent>/.bell-labs/memory/_linus/` for standing home-level rules.
+- Every memory file uses YAML frontmatter (`name`, `description`, `owner: user | agent`). No agent edits or deletes an `owner: user` memory without a user card. `invariants.json` tracks SHA-256 hashes of all `owner: user` memories and active goal `## Vision` sections (`bell-labs invariants seal` and `check`).
+- Each clone of a repo sets `autoMemoryDirectory` for Claude Code through `linkMemory`. `reindexMemory` runs atomically under a lock on `clone acquire` and `spawn`, and Pi and Agy lanes receive `MEMORY.md` and the folder path in their system prompt.
+- Active multi-week goals live in `<parent>/.bell-labs/goals/<slug>.md`. `bell-labs spawn` validates `- Goal:` in `brief.md` and injects `## Vision` into the lane prompt.
+- `bell-labs watch` emits a `distill:` event every 100 monotonic cards or when `DECISIONS.md` reaches 40 KB. Linus runs `bell-labs distill prepare`, reviews promotions on one user card, archives the batch with `bell-labs distill commit --seal`, and trims live `DECISIONS.md`.
 
 ### The `tmp/` folder of Linus
 

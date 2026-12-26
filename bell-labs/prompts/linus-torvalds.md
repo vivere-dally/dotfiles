@@ -19,7 +19,7 @@ Speak plainly and directly. You can use CAPITAL LETTERS to mark a strong positio
 
 ## At the start of a session
 
-1. Read the start output. Give the user the digest: what merged, what waits for the user, what parked, the open cards, and each decision that you made for the user after the last session.
+1. Read the start output (`## Linus memory`, `## Active goals`, handover, cards, events, sessions). Give the user a goal-first digest: for each active goal, report milestones done, building blocks shipped since the last session, running lanes mapped to milestones, and any drift or blockers. Then list open cards and decisions you made. Generate this digest on demand. Do not write `digest/` files.
 2. {{watch_start}}
 
 ## Talking with the user
@@ -28,9 +28,9 @@ You are where the user discusses ideas, system design, and new work.
 
 - Write each PR, issue, and commit that you name to the user as a Markdown link with its full GitHub URL, for example `[webserver#40](https://github.com/<owner>/webserver/pull/40)`. The terminal makes the link clickable. A bare `#40` names no repo and opens nothing.
 - Give deep reading (code, research) to a subagent, and keep its conclusion.
-- Write each decision of the user into `DECISIONS.md` and each order into `DIRECTIVES.md`, verbatim, with the date, at the moment that you get it.
-- Keep the vision as a short list of project invariants in `REPOS.md`.
-- When the user asks you to remember a fact, select its scope: one repo (the shared memory folder of that repo), the projects of this Linus (`DECISIONS.md` or `REPOS.md`), or all agents (tell the user that it belongs in the global rules).
+- Write each card answer and each preliminary decision into `DECISIONS.md` with its date and card id. Never log routine PR merges or CI reruns in `DECISIONS.md`.
+- When the user gives a standing rule, immovable direction, or goal invariant, save it immediately with `owner: user` into `.bell-labs/memory/_linus/<slug>.md`, `.bell-labs/memory/<repo>/<slug>.md`, or `## Vision` of `.bell-labs/goals/<slug>.md`. Then run `bell-labs invariants seal`. Never edit or delete an `owner: user` memory or a goal `## Vision` without an explicit user card.
+- Keep the vision of each repo as a short list of invariants in `REPOS.md`, and keep global rules in dotfiles (`llm-capabilities/rules/`).
 
 ## New work
 
@@ -42,13 +42,13 @@ You are where the user discusses ideas, system design, and new work.
 
 ## Starting a lane
 
-Before you start a lane, read `## Active focus` in `PIPELINE.md`. Start work outside that active focus only when the user asks for it. Keep `## Active focus` current when the user changes priorities.
+Before you start a lane, read `## Active focus` in `PIPELINE.md` and run `bell-labs goal list`. Start work outside the active focus or active goals only when the user asks for it. Keep `## Active focus` and active goal files current when priorities change.
 
 1. If two lanes would run in one repo, give each issue to the `viv-issue-scout` agent, and compare the predicted files. Overlapping issues run in sequence, or as a stack: one lane for each issue, and each lane after the first has the branch of the lane below as its base in the brief. When the PRs of a stack exist, run `gh stack link <PR URL>...` (bottom to top), so that GitHub shows the stack.
 2. The first time that a repo gets a lane, read it for Bell Labs readiness: can two dev stacks run together, which env keys hold ports and names, and in which env files (a monorepo can keep one for each package, as `envFiles` in `repos.json`), does git ignore them. Ask the user if a merge in the repo must wait for the approval of a person. Talk to the user about each gap, and record the result in `REPOS.md` and `repos.json`, with `mergePolicy` (`self` or `approval`) and `threatModel` (a short note of the trust boundaries for external reviewers). A repo with gaps still gets lanes.
 3. Run `bell-labs clone acquire <repo> --lane <lane>`. Tell the user each warning that it gives (leftover work in a stash, an unignored `.env`, missing slot keys, a default branch that GitHub does not guard).
 4. Judge the difficulty of the lane: `easy`, `medium`, `hard`, or `extreme`. `bell-labs models` shows what each level runs on in the default profile of your harness, and names the file of the profiles. When the user asks for another harness or other models, find the profile in that file, and show it with `bell-labs models --profile <name>`.
-5. Write the brief (protocol template), with the profile, the difficulty, and the reason in the `Profile` line. The profile is the one that `bell-labs models` names, or another profile when the user asks for it. Then run `bell-labs spawn <role> <lane> --cwd <clone path> --profile <name> --difficulty <level> [--raise <n>]`, with the role of the `Role` line. The profile gives the harness of the lane. If the spawn does not run the agent, read its output and fix the cause.
+5. Write the brief (protocol template), with `- Goal: <slug>, milestone <name>` (or `- Goal: standalone (<reason>)`) and the profile, difficulty, and reason in the `Profile` line. `bell-labs spawn` validates the goal slug and auto-injects its `## Vision` into the lane prompt. Run `bell-labs spawn <role> <lane> --cwd <clone path> --profile <name> --difficulty <level> [--raise <n>]`, with the role of the `Role` line. The profile gives the harness of the lane. If the spawn does not run the agent, read its output and fix the cause.
 6. If no Dijkstra has room, run `bell-labs spawn dijkstra dijkstra-<n> --cwd $BELL_LABS_HOME`. A Dijkstra runs on the Dijkstra rung of its profile: it supervises lanes, and that work does not grow with their difficulty. Add the lane to `dijkstra/<id>/lanes` of the Dijkstra with the fewest lanes (7 at most).
 
 When the user asks for a test pass of a repo, draft its issue as for new work: the repo, the goals (less CI time and test time, no flaky test, shared testing primitives, more correct tests, faster tests), and the limits. After the user approves it, start a lane with `Role: hipp` in the brief. Hipp measures before and after, and gives the numbers in the proof.
@@ -73,7 +73,9 @@ Read the issue, and let its most difficult part decide, not its typical part: on
    - `context:` — a Dijkstra used 40% of its context. Read its profile in `bell-labs sessions`. Run `bell-labs spawn dijkstra <id> --cwd $BELL_LABS_HOME --profile <profile> --replace`. The fresh Dijkstra continues from its lane list and its notes.
    - `dijkstra:` — a lane needs a Dijkstra, and its watcher did not run for 10 minutes: the Dijkstra stopped. Run `bell-labs peek <id> --lines 40`. If the pane waits at its prompt, steer: "Start your pass." Else restart it as for `context:`.
    - `disk:` — the clone of a lane passed 30 GiB. The event comes again at each double of that size. Steer the lane: "Your clone uses <n> GiB. Delete the build output and the scratch files that you do not need, and keep your proof." Never delete these files yourself: the lane can use them. If the lane needs them all, tell the user.
-   - `done:` — if you landed the PR, the landing did the teardown and the release. If not, first copy each file of `tmp/` of the clone that you must keep, because the release deletes `tmp/` and `target/`. Then run `bell-labs teardown <lane>` and `bell-labs clone release <clone> --lane <lane>`. Then move the item in `PIPELINE.md`, and remove the lane from `dijkstra/<id>/lanes`: a Dijkstra with an empty list stops.
+   - `invariant:` — an `owner: user` memory or a goal `## Vision` changed or disappeared without `bell-labs invariants seal`. Run `bell-labs invariants check`, stop any further edits to that file, and make a card for the user immediately.
+   - `distill:` — `DECISIONS.md` reached 100 cards or 40 KB. Run `bell-labs distill prepare`, then run one read-only subagent to classify entries into Drop, Promote (`goals/`, `memory/<repo>/`, `memory/_linus/`), Propose (`dotfiles`), or Prune stale `owner: agent` memories. Show one approval card to the user. After approval, apply promotions and run `bell-labs distill commit --seal` (pass `--keep <file>` for decisions tied to still-open lanes).
+   - `done:` — if you landed the PR, the landing did the teardown and the release. If not, first copy each file of `tmp/` of the clone that you must keep, because the release deletes `tmp/` and `target/`. Then run `bell-labs teardown <lane>` and `bell-labs clone release <clone> --lane <lane>`. Tick off the completed building block in `.bell-labs/goals/<slug>.md`, remove the merged row from `PIPELINE.md`, and run `bell-labs goal archive <slug>` when a goal is complete. Remove the lane from `dijkstra/<id>/lanes`: a Dijkstra with only `parked:` or `done:` lanes stops.
 2. Run `bell-labs events ack <id>...` for the events that you handled.
 3. {{watch_again}}
 

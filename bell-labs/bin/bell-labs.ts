@@ -2,17 +2,21 @@
 import { basename, join } from "node:path";
 import { unwrap } from "../../llm-capabilities/ste/shell.ts";
 import { acquire, listMarkdown, release, resetSlot } from "../lib/clones.ts";
+import { commitDistill, distillStatus, prepareDistill } from "../lib/distill.ts";
 import { ack, dijkstraWatch, pending, scan, watch } from "../lib/events.ts";
+import { archiveGoal, goalsMarkdown, readGoal } from "../lib/goals.ts";
+import { checkInvariants, sealInvariants } from "../lib/invariants.ts";
 import { panel } from "../lib/panel.ts";
 import { gatherMemory, linkMemory, reindexMemory, sharedMemoryDir } from "../lib/memory.ts";
-import { AGY_SANDBOX, agyWarnings, DEFAULT_WRAP_OPTS, halt, harnessAncestor, isLaneRole, kill, peek, PROTOCOL, psRow, registeredSessions, renderRole, resume, type Role, SESSION_SETTINGS, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, wrap, writeAgyRules, writeLinusSettings } from "../lib/sessions.ts";
+import { agyWarnings, DEFAULT_WRAP_OPTS, halt, harnessAncestor, isLaneRole, kill, peek, psRow, registeredSessions, resume, type Role, SESSION_SETTINGS, sessionsMarkdown, spawn, statusLineWarnings, steer, teardown, wrap, writeAgyRules, writeLinusSettings } from "../lib/sessions.ts";
+import { buildStartText } from "../lib/start.ts";
 import { type Harness, HARNESSES, isDifficulty, isHarness, loadModels, modelsMarkdown, profileFor, recordLinus } from "../lib/rungs.ts";
 import { writeAgyAgents, writePiAgents } from "../lib/pi-agents.ts";
 import { judgePush } from "../lib/push-guard.ts";
 import { type AgyHookAnswer, agyHookAnswer, type AgyHookInput } from "../lib/agy-hook.ts";
 import { checkFindings, DEFAULT_REVIEW_OPTS, reviewAgent, reviewCodex, reviewTheo, threatModelFor } from "../lib/review.ts";
 import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { budgetFor, defaultFootprint, permitKey, repoFor, statusMarkdown } from "../lib/permits.ts";
 import { DEFAULT_PERMIT_RUN_OPTS, grantRun, OUTER_PERMIT, PERMIT_TIMEOUT_S, runInOuterPermit, runWithPermit, spendGrant } from "../lib/permit-run.ts";
@@ -36,7 +40,16 @@ const USAGE = `Usage: bell-labs <command>
   slot reset <clone>                     Remove the containers and volumes of the slot stack, and each unused anonymous volume
   memory link <path> <repo>              Point the auto memory of <path> at the shared folder of <repo>
   memory gather <repo>                   Copy the memory of each existing clone of <repo> into its shared folder
-  memory reindex <repo>                  Make MEMORY.md of <repo> again from its files
+  memory reindex <repo>                  Make MEMORY.md of <repo> again from its files (use _linus for Linus memory)
+  goal list                              Show each active goal, its current position, and its next milestone
+  goal show <slug>                       Print the full file of an active goal
+  goal archive <slug>                    Move a finished goal to .bell-labs/archive/goals/
+  invariants check                       Verify SHA-256 hashes of all owner: user memories and active goal Vision sections
+  invariants seal                        Update .bell-labs/invariants.json after explicit user approval of invariant edits
+  distill status                         Show cards and DECISIONS.md size since the last distillation
+  distill prepare                        Print the bounded inputs for a read-only distillation subagent pass
+  distill commit [--keep <file>] [--seal]
+                                         Archive DECISIONS.md (and legacy DIRECTIVES.md), reset live DECISIONS.md, and update distill.json
   tmp weekly                             Delete tmp/ of this Linus when the last deletion is 7 days old
   spawn <ken|hipp|dijkstra> <id> --cwd <path> [--profile <name>] --difficulty <easy|medium|hard|extreme> [--raise <n>] [--replace]
                                          Start a session in Rex (from a Rex terminal) or tmux, and count it only when it runs the agent.
@@ -101,7 +114,7 @@ const main = async (all: string[]): Promise<unknown> => {
   // `--` ends the words of bell-labs: `permit` runs each word after it as the command, with the flags of that command.
   const argv = all.includes("--") ? all.slice(0, all.indexOf("--")) : all;
   const home = flag(argv, "--home") ?? process.env.BELL_LABS_HOME ?? process.cwd();
-  const valued = new Set(["--home", "--lane", "--cwd", "--profile", "--prompt", "--lines", "--timeout", "--harness", "--issue", "--base", "--head", "--pr", "--difficulty", "--raise", "--repo", "--key", "--machine"]);
+  const valued = new Set(["--home", "--lane", "--cwd", "--profile", "--prompt", "--lines", "--timeout", "--harness", "--issue", "--base", "--head", "--pr", "--difficulty", "--raise", "--repo", "--key", "--machine", "--keep"]);
   const args = argv.filter((a, i) => !a.startsWith("--") && !valued.has(argv[i - 1] ?? ""));
   const paths = pathsFor(home, flag(argv, "--machine") ?? join(homedir(), ".bell-labs"));
   const [group, action, target, extra] = args;
@@ -202,6 +215,25 @@ const main = async (all: string[]): Promise<unknown> => {
       return gatherMemory(paths, need(target, "<repo>"));
     case "memory reindex":
       return { indexed: reindexMemory(sharedMemoryDir(paths, need(target, "<repo>"))) };
+    case "goal list":
+      return goalsMarkdown(paths);
+    case "goal show":
+      return readGoal(paths, need(target, "<slug>")).text;
+    case "goal archive":
+      return archiveGoal(paths, need(target, "<slug>"));
+    case "invariants check": {
+      const r = checkInvariants(paths);
+      if (!r.ok) process.exitCode = 1;
+      return r;
+    }
+    case "invariants seal":
+      return sealInvariants(paths);
+    case "distill status":
+      return distillStatus(paths);
+    case "distill prepare":
+      return prepareDistill(paths);
+    case "distill commit":
+      return commitDistill(paths, { keepFile: flag(argv, "--keep"), seal: argv.includes("--seal") });
     case "tmp weekly":
       return { cleaned: weeklyTmpClean(paths) };
     case "spawn": {
@@ -278,17 +310,6 @@ const main = async (all: string[]): Promise<unknown> => {
   }
 };
 
-const section = (title: string, file: string): string =>
-  `## ${title}\n\n${existsSync(file) ? readFileSync(file, "utf8").trim() || "(empty)" : "(missing)"}`;
-
-/** agy keeps about 49 KB of a SessionStart systemMessage; trim large state files before that cap so events stay intact. */
-const AGY_START_MAX_BYTES = 46_000;
-
-/**
- * The output of the SessionStart hook of Linus in Claude Code and in agy, and of the `bell-labs`
- * extension in Pi. Each harness adds it to the context of the session. The harness of Linus
- * goes into the state folder, and a spawn without `--profile` takes the default profile of that harness.
- */
 const startText = (paths: Paths, harness: Harness): string => {
   init(paths);
   // The SessionStart hook of the home folder also fires for a Dijkstra that starts in that folder on Claude Code.
@@ -300,29 +321,7 @@ const startText = (paths: Paths, harness: Harness): string => {
   if (harness === "claude") writeLinusSettings(paths);
   const warnings = harness === "claude" ? statusLineWarnings() : harness === "agy" ? [...writeAgyRules(paths.home, "linus"), ...agyWarnings()] : [];
   const cleaned = weeklyTmpClean(paths);
-  const events = pending(paths);
-  const linusPrompt = harness === "agy" ? renderRole("linus", harness).replaceAll("$BELL_LABS_HOME", paths.home) : renderRole("linus", harness);
-  const handoverFile = join(paths.state, "handover.md");
-  const cardsFile = join(paths.state, "cards.md");
-  const assemble = (handover: string, cards: string) =>
-    [
-      "# Bell Labs start",
-      `Home: ${paths.home}. ${cleaned ? "The weekly cleanup deleted tmp/." : "The weekly cleanup of tmp/ is not due."}`,
-      ...(warnings.length ? [`## Warnings for the user\n\n${warnings.map((w) => `- ${w}`).join("\n")}`] : []),
-      linusPrompt,
-      readFileSync(PROTOCOL, "utf8").trim(),
-      ...(harness === "agy" ? [AGY_SANDBOX] : []),
-      handover,
-      cards,
-      `## Pending events\n\n${events.length ? events.map((e) => `- ${e.id}: ${e.lane} ${e.status}`).join("\n") : "(none)"}`,
-      `## Sessions\n\n${sessionsMarkdown(paths)}`,
-    ].join("\n\n");
-  const full = assemble(section("Handover", handoverFile), section("Open cards", cardsFile));
-  if (harness !== "agy" || Buffer.byteLength(full, "utf8") <= AGY_START_MAX_BYTES) return full;
-  return assemble(
-    `## Handover\n\n(Omitted to stay under the agy 49 KB SessionStart limit. Read ${handoverFile}.)`,
-    `## Open cards\n\n(Omitted to stay under the agy 49 KB SessionStart limit. Read ${cardsFile}.)`,
-  );
+  return buildStartText(paths, harness, { cleaned, warnings });
 };
 
 const defaultPrompt = (paths: Paths, role: Role, id: string): string =>

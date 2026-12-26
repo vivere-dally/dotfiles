@@ -25,14 +25,16 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | `lanes/<lane>/findings.md` | Ken | The findings ledger: a verdict for each reviewer, and a disposition for each finding (template below) |
 | `dijkstra/<id>/lanes` | Linus | The lanes of one Dijkstra, one per line |
 | `dijkstra/<id>/notes.md` | Dijkstra | The progress quantity of each lane, with the time |
-| `PIPELINE.md` | Linus | `## Active focus` for current priorities, then one row for each work item: stage, next action, owner, `depends-on` |
-| `DIRECTIVES.md` | Linus | Each order of the user, verbatim, with its date |
-| `DECISIONS.md` | Linus | Each decision of the user, with its date |
-| `cards.md` | Linus | The open cards |
+| `PIPELINE.md` | Linus | `## Active focus` for current priorities, then active and queued items only (remove merged rows after ticking off the goal) |
+| `goals/<slug>.md` | Linus | Active multi-week goals: `## Vision` (immutable user non-negotiables), `## Building blocks`, `## Out of scope`, `## Current position`. Run `bell-labs goal archive <slug>` when shipped. |
+| `memory/_linus/` | Linus | Standing home-level rules and immovable directions (`owner: user`). Injected by `bell-labs start` (inline up to 4 KB, else `MEMORY.md`). |
+| `memory/<repo>/` | All lanes | Shared repo gotchas (`owner: agent`) and repo invariants (`owner: user`). Reindexed atomically on `clone acquire` and `spawn`, and shared across Claude, Pi, and Agy. |
+| `DECISIONS.md` | Linus | Card answers and Linus preliminary decisions only (bounded by 100 cards or 40 KB, then distilled and archived to `archive/`) |
+| `cards.md` | Linus | Open cards, with strictly monotonic card IDs (`C1`, `C2`, ...) |
 | `REPOS.md`, `repos.json` | Linus | The facts of each repo, and its slot keys, deny rules, merge policy, and threat model |
-| `handover.md` | Linus | What the next Linus must know |
+| `handover.md` | Linus | Session-to-session operational continuity only (running lanes, queue, open discussion) |
 | `models.json` | The user | The profiles of this instance (section "The rung"). When it exists, it replaces the shipped profiles whole. |
-| `clones.json`, `sessions.json`, `events/`, `halt`, `harness`, `outcomes.md` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. `start` writes the harness of Linus, and the teardown of a Ken adds a row to `outcomes.md`. |
+| `clones.json`, `sessions.json`, `events/`, `halt`, `harness`, `outcomes.md`, `invariants.json`, `distill.json`, `archive/` | `bell-labs` | Read and update through the `bell-labs` commands (`invariants`, `distill`, `goal`, `events`, `sessions`, `clone`). |
 | `context/<id>` | The status line on Claude Code and on agy, the `bell-labs` extension on Pi | The context use of each session, in percent. No command shows it, thus read the file. |
 
 `bell-labs help` lists the commands.
@@ -62,6 +64,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 ```markdown
 # <lane>
 - Issue: <URL>
+- Goal: <slug>, milestone <name> (or standalone (<reason>))
 - Repo: <repo>, clone <clone> (slot <n>), default branch <branch>
 - Branch: <type>/<issue>-<slug>, base <origin/default branch, or the branch of the lane below in a stack>
 - Role: <ken|hipp>
@@ -76,7 +79,7 @@ Linus writes `lanes/<lane>/brief.md` before the spawn:
 <the properties that the proof must show>
 ```
 
-The `Role` line names the agent of the lane: `ken` builds a change, and `hipp` improves the tests of a repo. A brief with no `Role` line is a Ken lane. The `Profile` line keeps a lane on the profile that it started on. A respawn passes what the two lines hold: `bell-labs spawn <role> <lane> --profile <name> --difficulty <level> [--raise <n>]`.
+`bell-labs spawn` validates `- Goal:` against `.bell-labs/goals/` and auto-injects that goal's `## Vision` into the lane prompt. The `Role` line names the agent of the lane: `ken` builds a change, and `hipp` improves the tests of a repo. A brief with no `Role` line is a Ken lane. The `Profile` line keeps a lane on the profile that it started on. A respawn passes what the two lines hold: `bell-labs spawn <role> <lane> --profile <name> --difficulty <level> [--raise <n>]`.
 
 ## The report
 

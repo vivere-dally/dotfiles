@@ -10,7 +10,7 @@ import { type Harness, HARNESSES, isDifficulty, isHarness, loadModels, modelsMar
 import { writeAgyAgents, writePiAgents } from "../lib/pi-agents.ts";
 import { judgePush } from "../lib/push-guard.ts";
 import { type AgyHookAnswer, agyHookAnswer, type AgyHookInput } from "../lib/agy-hook.ts";
-import { checkFindings, reviewAgent, reviewCodex, reviewTheo } from "../lib/review.ts";
+import { checkFindings, DEFAULT_REVIEW_OPTS, reviewAgent, reviewCodex, reviewTheo, threatModelFor } from "../lib/review.ts";
 import { DEFAULT_LAND_OPTS, land, landPr, revert, verify } from "../lib/landing.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -134,9 +134,15 @@ const main = async (all: string[]): Promise<unknown> => {
     case "review codex":
     case "review agent": {
       const id = process.env.BELL_LABS_ID;
-      const lane = id ? { id, ledger: join(paths.state, "lanes", id, "findings.md") } : undefined;
+      const threatModel = threatModelFor(paths, process.cwd());
+      const lane = id || threatModel ? { ...(id ? { id, ledger: join(paths.state, "lanes", id, "findings.md") } : {}), ...(threatModel ? { threatModel } : {}) } : undefined;
       const issue = need(flag(argv, "--issue"), "--issue <issue>");
-      const r = command === "review agent" ? reviewAgent(process.cwd(), need(target, "<agent>"), issue, flag(argv, "--base"), lane, reviewerRung(paths, id)) : (command === "review theo" ? reviewTheo : reviewCodex)(process.cwd(), issue, flag(argv, "--base"), lane);
+      if (command === "review theo") {
+        const r = reviewTheo(process.cwd(), issue, flag(argv, "--base"), lane, { ...DEFAULT_REVIEW_OPTS, theoFallback: theoFallbackFor(paths, id) });
+        const via = r.fallback ? `, via fallback ${r.fallback}` : "";
+        return `${r.report}\n\n(Head ${r.head}, base ${r.base}${via}. Saved in ${r.file}.)`;
+      }
+      const r = command === "review agent" ? reviewAgent(process.cwd(), need(target, "<agent>"), issue, flag(argv, "--base"), lane, reviewerRung(paths, id)) : reviewCodex(process.cwd(), issue, flag(argv, "--base"), lane);
       return `${r.report}\n\n(Head ${r.head}, base ${r.base}. Saved in ${r.file}.)`;
     }
     case "findings check": {
@@ -330,6 +336,18 @@ const reviewerRung = (paths: Paths, id: string | undefined): { model: string; ef
   if (!record || record.harness !== "agy" || !record.reviewer) throw new Error(`review agent runs in an agy lane, and ${id ?? "this session"} is not one: run the agent as a subagent`);
   const at = record.reviewer.lastIndexOf(":");
   return { model: record.reviewer.slice(0, at), effort: record.reviewer.slice(at + 1) };
+};
+
+/** The configured Theo fallback of the lane's profile (or of the default profile when run outside a registered lane). */
+const theoFallbackFor = (paths: Paths, id: string | undefined) => {
+  try {
+    const models = loadModels(paths);
+    const record = id ? registeredSessions(paths).find((s) => s.id === id) : undefined;
+    return profileFor(models, paths, record?.profile).theoFallback;
+  } catch {
+    // A manual `review theo` outside a configured home runs without a profile fallback and reports the primary error directly.
+    return undefined;
+  }
 };
 
 /** A session of a lane role. Linus, and a person at a terminal, have no role or the role `linus`. */

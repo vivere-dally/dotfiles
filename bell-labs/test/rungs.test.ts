@@ -25,6 +25,7 @@ describe("the shipped profiles", () => {
     expect(DIFFICULTIES.map((d) => rungOf(claude, d))).toEqual(["sonnet:high", "opus:medium", "opus:high", "opus:xhigh"]);
     expect(DIFFICULTIES.map((d) => reviewerOf(claude, d))).toEqual(["opus:medium", "opus:xhigh", "opus:xhigh", "opus:xhigh"]);
     expect(rungName(claude.dijkstra)).toBe("sonnet:medium");
+    expect(claude.theoFallback).toEqual({ harness: "agy", rung: { model: "gemini-4-neon", effort: "high" } });
   });
 
   test("glm: flash:high for easy, then glm-5.4 from high to max on Pi, and a Pi model keeps its provider", () => {
@@ -34,6 +35,7 @@ describe("the shipped profiles", () => {
     expect(DIFFICULTIES.map((d) => rungOf(glm, d))).toEqual(["zai/glm-5.3-flash:high", "zai/glm-5.4:high", "zai/glm-5.4:max", "zai/glm-5.4:max"]);
     expect(DIFFICULTIES.map((d) => reviewerOf(glm, d))).toEqual(["zai/glm-5.4:high", "zai/glm-5.4:max", "zai/glm-5.4:max", "zai/glm-5.4:max"]);
     expect(glm.dijkstra).toEqual({ model: "zai/glm-5.3-flash", effort: "high" });
+    expect(glm.theoFallback).toEqual({ harness: "agy", rung: { model: "gemini-4-neon", effort: "high" } });
   });
 
   test("gemini: hydrogen at high and xhigh, then neon from medium to xhigh on agy, with no carbon and a family id apart from effort", () => {
@@ -43,6 +45,7 @@ describe("the shipped profiles", () => {
     expect(gemini.rungs.map((r) => rungName(r.review))).toEqual(["gemini-4-neon:medium", "gemini-4-neon:high", "gemini-4-neon:xhigh", "gemini-4-neon:xhigh", "gemini-4-neon:xhigh"]);
     expect(DIFFICULTIES.map((d) => rungOf(gemini, d))).toEqual(["gemini-4-hydrogen:high", "gemini-4-neon:medium", "gemini-4-neon:high", "gemini-4-neon:xhigh"]);
     expect(gemini.dijkstra).toEqual({ model: "gemini-4-hydrogen", effort: "medium" });
+    expect(gemini.theoFallback).toEqual({ harness: "claude", rung: { model: "opus", effort: "high" } });
   });
 
   test("each harness has a default profile", () => {
@@ -84,6 +87,9 @@ describe("the validation of a profile file", () => {
     ["a default of an unknown harness", JSON.stringify({ ...JSON.parse(withProfile({})), default: { codex: "p" } }), "m.json: default names the harness codex, not claude or pi"],
     ["a default that names no profile", JSON.stringify({ ...JSON.parse(withProfile({})), default: { claude: "q" } }), 'm.json: default.claude names the profile "q", and no profile has that name'],
     ["a default on another harness", JSON.stringify({ ...JSON.parse(withProfile({})), default: { pi: "p" } }), "m.json: default.pi names the profile p, whose harness is claude"],
+    ["a theoFallback that is not an object", withProfile({ theoFallback: "agy" }), "m.json: theoFallback of profile p is not an object"],
+    ["a theoFallback with an unknown harness", withProfile({ theoFallback: { harness: "codex", rung: "m:high" } }), 'm.json: theoFallback of profile p has the harness "codex", not claude or pi'],
+    ["a theoFallback with a bad rung", withProfile({ theoFallback: { harness: "agy", rung: "neon" } }), 'm.json: the rung of theoFallback of profile p is "neon", not <model>:<effort>'],
   ])("%s is an error that names the file and the fault", (_name, text, message) => {
     expect(() => parseModels("m.json", text)).toThrow(message);
   });

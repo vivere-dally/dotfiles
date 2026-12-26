@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { list } from "../lib/clones.ts";
 import { land, landPr, type LandOpts, revert, verify } from "../lib/landing.ts";
 import { DEFAULT_PANEL_OPTS } from "../lib/panel.ts";
-import { checkFindings, DEFAULT_REVIEW_OPTS, parseLedger, reviewAgent, reviewCodex, reviewTheo, sameChange } from "../lib/review.ts";
+import { checkFindings, DEFAULT_REVIEW_OPTS, FINDING_FORMAT, parseLedger, reviewAgent, reviewCodex, reviewTheo, sameChange, threatModelFor } from "../lib/review.ts";
 import { DEFAULT_SESSION_OPTS, halt, isHalted, kill, peek, registeredSessions, resume, type SessionOpts, spawn } from "../lib/sessions.ts";
 import { init, pathsFor, type Paths, type Result, run, writeJson } from "../lib/state.ts";
 
@@ -188,6 +188,46 @@ describe("the findings check", () => {
     expect(checkFindings(paths, "api-264").gaps).toEqual(['ken-thompson-review gave "ok concept": fix the named findings, then get a recheck']);
     expect(checkFindings(paths, "api-999").gaps).toEqual(["no clone holds the lane api-999"]);
   });
+
+  test("a waived verdict passes on the same change with a landing trigger note, and rejects a blank reason or a newer edit", () => {
+    const reviewed = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    ledger({
+      verdicts: [
+        ["ken-thompson-review", "ok", reviewed],
+        ["theo-de-raadt", "waived: C148, pre-existing issue", reviewed],
+      ],
+      findings: [["T1", "theo-de-raadt", "minor", "src/app.ts:1, old bug", "rejected", "pre-existing"]],
+    });
+    expect(checkFindings(paths, "api-264")).toEqual({
+      ok: true,
+      head: reviewed,
+      reviewers: ["ken-thompson-review", "theo-de-raadt"],
+      gaps: [],
+      notes: [
+        "theo-de-raadt is waived (C148, pre-existing issue): a landing trigger",
+        "T1 is a rejected Theo finding: a landing trigger",
+      ],
+    });
+    ledger({ verdicts: [["ken-thompson-review", "ok", reviewed], ["theo-de-raadt", "waived:", reviewed]] });
+    expect(checkFindings(paths, "api-264").gaps).toEqual(["theo-de-raadt is waived without a reason"]);
+    const edited = commit(clone, "src/app.ts", "export const a = 2;\n", "Edit a");
+    ledger({ verdicts: [["ken-thompson-review", "ok", edited], ["theo-de-raadt", "waived: C148, old bug", reviewed]] });
+    expect(checkFindings(paths, "api-264").gaps).toEqual([
+      `the waiver of theo-de-raadt is on ${reviewed}, a different change than ${edited}: get a review of the difference`,
+    ]);
+  });
+
+  test("FINDING_FORMAT defines the blocker bar between ok and ok concept", () => {
+    expect(FINDING_FORMAT).toContain("Use `ok` when only minor notes, style suggestions, or pre-existing defects outside the change remain.");
+    expect(FINDING_FORMAT).toContain("Use `ok concept` only for a concrete defect in the changed scope: a crash, data loss, a security hole, a broken contract, or a broken invariant.");
+  });
+
+  test("run closes stdin when no input is given so child CLIs cannot hang waiting for EOF", () => {
+    const started = Date.now();
+    const r = run("cat", [], undefined, undefined, undefined, 2000);
+    expect(r).toEqual({ ok: true, out: "", err: "" });
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
 });
 
 describe("review theo", () => {
@@ -277,12 +317,70 @@ describe("review theo", () => {
     expect(Date.now() - started).toBeLessThan(10_000);
   });
 
-  test("a failed Pi run names the fallback", () => {
+  test("a failed Pi run names the fallback when none is configured", () => {
     commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
     const fake = (cmd: string): Result => (cmd === "gh" ? { ok: true, out: "body", err: "" } : { ok: false, out: "", err: "no model" });
-    expect(() => reviewTheo(clone, "264", undefined, undefined, { run: fake, pi: "pi", model: "m", timeoutMs: 1000 })).toThrow(
+    expect(() => reviewTheo(clone, "264", undefined, undefined, { ...DEFAULT_REVIEW_OPTS, run: fake, pi: "pi", model: "m", timeoutMs: 1000 })).toThrow(
       "pi failed (no model). Give the same task to the theo-de-raadt agent",
     );
+  });
+
+  test("when Pi fails or times out and theoFallback is configured, Theo runs read-only on the fallback harness", () => {
+    const head = commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    const calls: { cmd: string; args: string[]; cwd?: string; input?: string; env?: NodeJS.ProcessEnv }[] = [];
+    const fake = (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv): Result => {
+      calls.push({ cmd, args, cwd, input, env });
+      if (cmd === "gh") return { ok: true, out: "body", err: "" };
+      if (cmd === "pi") return { ok: false, out: "", err: "429 weekly limit exhausted" };
+      return { ok: true, out: `Verdict: ok, on ${head}`, err: "" };
+    };
+    const agyRes = reviewTheo(clone, "264", undefined, { id: "api-264", ledger: join(paths.state, "lanes", "api-264", "findings.md"), threatModel: "Internal CLI only; local files are trusted." }, {
+      ...DEFAULT_REVIEW_OPTS,
+      run: fake,
+      theoFallback: { harness: "agy", rung: { model: "gemini-4-neon", effort: "high" } },
+    });
+    expect(agyRes).toMatchObject({ head, report: `Verdict: ok, on ${head}`, fallback: "agy:gemini-4-neon:high" });
+    const agyCall = calls.find((c) => c.cmd === "agy");
+    expect(agyCall?.env?.BELL_LABS_ROLE).toBe("review");
+    expect(agyCall?.args[1]).toContain("You are Theo de Raadt of Bell Labs.");
+    expect(agyCall?.args[1]).toContain("Threat model of the repo: Internal CLI only; local files are trusted.");
+    expect(agyCall?.args).toContain("--sandbox");
+
+    calls.length = 0;
+    const claudeRes = reviewTheo(clone, "264", undefined, { id: "api-264", ledger: join(paths.state, "lanes", "api-264", "findings.md") }, {
+      ...DEFAULT_REVIEW_OPTS,
+      run: fake,
+      theoFallback: { harness: "claude", rung: { model: "opus", effort: "high" } },
+    });
+    expect(claudeRes).toMatchObject({ head, report: `Verdict: ok, on ${head}`, fallback: "claude:opus:high" });
+    const claudeCall = calls.find((c) => c.cmd === "claude");
+    expect(claudeCall?.args).toContain("--print");
+    expect(claudeCall?.args).toContain("--disallowedTools");
+    expect(claudeCall?.args).toContain("Bash");
+    expect(claudeCall?.input).toContain("Do the security review of lane api-264");
+
+    const bothFail = (cmd: string): Result => (cmd === "gh" ? { ok: true, out: "body", err: "" } : { ok: false, out: "", err: cmd === "pi" ? "429" : "quota" });
+    expect(() =>
+      reviewTheo(clone, "264", undefined, undefined, { ...DEFAULT_REVIEW_OPTS, run: bothFail, theoFallback: { harness: "agy", rung: { model: "gemini-4-neon", effort: "high" } } }),
+    ).toThrow("pi failed (429); fallback agy:gemini-4-neon:high failed (quota). Write needs-decision: with this error");
+  });
+
+  test("threatModelFor reads repos.json for the clone and reviewCodex includes it in the task", () => {
+    commit(clone, "src/app.ts", "export const a = 1;\n", "Add a");
+    expect(threatModelFor(paths, clone)).toBeUndefined();
+    writeJson(join(paths.state, "repos.json"), { api: { mergePolicy: "self", threatModel: "Only HTTP routes accept untrusted input; CLI flags are operator-only." } });
+    const model = threatModelFor(paths, join(clone, "src"));
+    expect(model).toBe("Only HTTP routes accept untrusted input; CLI flags are operator-only.");
+    let task = "";
+    const fake = (cmd: string, args: string[]): Result => {
+      if (cmd === "codex") {
+        task = args.at(-1) ?? "";
+        writeFileSync(args[args.indexOf("-o") + 1], "Verdict: ok\n");
+      }
+      return { ok: true, out: "body", err: "" };
+    };
+    reviewCodex(clone, "264", undefined, { id: "api-264", threatModel: model }, { ...DEFAULT_REVIEW_OPTS, run: fake });
+    expect(task).toContain("- Threat model of the repo: Only HTTP routes accept untrusted input; CLI flags are operator-only. Obey these trust boundaries; do not flag trusted or internal inputs as untrusted.");
   });
 });
 

@@ -17,7 +17,9 @@ export const pathsFor = (home: string, machine = join(homedir(), ".bell-labs")):
 export type Result = { ok: boolean; out: string; err: string; timedOut?: boolean };
 
 export const run = (cmd: string, args: string[], cwd?: string, input?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number): Result => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", input, env: env ?? process.env, timeout: timeoutMs });
+  // Close stdin when no input is given so child CLIs such as `codex exec` cannot hang waiting for EOF.
+  const stdio: ["ignore" | "pipe", "pipe", "pipe"] = [input === undefined ? "ignore" : "pipe", "pipe", "pipe"];
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", input, env: env ?? process.env, timeout: timeoutMs, stdio });
   const timedOut = r.error !== undefined && "code" in r.error && r.error.code === "ETIMEDOUT";
   return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.error?.message ?? "").trim(), ...(timedOut ? { timedOut } : {}) };
 };
@@ -79,7 +81,7 @@ export const update = <T>(file: string, fallback: T, change: (value: T) => void)
   });
 
 const STATE_FILES: Record<string, string> = {
-  "PIPELINE.md": "# Pipeline\n",
+  "PIPELINE.md": "# Pipeline\n\n## Active focus\n\n(none)\n",
   "DIRECTIVES.md": "# Directives\n",
   "DECISIONS.md": "# Decisions\n",
   "cards.md": "# Cards\n",

@@ -131,9 +131,12 @@ export const watch = (paths: Paths, opts: { pollMs: number; timeoutMs?: number; 
  * with an empty list then stops.
  */
 export const DIJKSTRA_WAIT_S = { working: 300, waiting: 900, idle: 1800, user: Number.POSITIVE_INFINITY };
+/** How often `dijkstra-watch` checks a PR at `waiting-approval:` for a human approval, in seconds. */
+export const APPROVAL_WAIT_S = 180;
 type WaitTier = keyof typeof DIJKSTRA_WAIT_S;
 const WAIT_KINDS = new Set(["waiting-ci", "waiting-verify"]);
-const USER_KINDS = new Set(["waiting-user", "waiting-approval", "waiting-merge", "needs-decision", "parked", "done"]);
+const INACTIVE_KINDS = new Set(["parked", "done"]);
+const USER_KINDS = new Set(["waiting-user", "waiting-approval", "waiting-merge", "needs-decision", ...INACTIVE_KINDS]);
 /** The watcher verifies these proofs again, thus a lane at one of them needs a watcher, also while it waits for a person. */
 const VERIFIED_KINDS = new Set(["waiting-verify", "waiting-approval"]);
 
@@ -148,6 +151,8 @@ export type DijkstraWatchOpts = {
   pollMs: number;
   sleep: (ms: number) => void;
   waitMs: Record<WaitTier, number>;
+  /** Poll interval for `waiting-approval:` lanes. Defaults to `waitMs.waiting` when omitted. */
+  approvalWaitMs?: number;
   session: SessionOpts;
   verify: (paths: Paths, lane: string) => { gaps: string[] };
   now: () => number;
@@ -163,6 +168,7 @@ export const DEFAULT_DIJKSTRA_WATCH_OPTS: DijkstraWatchOpts = {
   pollMs: 2000,
   sleep: Bun.sleepSync,
   waitMs: { working: DIJKSTRA_WAIT_S.working * 1000, waiting: DIJKSTRA_WAIT_S.waiting * 1000, idle: DIJKSTRA_WAIT_S.idle * 1000, user: DIJKSTRA_WAIT_S.user },
+  approvalWaitMs: APPROVAL_WAIT_S * 1000,
   session: DEFAULT_SESSION_OPTS,
   verify: (paths, lane) => verify(paths, lane),
   now: Date.now,
@@ -247,7 +253,8 @@ const lookAt = (paths: Paths, id: string, opts: SessionOpts, judge: StallJudge):
 
 const tierOf = (now: DijkstraLook): WaitTier => {
   const kinds = Object.values(now.look).map((l) => l.status.split(":")[0]);
-  if (kinds.length === 0) return "idle";
+  // A Dijkstra whose lanes are all parked or done monitors no active work and enters the idle teardown timer.
+  if (kinds.length === 0 || kinds.every((k) => INACTIVE_KINDS.has(k))) return "idle";
   if (kinds.some(isWorking)) return "working";
   return kinds.some((k) => WAIT_KINDS.has(k)) ? "waiting" : "user";
 };
@@ -275,9 +282,11 @@ const verifyProofs = (paths: Paths, now: DijkstraLook, verified: Verifications, 
   const reasons: string[] = [];
   for (const lane of now.lanes) {
     const { status, written } = now.look[lane];
+    const kind = status.split(":")[0];
     const last = verified[lane];
-    if (!VERIFIED_KINDS.has(status.split(":")[0])) continue;
-    if (last && last.written === written && opts.now() - last.at < opts.waitMs.waiting) continue;
+    if (!VERIFIED_KINDS.has(kind)) continue;
+    const interval = kind === "waiting-approval" ? (opts.approvalWaitMs ?? opts.waitMs.waiting) : opts.waitMs.waiting;
+    if (last && last.written === written && opts.now() - last.at < interval) continue;
     verified[lane] = { written, at: opts.now() };
     try {
       const { gaps } = opts.verify(paths, lane);

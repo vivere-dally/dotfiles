@@ -1024,7 +1024,11 @@ describe("the watcher of a Dijkstra", () => {
   });
 
   // Each sleep counts one poll of 1 s, thus a wait takes no real time.
-  const passWatch = (session: SessionOpts = { ...DEFAULT_SESSION_OPTS, tmux, current: () => "tmux", claudeConfig: join(paths.home, "claude.json") }, onPoll: (poll: number) => void = () => {}) => {
+  const passWatch = (
+    session: SessionOpts = { ...DEFAULT_SESSION_OPTS, tmux, current: () => "tmux", claudeConfig: join(paths.home, "claude.json") },
+    onPoll: (poll: number) => void = () => {},
+    approvalWaitMs?: number,
+  ) => {
     let polls = 0;
     const reasons = dijkstraWatch(paths, "dijkstra-1", {
       pollMs: 1000,
@@ -1033,6 +1037,7 @@ describe("the watcher of a Dijkstra", () => {
         onPoll(polls);
       },
       waitMs: { working: 3000, waiting: 9000, idle: 18000, user: Number.POSITIVE_INFINITY },
+      ...(approvalWaitMs !== undefined ? { approvalWaitMs } : {}),
       session,
       verify: (_paths, lane) => {
         verifications.push(lane);
@@ -1160,6 +1165,26 @@ describe("the watcher of a Dijkstra", () => {
     status("web-13", "parked: no progress on the failing tests");
     const work = () => status("api-264", "working: the requested changes next: push");
     expect(passWatch(undefined, (poll) => poll === 50 && work())).toEqual({ reasons: ["no lane needed you for 3 s"], polls: 50 });
+  });
+
+  test("when every lane in the list is parked or done, the watcher uses the idle timer so Dijkstra tears down", () => {
+    lanes("api-264", "web-13");
+    status("api-264", "done: https://github.com/o/r/pull/7 merged");
+    status("web-13", "parked: halted by the user");
+    expect(passWatch()).toEqual({ reasons: ["no lane needed you for 18 s"], polls: 18 });
+  });
+
+  test("a lane at waiting-approval polls on approvalWaitMs, faster than waiting-verify", () => {
+    lanes("api-264");
+    status("api-264", "waiting-approval: https://github.com/o/r/pull/7");
+    const work = () => status("api-264", "working: the requested changes next: push");
+    const r = passWatch(undefined, (poll) => {
+      clock = poll * 1000;
+      if (poll === 10) work();
+    }, 3000);
+    expect(r).toEqual({ reasons: ["no lane needed you for 3 s"], polls: 10 });
+    // Polls at t=0, 3s, 6s, 9s = 4 verifications in 10s (against 2 at 9s waiting interval).
+    expect(verifications).toEqual(["api-264", "api-264", "api-264", "api-264"]);
   });
 
   test("a proof that holds goes to Linus with no pass of Dijkstra", () => {

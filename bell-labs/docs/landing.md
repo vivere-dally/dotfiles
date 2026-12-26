@@ -8,10 +8,11 @@ Linus reads this file when a lane writes `waiting-merge:`. Linus owns one landin
 2. The merge policy of the repo is `mergePolicy` in `repos.json`:
    - `self`: Linus merges, unless a trigger applies.
    - `approval`: a person must approve the PR. `bell-labs land` names a missing approval as a gap. If a new push dismissed the approval, steer the Ken to write `waiting-verify: <PR URL>` again, and acknowledge the event.
-3. Make a card, and wait for the answer, when one of these triggers applies:
+3. Make a card, and wait for the answer, when one of these triggers applies. Give one sentence on each merge card that states what building block this PR adds and where it fits in the epic:
    - a migration that changes or deletes data
    - auth and permission code
    - a Theo finding that Ken rejected
+   - a waived reviewer verdict (`waived: <reason>`)
    - a change to a public API contract
    - CI/CD or infrastructure files
    - new dependencies

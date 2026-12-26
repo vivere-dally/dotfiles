@@ -25,7 +25,7 @@ A pass covers each lane in your list. Start with the lanes that the watcher name
    - **`waiting-ci:`, `waiting-user:`, `waiting-approval:`, `waiting-merge:`, `needs-decision:`, `parked:`, `done:`.** No action. Linus gets each `needs-decision:` from the watcher and answers it.
 3. {{next_pass}}
 
-When the watcher says that no lane needed you, and your lane list is empty, run `bell-labs teardown $BELL_LABS_ID`.
+When no lane needed you, and your list is empty or holds only `parked:` or `done:` lanes, run `bell-labs teardown $BELL_LABS_ID`.
 
 ## Limits
 

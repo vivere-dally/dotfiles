@@ -27,6 +27,8 @@ export type RepoConfig = {
   deny?: string[];
   /** `approval`: a person must approve each PR before Bell Labs merges it. With no value, a PR waits for an approval. */
   mergePolicy?: "self" | "approval";
+  /** Short trust-boundary note passed to external reviewers (Theo, Codex, and agy print reviewers) so they do not flag trusted or internal inputs as untrusted. */
+  threatModel?: string;
 };
 
 export type CloneOpts = { docker: (args: string[]) => Result; gh: (args: string[]) => Result; trimCargo: (target: string) => Result };

@@ -19,6 +19,9 @@ export const isDifficulty = (value: string): value is Difficulty => DIFFICULTIES
 export type Rung = { model: string; effort: string };
 export const rungName = (rung: Rung): string => `${rung.model}:${rung.effort}`;
 
+/** A configured fallback for `bell-labs review theo` when Pi/GLM times out or fails (for example on a 429 quota limit). */
+export type TheoFallback = { harness: Harness; rung: Rung };
+
 /** A ladder of the rungs of a Ken, each with the rung that its reviewers run on, from the lowest to the highest. */
 export type Profile = {
   name: string;
@@ -27,6 +30,7 @@ export type Profile = {
   /** The index in `rungs` where each difficulty starts. */
   difficulty: Record<Difficulty, number>;
   dijkstra: Rung;
+  theoFallback?: TheoFallback;
 };
 
 /** The profiles of one instance, and the file that they came from. */
@@ -74,7 +78,14 @@ const parseProfile = (name: string, value: unknown, fault: (text: string) => Err
     }),
   ) as Record<Difficulty, number>;
   if (value.dijkstra === undefined) throw fault(`profile ${name} has no dijkstra rung`);
-  return { name, harness, rungs, difficulty, dijkstra: parseRung(value.dijkstra, fault, `the dijkstra rung of profile ${name}`) };
+  let theoFallback: TheoFallback | undefined;
+  if (value.theoFallback !== undefined) {
+    if (!isObject(value.theoFallback)) throw fault(`theoFallback of profile ${name} is not an object`);
+    const fbHarness = typeof value.theoFallback.harness === "string" ? value.theoFallback.harness : "";
+    if (!isHarness(fbHarness)) throw fault(`theoFallback of profile ${name} has the harness ${JSON.stringify(value.theoFallback.harness)}, not ${HARNESSES.join(" or ")}`);
+    theoFallback = { harness: fbHarness, rung: parseRung(value.theoFallback.rung, fault, `the rung of theoFallback of profile ${name}`) };
+  }
+  return { name, harness, rungs, difficulty, dijkstra: parseRung(value.dijkstra, fault, `the dijkstra rung of profile ${name}`), ...(theoFallback ? { theoFallback } : {}) };
 };
 
 /** Validates the text of a models file one time, so that the code after it trusts each profile. */

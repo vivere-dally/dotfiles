@@ -25,11 +25,11 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | `lanes/<lane>/findings.md` | Ken | The findings ledger: a verdict for each reviewer, and a disposition for each finding (template below) |
 | `dijkstra/<id>/lanes` | Linus | The lanes of one Dijkstra, one per line |
 | `dijkstra/<id>/notes.md` | Dijkstra | The progress quantity of each lane, with the time |
-| `PIPELINE.md` | Linus | One row for each work item: stage, next action, owner, `depends-on` |
+| `PIPELINE.md` | Linus | `## Active focus` for current priorities, then one row for each work item: stage, next action, owner, `depends-on` |
 | `DIRECTIVES.md` | Linus | Each order of the user, verbatim, with its date |
 | `DECISIONS.md` | Linus | Each decision of the user, with its date |
 | `cards.md` | Linus | The open cards |
-| `REPOS.md`, `repos.json` | Linus | The facts of each repo, and its slot keys and deny rules |
+| `REPOS.md`, `repos.json` | Linus | The facts of each repo, and its slot keys, deny rules, merge policy, and threat model |
 | `handover.md` | Linus | What the next Linus must know |
 | `models.json` | The user | The profiles of this instance (section "The rung"). When it exists, it replaces the shipped profiles whole. |
 | `clones.json`, `sessions.json`, `events/`, `halt`, `harness`, `outcomes.md` | `bell-labs` | Read them through the commands, not by hand. While `halt` exists, Bell Labs is halted. `start` writes the harness of Linus, and the teardown of a Ken adds a row to `outcomes.md`. |
@@ -108,8 +108,10 @@ The profile of a spawn is `--profile`, else the default profile of the harness t
 
 Ken keeps `lanes/<lane>/findings.md`. `bell-labs findings check <lane>` reads it, and passes when:
 
-- each reviewer that `bell-labs panel` names has a verdict row with `ok` on the head SHA, or on the same change
+- each reviewer that `bell-labs panel` names has a verdict row with `ok` (or `waived: <reason>`) on the head SHA, or on the same change
 - each finding is `fixed`, or `rejected` with a reason
+
+Only Linus (or the user on a card) can authorize `waived: <reason>`. Ken never writes `waived:` on its own. Each waived verdict is a landing trigger for a merge card.
 
 ```markdown
 ## Verdicts

@@ -167,7 +167,7 @@ describe("multi-week goals", () => {
 });
 
 describe("unified memory and invariant tripwire", () => {
-  test("parses owner: user vs owner: agent, writes atomic MEMORY.md, and enforces 4 KB inline cap for _linus", () => {
+  test("parses owner: user vs owner: agent, writes atomic MEMORY.md, enforces 8 KB inline cap, and keeps owner: user inline when agent notes overflow", () => {
     const dir = linusMemoryDir(paths);
     writeFileSync(join(dir, "local-html.md"), "---\nname: local-html\ndescription: Always write local HTML\nowner: user\n---\n\nNever publish artifacts.\n");
     writeFileSync(join(dir, "note.md"), "---\nname: temp-note\ndescription: Ordinary agent note\n---\n\nNote body.\n");
@@ -180,16 +180,27 @@ describe("unified memory and invariant tripwire", () => {
       ["temp-note", "agent"],
     ]);
 
-    const small = linusMemoryStartSection(paths);
-    expect(small.warning).toBeUndefined();
-    expect(small.text).toContain("Never publish artifacts.");
+    // 5 KB of owner: user rules stays inline with no warning (under 8192 B budget).
+    writeFileSync(join(dir, "standing.md"), `---\nname: standing\ndescription: Standing rules\nowner: user\n---\n\n${"u".repeat(5000)}\n`);
+    const within = linusMemoryStartSection(paths);
+    expect(within.warning).toBeUndefined();
+    expect(within.text).toContain("Never publish artifacts.");
+    expect(within.text).toContain("Note body.");
 
-    // Exceed 4 KB inline budget -> degrades to index + warning.
-    writeFileSync(join(dir, "big.md"), `---\nname: big\ndescription: Large entry\nowner: agent\n---\n\n${"x".repeat(4500)}\n`);
-    const large = linusMemoryStartSection(paths);
-    expect(large.warning).toContain("limit 4096 B");
-    expect(large.text).toContain("Index of");
-    expect(large.text).toContain("[local-html](local-html.md) [owner: user]");
+    // Adding large owner: agent entry pushes total over 8192 B -> owner: user stays inline, only agent entries collapse to index.
+    writeFileSync(join(dir, "big.md"), `---\nname: big\ndescription: Large agent entry\nowner: agent\n---\n\n${"x".repeat(4500)}\n`);
+    const agentOverflow = linusMemoryStartSection(paths);
+    expect(agentOverflow.warning).toContain("limit 8192 B");
+    expect(agentOverflow.text).toContain("Never publish artifacts.");
+    expect(agentOverflow.text).not.toContain("x".repeat(200));
+    expect(agentOverflow.text).toContain("[big](big.md) — Large agent entry");
+
+    // If owner: user entries alone exceed 8192 B -> degrades to index + warning.
+    writeFileSync(join(dir, "huge-user.md"), `---\nname: huge-user\ndescription: Huge user rule\nowner: user\n---\n\n${"z".repeat(4000)}\n`);
+    const userOverflow = linusMemoryStartSection(paths);
+    expect(userOverflow.warning).toContain("limit 8192 B");
+    expect(userOverflow.text).toContain("Index of");
+    expect(userOverflow.text).toContain("[local-html](local-html.md) [owner: user]");
 
     const repoSection = repoMemoryPromptSection(paths, "api");
     expect(repoSection).toContain("## Shared repo memory");
@@ -264,6 +275,40 @@ describe("tiered agy startText budget", () => {
     expect(t3).toContain("Keep billing gated.");
     expect(t3).toContain("## Pending events");
     expect(t3).toContain("## Sessions");
+  });
+
+  test("keeps Claude SessionStart output under 9500 chars with boot header in first 2000 chars and degrades goals before dropping owner: user memories", () => {
+    writeGoal("pkg-v2");
+    writeFileSync(join(linusMemoryDir(paths), "rule.md"), "---\nname: rule\ndescription: Rule\nowner: user\n---\n\nKeep billing gated.\n");
+    sealInvariants(paths);
+    writeFileSync(join(paths.state, "handover.md"), "h".repeat(12_000));
+    writeFileSync(join(paths.state, "cards.md"), "c".repeat(10_000));
+
+    // Tier 1 on Claude: under 9500 chars, boot header in first 2000 chars, goals + owner: user memory inline, rendered Linus prompt saved to disk.
+    const c1 = buildStartText(paths, "claude", { cleaned: false, warnings: [], sessionsTable: "| Session |" });
+    expect(c1.length).toBeLessThanOrEqual(9_500);
+    const head = c1.slice(0, 2_000);
+    expect(head).toContain("truncated this output to a file");
+    expect(head).toContain("linus-claude.md");
+    expect(head).toContain("protocol.md");
+    expect(head).toContain("handover.md");
+    expect(head).toContain("cards.md");
+    expect(existsSync(join(paths.state, "prompts", "linus-claude.md"))).toBe(true);
+    expect(c1).toContain("Adding a new package takes minutes through a lockfile.");
+    expect(c1).toContain("Keep billing gated.");
+    expect(c1).toContain("## Pending events");
+    expect(c1).toContain("## Sessions");
+
+    // Tier 2 on Claude: huge goal visions collapse to compact table + file paths while owner: user memory stays inline and total stays <= 9500 chars.
+    writeGoal("pkg-v2", { vision: "v".repeat(6_000) });
+    writeGoal("prov-v2", { title: "Provenance v2", vision: "p".repeat(6_000) });
+    sealInvariants(paths);
+    const c2 = buildStartText(paths, "claude", { cleaned: false, warnings: [], sessionsTable: "| Session |" });
+    expect(c2.length).toBeLessThanOrEqual(9_500);
+    expect(c2).toContain("| pkg-v2 |");
+    expect(c2).toContain("| prov-v2 |");
+    expect(c2).toContain("goals/pkg-v2.md");
+    expect(c2).toContain("Keep billing gated.");
   });
 });
 

@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { excludeLocally, readJson, withLock, writeFileAtomic, writeJson, type Paths } from "./state.ts";
 
 export const LINUS_MEMORY = "_linus";
-/** Inline budget for `memory/_linus/` inside `bell-labs start`. Above this size, `start` injects `MEMORY.md` with a pruning warning. */
-export const LINUS_INLINE_MAX_BYTES = 4096;
+/** Inline budget for `memory/_linus/` inside `bell-labs start`. When exceeded, `owner: user` entries stay inline while `owner: agent` entries collapse to index lines. */
+export const LINUS_INLINE_MAX_BYTES = 8192;
+
+export type LinusMemoryMode = "auto" | "user-only" | "index";
 
 export type MemoryOwner = "user" | "agent";
 export type MemoryEntry = {
@@ -69,28 +71,51 @@ export const reindexMemory = (dir: string): number => {
   });
 };
 
+const formatInlineEntry = (e: MemoryEntry): string =>
+  `### ${e.name}${e.owner === "user" ? " [owner: user]" : ""} (\`${e.file}\`)\n\n${e.raw.replace(/^---\n[\s\S]*?\n---\n*/, "").trim()}`;
+
+const formatIndexLine = (e: MemoryEntry): string => {
+  const ownerTag = e.owner === "user" ? " [owner: user]" : "";
+  return `- [${e.name}](${e.file})${ownerTag}${e.description ? ` — ${e.description}` : ""}`;
+};
+
 /**
  * Formats `.bell-labs/memory/_linus/` for `bell-labs start`.
- * Inline when total topic bytes <= 4 KB; otherwise returns the `MEMORY.md` index with a pruning warning.
+ * Inline when total topic bytes <= 8 KB; when over budget, keeps `owner: user` entries inline while collapsing
+ * `owner: agent` entries to index lines, falling back to `MEMORY.md` only when `owner: user` alone exceeds 8 KB
+ * or when `"index"` mode is requested.
  */
-export const linusMemoryStartSection = (paths: Paths, forceIndex = false): { text: string; warning?: string } => {
+export const linusMemoryStartSection = (paths: Paths, mode: LinusMemoryMode = "auto"): { text: string; warning?: string } => {
   const dir = linusMemoryDir(paths);
   const entries = readMemoryEntries(dir);
   if (entries.length === 0) return { text: "(none)" };
   reindexMemory(dir);
   const totalBytes = entries.reduce((sum, e) => sum + Buffer.byteLength(e.raw, "utf8"), 0);
-  if (!forceIndex && totalBytes <= LINUS_INLINE_MAX_BYTES) {
-    const inline = entries
-      .map((e) => `### ${e.name}${e.owner === "user" ? " [owner: user]" : ""} (\`${e.file}\`)\n\n${e.raw.replace(/^---\n[\s\S]*?\n---\n*/, "").trim()}`)
-      .join("\n\n");
-    return { text: inline };
+  const userEntries = entries.filter((e) => e.owner === "user");
+  const agentEntries = entries.filter((e) => e.owner !== "user");
+  const userBytes = userEntries.reduce((sum, e) => sum + Buffer.byteLength(e.raw, "utf8"), 0);
+
+  if (mode === "auto" && totalBytes <= LINUS_INLINE_MAX_BYTES) {
+    return { text: entries.map(formatInlineEntry).join("\n\n") };
   }
+
+  if (mode !== "index" && userEntries.length > 0 && userBytes <= LINUS_INLINE_MAX_BYTES) {
+    const parts = [userEntries.map(formatInlineEntry).join("\n\n")];
+    if (agentEntries.length > 0) {
+      parts.push(`Additional \`owner: agent\` memories in \`${dir}\` (read as needed):\n\n${agentEntries.map(formatIndexLine).join("\n")}`);
+    }
+    const warning = totalBytes > LINUS_INLINE_MAX_BYTES
+      ? `memory/_linus/ uses ${totalBytes} B (limit ${LINUS_INLINE_MAX_BYTES} B): owner: agent entries collapsed to index; prune stale entries or promote global rules to dotfiles`
+      : undefined;
+    return { text: parts.join("\n\n"), warning };
+  }
+
   const index = readFileSync(join(dir, "MEMORY.md"), "utf8").trim() || "(empty)";
   const warning = totalBytes > LINUS_INLINE_MAX_BYTES
     ? `memory/_linus/ uses ${totalBytes} B (limit ${LINUS_INLINE_MAX_BYTES} B): prune stale entries or promote global rules to dotfiles`
     : undefined;
   return {
-    text: `Index of \`${dir}\` (read topic files as needed; \`[owner: user]\` entries are immutable without a user card):\n\n${index}`,
+    text: `Index of \`${dir}\` (read every \`[owner: user]\` topic file before replying; \`[owner: user]\` entries are immutable without a user card):\n\n${index}`,
     warning,
   };
 };

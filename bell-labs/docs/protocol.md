@@ -27,7 +27,7 @@ The state folder is `$BELL_LABS_HOME/.bell-labs/`:
 | `dijkstra/<id>/notes.md` | Dijkstra | The progress quantity of each lane, with the time |
 | `PIPELINE.md` | Linus | `## Active focus` for current priorities, then active and queued items only (remove merged rows after ticking off the goal) |
 | `goals/<slug>.md` | Linus | Active multi-week goals: `## Vision` (immutable user non-negotiables), `## Building blocks`, `## Out of scope`, `## Current position`. Run `bell-labs goal archive <slug>` when shipped. |
-| `memory/_linus/` | Linus | Standing home-level rules and immovable directions (`owner: user`). Injected by `bell-labs start` (inline up to 4 KB, else `MEMORY.md`). |
+| `memory/_linus/` | Linus | Standing home-level rules and immovable directions (`owner: user`). Injected by `bell-labs start` (inline up to 8 KB, then `owner: user` stays inline while `owner: agent` moves to the index). |
 | `memory/<repo>/` | All lanes | Shared repo gotchas (`owner: agent`) and repo invariants (`owner: user`). Reindexed atomically on `clone acquire` and `spawn`, and shared across Claude, Pi, and Agy. |
 | `DECISIONS.md` | Linus | Card answers and Linus preliminary decisions only (bounded by 100 cards or 40 KB, then distilled and archived to `archive/`) |
 | `cards.md` | Linus | Open cards, with strictly monotonic card IDs (`C1`, `C2`, ...) |

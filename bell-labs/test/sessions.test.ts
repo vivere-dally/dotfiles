@@ -169,15 +169,23 @@ describe("Linus settings", () => {
     expect(JSON.parse(readFileSync(join(paths.home, ".agents", "rules.json"), "utf8"))).toEqual({ exclude: agyRuleExcludes("linus") });
   });
 
-  test("the start text gives Linus its prompt, then the protocol", () => {
-    const r = Bun.spawnSync(["bun", join(import.meta.dir, "..", "bin", "bell-labs.ts"), "start", "--home", paths.home], {
-      // The machine folder comes from HOME, thus HOME stays in the temporary folder of the test.
-      env: { ...process.env, BELL_LABS_HOME: "", HOME: dirname(paths.home) },
-    });
-    const text = r.stdout.toString();
-    expect(r.exitCode).toBe(0);
-    expect(text).toContain("# Linus Torvalds\n");
-    expect(text.indexOf("# Bell Labs protocol")).toBeGreaterThan(text.indexOf("# Linus Torvalds"));
+  test("the start text stays under Claude's 10 KB cap with prompt and protocol read paths, and inlines both on Pi", () => {
+    const env = { ...process.env, BELL_LABS_HOME: "", HOME: dirname(paths.home) };
+    const script = join(import.meta.dir, "..", "bin", "bell-labs.ts");
+    // The machine folder comes from HOME, thus HOME stays in the temporary folder of the test.
+    const claude = Bun.spawnSync(["bun", script, "start", "--home", paths.home], { env });
+    const claudeText = claude.stdout.toString();
+    expect(claude.exitCode).toBe(0);
+    expect(claudeText.length).toBeLessThanOrEqual(9_500);
+    expect(claudeText).toContain("linus-claude.md");
+    expect(claudeText).toContain("protocol.md");
+    expect(readFileSync(join(paths.state, "prompts", "linus-claude.md"), "utf8")).toContain("# Linus Torvalds\n");
+
+    const pi = Bun.spawnSync(["bun", script, "start", "--home", paths.home, "--harness", "pi"], { env });
+    const piText = pi.stdout.toString();
+    expect(pi.exitCode).toBe(0);
+    expect(piText).toContain("# Linus Torvalds\n");
+    expect(piText.indexOf("# Bell Labs protocol")).toBeGreaterThan(piText.indexOf("# Linus Torvalds"));
   });
 });
 

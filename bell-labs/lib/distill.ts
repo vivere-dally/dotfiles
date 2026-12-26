@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { listGoals } from "./goals.ts";
-import { sealInvariants } from "./invariants.ts";
+import { sealNewInvariants } from "./invariants.ts";
 import { readMemoryEntries, linusMemoryDir } from "./memory.ts";
 import { readJson, writeJson, type Paths } from "./state.ts";
 
@@ -11,6 +11,8 @@ export const DISTILL_BYTES_THRESHOLD = 40_960;
 
 export type DistillState = { lastCard: number; lastAt: string | null };
 
+export type DistillKind = "cards" | "bytes";
+
 export type DistillStatus = {
   lastCard: number;
   highestCard: number;
@@ -18,6 +20,7 @@ export type DistillStatus = {
   decisionsBytes: number;
   hasLegacyDirectives: boolean;
   due: boolean;
+  kinds: DistillKind[];
   reasons: string[];
 };
 
@@ -52,10 +55,13 @@ export const distillStatus = (paths: Paths): DistillStatus => {
   const bytes = decisionsBytes(paths);
   const hasLegacyDirectives = existsSync(directivesFile(paths)) && statSync(directivesFile(paths)).size > 0;
   const reasons: string[] = [];
+  const kinds: DistillKind[] = [];
   if (cardsSinceDistill >= DISTILL_CARD_THRESHOLD) {
+    kinds.push("cards");
     reasons.push(`${cardsSinceDistill} cards since C${lastCard} (threshold ${DISTILL_CARD_THRESHOLD})`);
   }
   if (bytes >= DISTILL_BYTES_THRESHOLD) {
+    kinds.push("bytes");
     reasons.push(`DECISIONS.md is ${(bytes / 1024).toFixed(1)} KB (threshold ${Math.round(DISTILL_BYTES_THRESHOLD / 1024)} KB)`);
   }
   return {
@@ -64,7 +70,8 @@ export const distillStatus = (paths: Paths): DistillStatus => {
     cardsSinceDistill,
     decisionsBytes: bytes,
     hasLegacyDirectives,
-    due: reasons.length > 0,
+    due: kinds.length > 0,
+    kinds,
     reasons,
   };
 };
@@ -113,6 +120,7 @@ export type DistillCommitResult = {
   archivedDirectives: string | null;
   lastCard: number;
   sealedInvariants?: number;
+  invariantDrift?: { modified: string[]; deleted: string[] };
 };
 
 /**
@@ -150,6 +158,13 @@ export const commitDistill = (paths: Paths, opts: { keepFile?: string; seal?: bo
   writeFileSync(dec, kept ? `# Decisions\n\n${kept}\n` : "# Decisions\n");
   writeJson(stateFile(paths), { lastCard: to, lastAt: now.toISOString() } satisfies DistillState);
 
-  const sealed = opts.seal ? sealInvariants(paths, now).count : undefined;
-  return { archivedDecisions, archivedDirectives, lastCard: to, ...(sealed !== undefined ? { sealedInvariants: sealed } : {}) };
+  const sealResult = opts.seal ? sealNewInvariants(paths, now) : undefined;
+  const hasDrift = sealResult && (sealResult.modified.length > 0 || sealResult.deleted.length > 0);
+  return {
+    archivedDecisions,
+    archivedDirectives,
+    lastCard: to,
+    ...(sealResult ? { sealedInvariants: sealResult.sealedNew } : {}),
+    ...(hasDrift ? { invariantDrift: { modified: sealResult.modified, deleted: sealResult.deleted } } : {}),
+  };
 };

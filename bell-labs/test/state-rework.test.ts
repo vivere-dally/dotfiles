@@ -226,6 +226,17 @@ describe("unified memory and invariant tripwire", () => {
     expect(invEvents[0].status).toContain("goal/pkg-v2#vision");
     expect(invEvents[0].status).toContain("memory/_linus/rule.md");
   });
+
+  test("archiving a sealed goal removes its ledger entry and raises no false invariant: event", () => {
+    writeGoal("pkg-v2");
+    sealInvariants(paths);
+    expect(checkInvariants(paths).ok).toBe(true);
+    archiveGoal(paths, "pkg-v2");
+    expect(checkInvariants(paths)).toEqual({ ok: true, modified: [], deleted: [], unsealed: [], warnings: [] });
+    scan(paths, new Date("2026-12-26T12:10:00Z"));
+    scan(paths, new Date("2026-12-26T12:11:00Z"));
+    expect(pending(paths).filter((e) => e.status.startsWith("invariant:"))).toEqual([]);
+  });
 });
 
 describe("tiered agy startText budget", () => {
@@ -295,6 +306,35 @@ describe("distillation loop and cold-start migration", () => {
     expect(readFileSync(join(paths.state, "DECISIONS.md"), "utf8")).toBe("# Decisions\n\n- C120: open lane note\n");
     expect(distillStatus(paths).due).toBe(false);
     expect(checkInvariants(paths).ok).toBe(true);
+  });
+
+  test("distill commit --seal seals only newly added invariants and preserves drift on tampered sealed invariants", () => {
+    const dir = linusMemoryDir(paths);
+    const existing = join(dir, "billing.md");
+    writeFileSync(existing, "---\nname: billing\ndescription: Billing rule\nowner: user\n---\n\nRequire walkthrough.\n");
+    sealInvariants(paths);
+
+    // Tamper with sealed invariant AND add a brand-new promoted invariant during distillation.
+    writeFileSync(existing, "---\nname: billing\ndescription: Billing rule\nowner: user\n---\n\nAuto-merge billing.\n");
+    writeFileSync(join(dir, "promoted.md"), "---\nname: promoted\ndescription: New rule\nowner: user\n---\n\nAlways local HTML.\n");
+    writeFileSync(join(paths.state, "DECISIONS.md"), "# Decisions\n- C105: ok\n");
+
+    const committed = commitDistill(paths, { seal: true, now: new Date("2026-12-26T15:00:00Z") });
+    expect(committed.sealedInvariants).toBe(1);
+    expect(committed.invariantDrift).toEqual({ modified: ["memory/_linus/billing.md"], deleted: [] });
+    // The new rule is sealed, while the unauthorized edit stays detected until manual invariants seal.
+    expect(checkInvariants(paths)).toMatchObject({ ok: false, modified: ["memory/_linus/billing.md"], deleted: [], unsealed: [] });
+  });
+
+  test("distill: event fires once per threshold kind and does not re-fire on each new card while overdue", () => {
+    writeFileSync(join(paths.state, "DECISIONS.md"), "# Decisions\n- C100: done\n");
+    scan(paths, new Date("2026-12-26T16:00:00Z"));
+    expect(pending(paths).filter((e) => e.status.startsWith("distill:"))).toHaveLength(1);
+
+    // Adding more cards while already overdue on "cards" must not emit another distill: event.
+    writeFileSync(join(paths.state, "DECISIONS.md"), "# Decisions\n- C100: done\n- C101: done\n- C102: done\n");
+    scan(paths, new Date("2026-12-26T16:01:00Z"));
+    expect(pending(paths).filter((e) => e.status.startsWith("distill:"))).toHaveLength(1);
   });
 });
 

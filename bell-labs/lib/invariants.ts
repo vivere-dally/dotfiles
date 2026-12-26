@@ -3,7 +3,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { listGoals } from "./goals.ts";
 import { readMemoryEntries } from "./memory.ts";
-import { readJson, writeJson, type Paths } from "./state.ts";
+import { readJson, update, writeJson, type Paths } from "./state.ts";
 
 export const INVARIANTS_FILE = "invariants.json";
 
@@ -50,6 +50,47 @@ export const sealInvariants = (paths: Paths, now = new Date()): { sealedAt: stri
   writeJson(ledgerFile(paths), { sealedAt, hashes } satisfies InvariantLedger);
   const keys = Object.keys(hashes).sort();
   return { sealedAt, count: keys.length, keys };
+};
+
+/**
+ * Seals only newly added (unsealed) invariants while keeping existing sealed hashes untouched,
+ * so a distillation commit can never silently absorb an unauthorized edit or deletion.
+ */
+export const sealNewInvariants = (
+  paths: Paths,
+  now = new Date(),
+): { sealedAt: string; sealedNew: number; total: number; modified: string[]; deleted: string[] } => {
+  const check = checkInvariants(paths);
+  const live = currentInvariants(paths);
+  const sealedAt = now.toISOString();
+  let total = 0;
+  if (check.unsealed.length > 0 || !existsSync(ledgerFile(paths))) {
+    update<InvariantLedger>(ledgerFile(paths), { sealedAt, hashes: {} }, (ledger) => {
+      ledger.sealedAt = sealedAt;
+      ledger.hashes ??= {};
+      for (const key of check.unsealed) {
+        if (key in live) ledger.hashes[key] = live[key];
+      }
+      total = Object.keys(ledger.hashes).length;
+    });
+  } else {
+    total = Object.keys(readJson<InvariantLedger>(ledgerFile(paths), { sealedAt: "", hashes: {} }).hashes ?? {}).length;
+  }
+  return { sealedAt, sealedNew: check.unsealed.length, total, modified: check.modified, deleted: check.deleted };
+};
+
+/** Removes a single key from `.bell-labs/invariants.json` (used when archiving a finished goal). */
+export const unsealInvariant = (paths: Paths, key: string): boolean => {
+  const file = ledgerFile(paths);
+  if (!existsSync(file)) return false;
+  let removed = false;
+  update<InvariantLedger>(file, { sealedAt: "", hashes: {} }, (ledger) => {
+    if (ledger.hashes && key in ledger.hashes) {
+      delete ledger.hashes[key];
+      removed = true;
+    }
+  });
+  return removed;
 };
 
 /** Compares live `owner: user` memories and active goal `## Vision` sections against `.bell-labs/invariants.json`. */

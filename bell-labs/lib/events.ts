@@ -109,11 +109,11 @@ const scanUnderLock = (paths: Paths, seenFile: string, now: Date): void => {
     }
   }
   const distill = distillStatus(paths);
-  const distillKey = distill.due ? distill.reasons.join("; ") : "";
+  const distillKey = distill.kinds.join(",");
   if ((seen["distill"] ?? "") !== distillKey) {
     seen["distill"] = distillKey;
     changed = true;
-    if (distillKey) emit("bell-labs", `distill: ${distillKey}. Run bell-labs distill prepare`);
+    if (distillKey) emit("bell-labs", `distill: ${distill.reasons.join("; ")}. Run bell-labs distill prepare`);
   }
   if (changed) writeJson(seenFile, seen);
 };

@@ -6,8 +6,8 @@ When the harness refuses a command that a step needs (auto mode in Claude Code, 
 
 1. **Health of main.** Run `gh run list --branch <default> --limit 3`. If the default branch is red or flaky, find the root cause, write `needs-decision: <cause>`, and stop.
 2. **Branch.** Run `git switch -c <branch from the brief> <base from the brief>`.
-3. **Explore.** Read the issue with `gh issue view`. Obey `opsx:explore` with the issue as the input, and write a small probe of the real code. Then obey `opsx:ff`. When the objective does not make sense or a decision has no clear answer, write `needs-decision:` and wait. When the `Profile` line of the brief says `hard` or `extreme`, write the responsibility map (below) before the first code. Then write `needs-decision: the responsibility map is ready in <path>`, and wait for Linus.
-4. **Artifact audit.** Run Codex one time:
+3. **Explore.** Read the issue with `gh issue view`, and obey any `## Goal vision` and `## Shared repo memory` sections in your prompt. Never edit or delete an `owner: user` memory file without a user card. On an `easy` lane (`Profile` says `easy`), do a short probe of the real code, build straight from the brief, and skip `opsx:ff` and step 4. On `medium`, `hard`, or `extreme`, obey `opsx:explore` with the issue as input, then `opsx:ff`. When the objective does not make sense or a decision has no clear answer, write `needs-decision:` and wait. When the `Profile` line says `hard` or `extreme`, write the responsibility map (below) before the first code, write `needs-decision: the responsibility map is ready in <path>`, and wait for Linus.
+4. **Artifact audit (`medium`, `hard`, `extreme` only).** Run Codex one time:
    `codex exec --sandbox read-only --ephemeral --color never -o tmp/codex-audit.md "Use the viv-opsx-artifact-check skill to audit the OpenSpec change <change>. Read the issue <URL> and the relevant code. Do not edit a file." < /dev/null`
    Fix each critical finding that you accept. Record each finding in the report.
 5. **Build.** Do the section "Your build" of your prompt.

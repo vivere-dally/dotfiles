@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CLONE_LIMIT_GIB, cloneSizes, type Measure, measureNext, sizeStep } from "./clone-size.ts";
+import { distillStatus } from "./distill.ts";
+import { checkInvariants } from "./invariants.ts";
 import { verify } from "./landing.ts";
 import { DEFAULT_SESSION_OPTS, isHalted, paneStates, registeredSessions, type SessionOpts, type SessionRecord } from "./sessions.ts";
 import { readJson, withLock, writeJson, type Paths } from "./state.ts";
@@ -95,6 +97,23 @@ const scanUnderLock = (paths: Paths, seenFile: string, now: Date): void => {
       changed = true;
       if (level === "stopped") emit(dijkstra.id, `dijkstra: no watcher runs while a lane needs ${dijkstra.id}`);
     }
+  }
+  const invariants = checkInvariants(paths);
+  const driftKey = [...invariants.modified.map((k) => `m:${k}`), ...invariants.deleted.map((k) => `d:${k}`)].join(",");
+  if ((seen["invariants"] ?? "") !== driftKey) {
+    seen["invariants"] = driftKey;
+    changed = true;
+    if (driftKey) {
+      const details = invariants.warnings.filter((w) => !w.startsWith("new user")).join("; ");
+      emit("bell-labs", `invariant: ${details}`);
+    }
+  }
+  const distill = distillStatus(paths);
+  const distillKey = distill.due ? distill.reasons.join("; ") : "";
+  if ((seen["distill"] ?? "") !== distillKey) {
+    seen["distill"] = distillKey;
+    changed = true;
+    if (distillKey) emit("bell-labs", `distill: ${distillKey}. Run bell-labs distill prepare`);
   }
   if (changed) writeJson(seenFile, seen);
 };

@@ -1,6 +1,8 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
+import { goalVisionPrompt, resolveLaneGoal } from "./goals.ts";
+import { reindexMemory, repoMemoryPromptSection, sharedMemoryDir } from "./memory.ts";
 import { detectMux, type Mux, type MuxKind, type PaneLook, type Runner, rexMux, tmuxMux } from "./mux.ts";
 import { FINDING_FORMAT } from "./review.ts";
 import { chooseRung, type Choice, DEFAULT_RUNGS_OPTS, DIFFICULTIES, type Difficulty, type Harness, loadModels, profileFor, type Rung, rungName, type RungsOpts } from "./rungs.ts";
@@ -179,10 +181,16 @@ const REVIEWER_RUNG: Record<Harness, (reviewer: Rung) => string> = {
  * Claude Code reads only the last `--append-system-prompt-file` of a command line, thus the parts
  * cannot be separate flags. One file per session keeps the rung of a Ken out of the prompt of another Ken.
  */
-export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness, id: string, rung?: Choice): string => {
+export const writeSystemPrompt = (paths: Paths, role: Role, harness: Harness, id: string, rung?: Choice, extraSections: string[] = []): string => {
   const file = join(paths.state, "prompts", `${id}-${harness}.md`);
   // A respawn of the same session id replaces the file. The atomic write keeps a reader from getting a part of it.
-  const text = [renderRole(role, harness), readFileSync(PROTOCOL, "utf8").trim(), ...(harness === "agy" ? [AGY_SANDBOX] : []), ...(rung ? [rungSection(rung, harness)] : [])].join("\n\n");
+  const text = [
+    renderRole(role, harness),
+    readFileSync(PROTOCOL, "utf8").trim(),
+    ...(harness === "agy" ? [AGY_SANDBOX] : []),
+    ...(rung ? [rungSection(rung, harness)] : []),
+    ...extraSections.filter(Boolean),
+  ].join("\n\n");
   writeFileAtomic(file, `${text}\n`);
   return file;
 };
@@ -490,6 +498,19 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
     const guard = opts.agyGuardError();
     if (guard) throw new Error(guard);
   }
+  const extraSections: string[] = [];
+  if (isLaneRole(a.role)) {
+    const laneGoal = resolveLaneGoal(paths, a.id);
+    const vision = goalVisionPrompt(laneGoal);
+    if (vision) extraSections.push(vision);
+    const clones = readJson<{ clones: { repo: string; path: string }[] }>(join(paths.state, "clones.json"), { clones: [] }).clones;
+    const realCwd = existsSync(a.cwd) ? realpathSync(a.cwd) : a.cwd;
+    const clone = clones.find((c) => existsSync(c.path) && realpathSync(c.path) === realCwd);
+    if (clone) {
+      if (harness === "claude") reindexMemory(sharedMemoryDir(paths, clone.repo));
+      else extraSections.push(repoMemoryPromptSection(paths, clone.repo));
+    }
+  }
   const session = muxSession(paths);
   const kind = opts.current();
   const mux = muxOf(kind, opts);
@@ -500,7 +521,7 @@ export const spawn = (paths: Paths, a: AgentArgs & { cwd: string }, opts: Sessio
   if (names?.includes(a.id)) throw new Error(`a window named ${a.id} already exists in ${session}. Close it or use another id`);
   clearSessionTrace(paths, a.id);
   const env = { ...sessionEnv(paths, a.role, a.id), ...harnessEnv(paths, harness) };
-  const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.id, isLaneRole(a.role) ? choice : undefined);
+  const systemPrompt = writeSystemPrompt(paths, a.role, harness, a.id, isLaneRole(a.role) ? choice : undefined, extraSections);
   if (harness === "claude") trustFolder(a.cwd, opts.claudeConfig);
   // The Pi extension records the context use itself.
   const warnings = harness === "claude" ? opts.statusLineWarnings() : harness === "agy" ? opts.agyWarnings() : [];

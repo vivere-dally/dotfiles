@@ -6,9 +6,20 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { detectSession } from "../pi/bell-labs.ts";
 
+type CurrentUsage = {
+  input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+};
+
 type StatusInput = {
   model?: { display_name?: string };
-  context_window?: { used_percentage?: number | null; total_input_tokens?: number; context_window_size?: number };
+  context_window?: {
+    used_percentage?: number | null;
+    total_input_tokens?: number;
+    context_window_size?: number;
+    current_usage?: CurrentUsage | null;
+  };
   transcript_path?: string;
   /** Only agy sends it. It is empty before the first turn. */
   conversation_id?: string;
@@ -19,8 +30,14 @@ type StatusInput = {
 const input = JSON.parse((await Bun.stdin.text()) || "{}") as StatusInput;
 const agy = input.conversation_id !== undefined;
 const window = input.context_window;
+// `total_input_tokens` of agy is an estimate that can lag behind provider prompt tokens (input + cache).
+// Taking the maximum of both against `context_window_size` ensures 40% restarts never fire late.
+const currentPrompt = window?.current_usage
+  ? (window.current_usage.input_tokens ?? 0) + (window.current_usage.cache_creation_input_tokens ?? 0) + (window.current_usage.cache_read_input_tokens ?? 0)
+  : 0;
+const agyPromptTokens = Math.max(window?.total_input_tokens ?? 0, currentPrompt);
 // The `used_percentage` of agy is relative to its compaction ceiling, about half of the window. Claude Code gives the use of the whole window, thus both harnesses restart at the same use.
-const used = agy ? (input.conversation_id && window?.context_window_size ? (100 * (window.total_input_tokens ?? 0)) / window.context_window_size : undefined) : window?.used_percentage;
+const used = agy ? (input.conversation_id && window?.context_window_size ? (100 * agyPromptTokens) / window.context_window_size : undefined) : window?.used_percentage;
 // The `transcript_path` of agy names a folder that agy does not write.
 const transcript = agy
   ? input.conversation_id && join(homedir(), ".gemini", "antigravity-cli", "brain", input.conversation_id, ".system_generated", "logs", "transcript_full.jsonl")

@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
-import { linkMemory, sharedMemoryDir } from "./memory.ts";
+import { linkMemory, reindexMemory, sharedMemoryDir } from "./memory.ts";
 import { emptyTrash, excludeLocally, git, moveToTrash, readJson, run, update, writeFileAtomic, writeJson, type Paths, type Result } from "./state.ts";
 
 export const STARKS = ["eddard", "catelyn", "robb", "sansa", "arya", "bran", "rickon", "benjen", "lyanna", "brandon", "rickard", "cregan"];
@@ -245,7 +245,9 @@ const prepare = (paths: Paths, clone: Clone, opts: CloneOpts): { slot: number; b
     if (copy) copyFileSync(env.base, env.target);
     if (keys) setEnvKeys(env.target, renderSlotEnv(env.slotEnv, name, slot, path));
   }
-  linkMemory(path, sharedMemoryDir(paths, repo));
+  const memDir = sharedMemoryDir(paths, repo);
+  linkMemory(path, memDir);
+  reindexMemory(memDir);
   if (config.deny?.length) addDenyRules(path, config.deny);
   warnings.push(...resetSlot(name, opts));
   const target = join(path, "target");

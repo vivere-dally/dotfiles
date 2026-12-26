@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { unsealInvariant } from "./invariants.ts";
 import type { Paths } from "./state.ts";
 
 export const GOAL_SLUG = /^[a-z0-9][a-z0-9-]*$/;
@@ -97,6 +98,7 @@ export const archiveGoal = (paths: Paths, slug: string): { slug: string; from: s
   mkdirSync(dir, { recursive: true });
   const to = archivedGoalPath(paths, slug);
   renameSync(goal.path, to);
+  unsealInvariant(paths, `goal/${slug}#vision`);
   return { slug, from: goal.path, to };
 };
 

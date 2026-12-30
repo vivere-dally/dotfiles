@@ -37,6 +37,11 @@ describe("the budget", () => {
 
   test("a command with no history reserves an eighth of the RAM and a quarter of the CPU of the budget", () => {
     expect(defaultFootprint(f(80, 400))).toEqual(f(10, 100));
+    for (const budget of [{ ram: 39_322, cpu: 1_440 }, { ram: 39_323, cpu: 1_443 }]) {
+      const share = defaultFootprint(budget);
+      expect(share.ram * 4).toBeLessThanOrEqual(budget.ram);
+      expect(share.cpu * 4).toBeLessThanOrEqual(budget.cpu);
+    }
   });
 });
 

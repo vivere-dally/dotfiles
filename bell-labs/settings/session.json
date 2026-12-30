@@ -1,6 +1,9 @@
 {
   "permissions": {
     "allow": [
+      "Bash(git push origin *)",
+      "Bash(git push -u origin *)",
+      "Bash(gh pr create --draft *)",
       "Bash(bell-labs clone acquire)",
       "Bash(bell-labs clone acquire *)",
       "Bash(bell-labs clone release)",

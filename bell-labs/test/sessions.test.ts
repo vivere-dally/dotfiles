@@ -643,9 +643,9 @@ describe("spawn on an agy profile", () => {
     const o = echoAgy("agy-rung");
     const clone = repo();
     const got = spawn(paths, { role: "ken", id: "api-264", cwd: clone, profile: "gemini", difficulty: "medium", prompt: "Read your brief" }, o);
-    expect(got).toMatchObject({ running: true, harness: "agy", profile: "gemini", model: "gemini-4-neon", effort: "medium", reviewer: "gemini-4-neon:xhigh" });
+    expect(got).toMatchObject({ running: true, harness: "agy", profile: "gemini", model: "gemini-helium", effort: "medium", reviewer: "gemini-helium:xhigh" });
     const screen = peek(paths, "api-264", 20, o).replace(/\n/g, "");
-    expect(screen).toContain(`--agent bl-work-api-264 --model gemini-4-neon --effort medium --dangerously-skip-permissions --add-dir ${paths.state} --settings`);
+    expect(screen).toContain(`--agent bl-work-api-264 --model gemini-helium --effort medium --dangerously-skip-permissions --add-dir ${paths.state} --settings`);
     expect(screen).toContain(`"trustedWorkspaces":["${clone}"`);
     expect(screen).toContain("-i Read your brief");
     const agent = readFileSync(agentFile("api-264"), "utf8");
@@ -653,7 +653,7 @@ describe("spawn on an agy profile", () => {
     expect(agent).toContain("bell-labs review agent");
     expect(agent).toContain("\n## The sandbox of agy\n");
     expect(agent).toContain("`BypassSandbox` true, and `WaitMsBeforeAsync` 500");
-    expect(agent).toContain("Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `gemini-4-neon` at `xhigh`");
+    expect(agent).toContain("Your reviewers `ken-thompson-review` and `michael-stonebraker-review` run on `gemini-helium` at `xhigh`");
     expect(agent).not.toContain("{{");
     teardown(paths, "api-264", o);
     expect(existsSync(agentFile("api-264"))).toBe(false);

@@ -38,12 +38,12 @@ describe("the shipped profiles", () => {
     expect(glm.theoFallback).toEqual({ harness: "agy", rung: { model: "gemini-4-neon", effort: "high" } });
   });
 
-  test("gemini: hydrogen at high and xhigh, then neon from medium to xhigh on agy, with no carbon and a family id apart from effort", () => {
+  test("gemini: hydrogen at high and xhigh, helium at medium and high, then neon at xhigh on agy, with no carbon and a family id apart from effort", () => {
     const gemini = profile("gemini");
     expect(gemini.harness).toBe("agy");
-    expect(gemini.rungs.map((r) => rungName(r.ken))).toEqual(["gemini-4-hydrogen:high", "gemini-4-hydrogen:xhigh", "gemini-4-neon:medium", "gemini-4-neon:high", "gemini-4-neon:xhigh"]);
-    expect(gemini.rungs.map((r) => rungName(r.review))).toEqual(["gemini-4-neon:medium", "gemini-4-neon:high", "gemini-4-neon:xhigh", "gemini-4-neon:xhigh", "gemini-4-neon:xhigh"]);
-    expect(DIFFICULTIES.map((d) => rungOf(gemini, d))).toEqual(["gemini-4-hydrogen:high", "gemini-4-neon:medium", "gemini-4-neon:high", "gemini-4-neon:xhigh"]);
+    expect(gemini.rungs.map((r) => rungName(r.ken))).toEqual(["gemini-4-hydrogen:high", "gemini-4-hydrogen:xhigh", "gemini-helium:medium", "gemini-helium:high", "gemini-4-neon:xhigh"]);
+    expect(gemini.rungs.map((r) => rungName(r.review))).toEqual(["gemini-helium:medium", "gemini-helium:high", "gemini-helium:xhigh", "gemini-helium:xhigh", "gemini-4-neon:xhigh"]);
+    expect(DIFFICULTIES.map((d) => rungOf(gemini, d))).toEqual(["gemini-4-hydrogen:high", "gemini-helium:medium", "gemini-helium:high", "gemini-4-neon:xhigh"]);
     expect(gemini.dijkstra).toEqual({ model: "gemini-4-hydrogen", effort: "medium" });
     expect(gemini.theoFallback).toEqual({ harness: "claude", rung: { model: "opus", effort: "high" } });
   });

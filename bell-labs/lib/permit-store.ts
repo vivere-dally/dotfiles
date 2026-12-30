@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { availableRam } from "./host-memory.ts";
 import { budgetFor, type Footprint, GUESS_HOLDS_MS, HUNGRY_AFTER_MS, type PermitStatus, RAM_RESERVE_MIB, SMALL_HOLDERS_SHARE } from "./permits.ts";
-import { run } from "./state.ts";
+import { run, withLock } from "./state.ts";
 
 /** `leftover`: the command ended, and processes that it left in its group hold the load that they use. */
 export type PermitState = "waiting" | "held" | "leftover";
@@ -183,29 +183,29 @@ const live = (row: Holder, opts: PermitStoreOpts, starts?: Map<number, number>):
 };
 
 /**
- * Makes the file whole under a name of this process, then links it in place. Two processes that switch one new
- * file to WAL at the same time deadlock on its lock, and SQLite answers one of them with SQLITE_BUSY at once,
- * without its busy timeout. The link fails when the file exists, thus one process makes the file, and each other
- * process opens a file that is in WAL mode already: the mode stays in the file.
+ * Makes the file whole under a temp name inside a directory lock, then renames it into place. Two processes that
+ * switch one new file to WAL at the same time deadlock on its lock (SQLITE_BUSY without busy_timeout), and linking
+ * then unlinking a draft on macOS APFS can trigger SQLITE_IOERR_VNODE in another process that already opened the file.
  */
 const create = (file: string): void => {
   mkdirSync(dirname(file), { recursive: true });
-  const draft = `${file}.${process.pid}.new`;
-  try {
-    const db = new Database(draft, { create: true });
+  withLock(file, () => {
+    if (existsSync(file)) return;
+    const draft = `${file}.${process.pid}.new`;
     try {
-      db.exec("PRAGMA journal_mode = WAL");
-      db.exec(SCHEMA);
-      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      const db = new Database(draft, { create: true });
+      try {
+        db.exec("PRAGMA journal_mode = WAL");
+        db.exec(SCHEMA);
+        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      } finally {
+        db.close();
+      }
+      renameSync(draft, file);
     } finally {
-      db.close();
+      for (const path of [draft, `${draft}-wal`, `${draft}-shm`]) rmSync(path, { force: true });
     }
-    linkSync(draft, file);
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-  } finally {
-    for (const path of [draft, `${draft}-wal`, `${draft}-shm`]) rmSync(path, { force: true });
-  }
+  });
 };
 
 /** Upgrades an older ledger in place. Prior ledgers lacked `used_ram` and recorded RSS instead of physical footprint. */
@@ -248,7 +248,8 @@ export class PermitStore {
     const file = join(machine, "permits.db");
     if (!existsSync(file)) create(file);
     const db = new Database(file, { strict: true });
-    db.exec("PRAGMA busy_timeout = 5000");
+    // A machine under high parallel load can hold the SQLite write lock for longer than 5 s; a queued run that gives up runs nothing.
+    db.exec("PRAGMA busy_timeout = 60000");
     db.exec("PRAGMA synchronous = NORMAL");
     migrate(db);
     return new PermitStore(db, machine, opts);

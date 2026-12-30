@@ -40,8 +40,8 @@ export const budgetFor = (machine: string): Footprint => {
   return budget;
 };
 
-/** A command with no history reserves this guess. Most commands peak below it, and the first run of a larger one passes its share one time. */
-export const defaultFootprint = (budget: Footprint): Footprint => ({ ram: Math.round(budget.ram / 8), cpu: Math.round(budget.cpu / 4) });
+/** A command with no history reserves an eighth of RAM and a quarter of CPU, floored so four concurrent guesses never exceed the budget. */
+export const defaultFootprint = (budget: Footprint): Footprint => ({ ram: Math.floor(budget.ram / 8), cpu: Math.floor(budget.cpu / 4) });
 
 /** A guessed share holds its unused RAM for this long. Then the command keeps only its peak so far, because a guess that is too high stops the queue for the whole run. */
 export const GUESS_HOLDS_MS = 30_000;
